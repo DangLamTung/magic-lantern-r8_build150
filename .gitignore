@@ -1,0 +1,14 @@
+**/build/
+*.o
+*.d
+*.mo
+*.elf
+*.sym
+*.map
+*.bin
+*.BIN
+*.bak*
+*.zip
+*.log
+.DS_Store
+__pycache__/
