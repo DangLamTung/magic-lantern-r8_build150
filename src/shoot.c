@@ -35,6 +35,7 @@
 #include "gui.h"
 #include "math.h"
 #include "raw.h"
+#include "state-object.h"
 #include "histogram.h"
 #include "fileprefix.h"
 #include "beep.h"

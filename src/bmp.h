@@ -581,6 +581,7 @@ int bfnt_char_get_width(int c);
 #define ICON_ML_MODULES -16
 #define ICON_ML_MODIFIED -17
 #define ICON_ML_GAMES -18
+#define ICON_ML_FILM -19
 
 #define ICON_ML_SUBMENU -100
 

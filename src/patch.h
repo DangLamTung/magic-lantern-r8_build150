@@ -77,6 +77,11 @@ struct patch
     const char *description; // displayed in the menu as help text
     uint8_t is_instruction; // D45 needs separate code paths for patching via icache or dcache,
                             // D78X do not and ignore this field.
+    uint8_t keep_rom_memtype; // D78X: keep the ORIGINAL flash cache attributes for the
+                              // remapped 1 MB supersection instead of borrowing RAM's.
+                              // Needed when that section also holds data/code another CPU
+                              // reads every frame (R8: SensorDriverState matrix 0xE137D1D0
+                              // shares the section with the aspect tables at 0xE13AB680).
 };
 
 #if defined(CONFIG_DIGIC_678X) || defined(MODULE)
@@ -119,7 +124,7 @@ int convert_f_patch_to_patch(struct function_hook_patch *f_patch_in,
     #define MAX_PATCHES 16
     #define MAX_FUNCTION_HOOKS 16
 #else
-    #define MAX_PATCHES 32
+    #define MAX_PATCHES 96
     #define MAX_FUNCTION_HOOKS 32
 #endif
 

@@ -52,3 +52,24 @@
 /** LiveView raw is packed LSB-first (8 px in 7 u16 words), not like the classic
  *  struct raw_pixblock: see RAW_PB_A..H in src/raw.h */
 #define CONFIG_RAW_LE14
+
+/** MMU remap pool: one 64 kB page of remap space reserved in .bss (so the
+ *  boot-time user_mem steal stays tiny and never trips MINIMUM_USER_MEM_LEFT),
+ *  plus up to 16 more 64 kB pages taken on demand from Canon's AllocateMemory
+ *  pool by mmu_reserve_pages_for_patches(). 12 L2 tables = 12 distinct 1 MB
+ *  ROM sections remappable at once. The per-call block is kept at 4 pages
+ *  because R8's AllocateMemory pool fragments (a single ~710 kB request has
+ *  been seen to fail where 4-page steps worked on R6). */
+#define CONFIG_MMU_REMAP_PAGES            1
+#define CONFIG_MMU_RUNTIME_PAGES          0
+#define CONFIG_MMU_RUNTIME_PAGES_MAX      28
+#define CONFIG_MMU_RUNTIME_L2_TABLES      24
+#define CONFIG_MMU_RUNTIME_PAGES_PER_BLOCK 4
+
+/** Take the whole remap space (one 64 kB page + the 0x4900 L1 table + L2 tables
+ *  = ~86 kB) from Canon's AllocateMemory pool at runtime instead of reserving it
+ *  in .bss. On R8 1.5.0 an 86 kB .bss growth alone makes user_mem_len fall below
+ *  MINIMUM_USER_MEM_LEFT (0x80010), and my_create_init_task() then spins in
+ *  `fail: while(1)` - which is exactly the boot hang seen with CONFIG_MMU_REMAP.
+ *  0x1C000 covers 1 boot page + 24 L2 tables + L1 with room to spare. */
+#define CONFIG_MMU_RUNTIME_SPACE          0x1C000

@@ -63,6 +63,14 @@
 
 struct semaphore * gui_sem;
 
+/* Set by a module that takes over the whole screen (fsgui Film Shelf). While it
+ * is non-zero, Canon's XCM1 live-view GUI must not act on ANY user button or
+ * dial: on R8 the top dial and the focus lever arrive as type-0 events ABOVE
+ * 0x9F, so the ML-menu guard below (< 0x9F) let them through and they moved the
+ * AF point underneath the overlay. Shutter (0x9F..0xA2) and the system events
+ * (lock off / slot cover / power, >= 0xB0) are still delivered. */
+int ml_ui_capture_inputs = 0;
+
 // return 0 if you want to block this event
 static int handle_buttons(struct event * event)
 {
@@ -76,6 +84,17 @@ static int handle_buttons(struct event * event)
 // SJE Want to log button presses?  Uncomment the following line
 //    DryosDebugMsg(0,15,"event: %08x", event->param);
     if (handle_common_events_by_feature(event) == 0) return 0;
+
+#if defined(CONFIG_R8)
+    /* While the ML menu OR a full-screen module (fsgui Film Shelf) is open,
+     * swallow unhandled user button/dial/UNPRESS events (0x00..0x9E) so Canon's
+     * XCM 1 main GUI cannot steal control or change settings underneath ML.
+     * Preserve shutter (0x9F..0xA2), LV background events (0xAA/0xAB), and
+     * system events (>= 0xB0: card door, lock/power). */
+    if ((gui_menu_shown() || ml_ui_capture_inputs) &&
+        event->param >= 0 && event->param < BGMT_PRESS_HALFSHUTTER)
+        return 0;
+#endif
 
     return 1;
 }

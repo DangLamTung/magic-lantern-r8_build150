@@ -29,6 +29,9 @@ struct mmu_config
                                         // easily track which pages are mapped where.
     uint32_t max_64k_pages_remapped;
     uint8_t *phys_mem_pages;
+    // 64 kB pages taken from Canon's AllocateMemory pool after DryOS is up
+    uint8_t **runtime_pages;
+    uint32_t runtime_64k_pages;
 };
 
 extern struct mmu_config global_mmu_conf; // in patch_mmu.c
@@ -41,5 +44,19 @@ int apply_normal_patches(void);
 // Sets up structures required for remapping via MMU,
 // and applies compile-time specified patches from platform/XXD/include/platform/mmu_patches.h
 int mmu_init(void);
+
+// Reserves (from Canon's AllocateMemory pool) the pages and L2 tables needed to
+// remap every 64 kB ROM page that patches[0..count) touch. Only adds what is
+// missing, so a feature can call it each time it is enabled. Task context only.
+// Returns 0, or a negative value if the pool still lacks pages.
+int mmu_reserve_pages_for_patches(const struct patch *patches, uint32_t count);
+
+// Remaps the 64 kB ROM page holding addr to its RAM copy, content unchanged, if
+// it is not remapped yet. One short interrupts-off section per page, so a batch
+// of patches following it only pays the byte writes. Returns 0 or a patch error.
+int mmu_remap_rom_page(uint32_t addr);
+
+// Longest time patch_memory_rom() kept interrupts off, in microseconds.
+extern uint32_t mmu_patch_max_irqoff_us;
 
 #endif // _patch_mmu_h_

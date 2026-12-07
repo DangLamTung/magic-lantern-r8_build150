@@ -21,6 +21,13 @@ static CONFIG_INT("crop.playback", cropmarks_play, 0);
 static int cropmark_cache_dirty = 1;
 static int crop_dirty = 0; // redraw cropmarks after some time (unit: 0.1s)
 
+/** Active cropmark index, or -1 when cropmarks are disabled.
+ *  Exported so modules (fsgui) can show which framing overlay is in use. */
+int cropmark_active_index(void)
+{
+    return crop_enabled ? crop_index : -1;
+}
+
 static int cropmarks_x = -1;
 static int cropmarks_y = -1;
 

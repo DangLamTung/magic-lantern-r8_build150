@@ -166,7 +166,9 @@
  */
 #define RAW_LV_EDMAC_CHANNEL_ADDR 0xd2430200    // channel 8, EDMAC block 0xd243xxxx, slot 3. Prima::Mem1WritePath.c
 #define RAW_LV_EDMAC_CHANNEL_NUM  8
-#define RAW_LV_IMGC_STATE         0x16078       // Mem1WritePath state: +0x28 save_raw, +0x54 bpp, +0x80 u64 buffer base, +0x88 u64 current write addr (IBus); verified on R8 1.5.0: imgc_save_raw @ 0xe03666b0 (*(0xe03667d4) = 0x16078)
+#define RAW_LV_IMGC_STATE         0x16078       // Mem1WritePath state: +0x04 ch 8 set up, +0x28 save_raw, +0x54 bpp, +0x58 width, +0x80 u64 buffer base, +0x88 u64 current write addr (IBus); verified on R8 1.5.0 (state base literal @0xe03667d4; +0x54/+0x58 used at 0xe0366500..0xe036651a; +0x80/+0x88 at 0xe03671f8)
+#define RAW_LV_WIDTH              (*(int *)(RAW_LV_IMGC_STATE + 0x58))   // raw width in pixels, any bit depth (Mem1WritePath: xb = bpp * width / 8)
+#define RAW_LV_PACK_CTRL          0xd24315f4    // pack register (PACK32_MODE): unit 0xa (ch 8) +0x34, code << 4 | 1, code 0 / 1 / 2 = 10 / 12 / 14 bpp
 
 /**
  * RscMgr pools (old API), type ID = 4th argument of (Continuous)AllocateMemoryResource.
