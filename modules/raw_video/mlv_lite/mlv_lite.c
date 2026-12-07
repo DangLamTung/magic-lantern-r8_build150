@@ -1889,14 +1889,12 @@ void panning_update()
 static REQUIRES(ShootTask) EXCLUDES(settings_sem)
 void raw_video_enable()
 {
-    take_semaphore(settings_sem, 0);
-
-    /* toggle the lv_save_raw flag from raw.c */
+    /* Do not hold settings_sem here: raw_lv_request() may wait for LV frames
+     * (or block in Canon's imgc_save_raw), and RawRecTask needs the sem to
+     * prepare the recording. raw_lv_request() has its own raw_sem. */
     raw_lv_request();
-    
-    msleep(50);
 
-    give_semaphore(settings_sem);
+    msleep(50);
 }
 
 static REQUIRES(ShootTask) EXCLUDES(settings_sem)
@@ -2146,9 +2144,69 @@ void show_recording_status()
     }
 }
 
+static void compress_task();
+
+static struct menu_entry raw_video_menu[];
+
+/* R8: no task/queue/semaphore creation in MODULE_INIT (it stalls module_load_all()).
+ * Do it once, from ShootTask, after the module has loaded. */
+static int raw_rec_runtime_inited = 0;
+
+static void raw_rec_runtime_init()
+{
+    if (raw_rec_runtime_inited) return;
+
+    /* SD scans / card warm-up must not run in MODULE_INIT (skill rule 20):
+     * defer to ShootTask, first time raw video is enabled. */
+    if ((cam_5d3 || cam_7d2) && is_dir("A:/") && is_dir("B:/"))
+    {
+        is_card_spanning_possible = 1;
+    }
+    for (struct menu_entry *e = raw_video_menu[0].children; !MENU_IS_EOL(e); e++)
+    {
+        if (!is_card_spanning_possible && streq(e->name, "Card Spanning"))
+        {
+            e->shidden = 1;
+            card_spanning = 0;
+        }
+    }
+
+    if (warm_up)
+    {
+        NotifyBox(100000, "Card warming up...");
+        char warmup_filename[100];
+        snprintf(warmup_filename, sizeof(warmup_filename), "%s/warmup.raw", get_dcim_dir());
+        FILE* f = FIO_CreateFile(warmup_filename);
+        if (f)
+        {
+            FIO_WriteFile(f, (void*)0x40000000, 8*1024*1024 * (1 << warm_up));
+            FIO_CloseFile(f);
+            FIO_RemoveFile(warmup_filename);
+        }
+        NotifyBoxHide();
+    }
+
+    /* allocate queue that other modules will fill with blocks to write to the current file */
+    mlv_block_queue = msg_queue_create("mlv_block_queue", 100);
+
+    lossless_init();
+
+    settings_sem = create_named_semaphore(NULL, SEM_CREATE_UNLOCKED);
+    if (is_card_spanning_possible)
+        write_queue_sem = create_named_semaphore("queue_sem", SEM_CREATE_UNLOCKED);
+
+    ASSERT(((uint32_t)task_create("compress_task", 0x0F, 0x1000, compress_task, (void*)0) & 1) == 0);
+    raw_rec_runtime_inited = 1;
+}
+
 static REQUIRES(ShootTask) EXCLUDES(settings_sem)
 unsigned int raw_rec_polling_cbr(unsigned int unused)
 {
+    if (raw_video_enabled)
+    {
+        raw_rec_runtime_init();
+    }
+
     if (!compress_mq) return 0;
 
     raw_lv_request_update();
@@ -2201,8 +2259,8 @@ unsigned int raw_rec_polling_cbr(unsigned int unused)
         realloc = 1;
     }
 
-    /* reallocate buffers if needed (only if not recording) */
-    if (realloc && (RAW_IS_IDLE || RAW_IS_PREPARING) && gui_state == GUISTATE_IDLE)
+    /* reallocate buffers if needed (only while idle; PREPARING owns the sem) */
+    if (realloc && RAW_IS_IDLE && gui_state == GUISTATE_IDLE)
     {
         gui_uilock(UILOCK_EVERYTHING);
         take_semaphore(settings_sem, 0);
@@ -3070,7 +3128,7 @@ void process_frame(int next_fullsize_buffer_pos)
     /* copy current frame to our buffer and crop it to its final size */
     /* for some reason, compression cannot be started from vsync */
     /* let's delegate it to another task */
-    ASSERT(compress_mq);
+    if (!compress_mq) { buffer_full = 1; return; }
     msg_queue_post(compress_mq, capture_slot | (next_fullsize_buffer_pos << 16));
 
     /* advance to next frame */
@@ -3524,9 +3582,9 @@ void raw_video_rec_task(uint32_t card_index)
 
         // Make sure preview or raw updates are not running.
         // (they won't start in RAW_PREPARING, but we might catch them running)
-        take_semaphore(settings_sem, 0);
+        /* Set state before buffer work: polling CBR only reallocates while
+         * RAW_IS_IDLE, so PREPARING prevents a concurrent reallocation. */
         raw_recording_state = RAW_PREPARING;
-        give_semaphore(settings_sem);
 
         mlv_rec_call_cbr(MLV_REC_EVENT_PREPARING, NULL);
 
@@ -3579,7 +3637,6 @@ void raw_video_rec_task(uint32_t card_index)
             NotifyBox(5000, "Raw detect error");
             goto cleanup;
         }
-
         take_semaphore(settings_sem, 0);
         update_resolution_params();
         alloc_dram3();          /* DIGIC X: only held while recording */
@@ -4694,31 +4751,9 @@ static unsigned int raw_rec_init()
     cam_5d3_123 = is_camera("5D3",  "1.2.3");
     cam_5d3 = (cam_5d3_113 || cam_5d3_123);
 
-    // Only enable card spanning if dual slot cam,
-    // and both SD and CF cards are present.
-    //
-    // FIXME this is fairly horrible logic and should be changed when we
-    // expose cam properties directly to modules.
-    if ((cam_5d3 || cam_7d2)
-        && (is_dir("A:/") && is_dir("B:/"))
-       )
-    {
-        is_card_spanning_possible = 1;
-    }
-
     if (cam_5d2 || cam_50d)
     {
        raw_video_menu[0].help = "Record RAW video. Press SET to start.";
-    }
-
-    // Hide card spanning on unsupported cams
-    for (struct menu_entry *e = raw_video_menu[0].children; !MENU_IS_EOL(e); e++)
-    {
-        if (!is_card_spanning_possible && streq(e->name, "Card Spanning"))
-        {
-            e->shidden = 1;
-            card_spanning = 0; /* Just to make sure */
-        }
     }
 
     int version = get_digic_version();
@@ -4742,33 +4777,6 @@ static unsigned int raw_rec_init()
     raw_video_menu->children->parent_menu->split_pos = 15;
 
     lvinfo_add_items(info_items, COUNT(info_items));
-
-    /* some cards may like this */
-    if (warm_up)
-    {
-        NotifyBox(100000, "Card warming up...");
-        char warmup_filename[100];
-        snprintf(warmup_filename, sizeof(warmup_filename), "%s/warmup.raw", get_dcim_dir());
-        FILE* f = FIO_CreateFile(warmup_filename);
-        if (f)
-        {
-            FIO_WriteFile(f, (void*)0x40000000, 8*1024*1024 * (1 << warm_up));
-            FIO_CloseFile(f);
-            FIO_RemoveFile(warmup_filename);
-        }
-        NotifyBoxHide();
-    }
-    
-    /* allocate queue that other modules will fill with blocks to write to the current file */
-    mlv_block_queue = msg_queue_create("mlv_block_queue", 100);
-
-    lossless_init();
-
-    settings_sem = create_named_semaphore(NULL, SEM_CREATE_UNLOCKED);
-    if (is_card_spanning_possible)
-        write_queue_sem = create_named_semaphore("queue_sem", SEM_CREATE_UNLOCKED);
-
-    ASSERT(((uint32_t)task_create("compress_task", 0x0F, 0x1000, compress_task, (void*)0) & 1) == 0);
 
     return 0;
 }

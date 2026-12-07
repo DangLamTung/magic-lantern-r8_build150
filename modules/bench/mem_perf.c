@@ -159,9 +159,9 @@ static void mem_perf_test(uint32_t address)
         }
         
         bmp_printf(FONT_MONO_20, 5, 5, "Benchmarking from address 0x%X... ", address);
-        bmp_printf(FONT_MONO_20, 5, 410, "Now :%6d bytes (%d MiB/s)    ", block_size, (uint32_t)speed);
-        bmp_printf(FONT_MONO_20, 5, 430, "Peak:%6d bytes (%d MiB/s)    ", max_speed_size, (uint32_t)max_speed);
-        bmp_printf(FONT_MONO_20, 5, 450, "Drop:%6d bytes (%d MiB/s)    ", drop_speed_size, (uint32_t)drop_speed);
+        bmp_printf(FONT_MONO_20, 5, 410, "Now :%d bytes (%d MiB/s)    ", block_size, (uint32_t)speed);
+        bmp_printf(FONT_MONO_20, 5, 430, "Peak:%d bytes (%d MiB/s)    ", max_speed_size, (uint32_t)max_speed);
+        bmp_printf(FONT_MONO_20, 5, 450, "Drop:%d bytes (%d MiB/s)    ", drop_speed_size, (uint32_t)drop_speed);
         
         prev_speed = speed;
         msleep(20);
