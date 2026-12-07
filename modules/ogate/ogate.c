@@ -4095,7 +4095,6 @@ static void ogate_revert_impl(int force_ram)
     {
         og_defer_revert = 1;
         ogate_log("revert: deferred until safe point (press MENU or PLAY)\n");
-        gui_stop_menu();
         NotifyBox(5000, "OG revert: press Canon MENU or PLAY once");
         return;
     }
@@ -4538,7 +4537,6 @@ static void ogate_enable_all(void *priv, int delta)
         {
             og_apply_pending = 1;
             ogate_log("enable-all: deferred until safe point (press MENU or PLAY)\n");
-            gui_stop_menu();
             NotifyBox(5000, "Open Gate ready: press Canon MENU or PLAY once");
             return;
         }
