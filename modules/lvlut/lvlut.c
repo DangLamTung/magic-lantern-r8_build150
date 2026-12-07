@@ -1,0 +1,415 @@
+/** Realtime 3D LUT for Canon EOS R8 1.5.0 - "lvlut"
+ *
+ * The C-Log 3 "Lucky" 3D cube lives in the develop path and therefore feeds both
+ * LiveView AND the recorded movie (see analysis/CLOG3_LUT_APPLY.md).
+ *
+ *   LUT area = *(0x0001845C) + 0xE214  = 0xE1477880 on R8 1.5.0
+ *   3 cubes, 25x25x25 = 15 625 entries x 4 bytes = 62 500 bytes per cube
+ *   entry: bits 20-29 = Y (unsigned 10-bit)
+ *          bits 10-19 = U (SIGNED 10-bit two's complement)
+ *          bits  0-9  = V (SIGNED 10-bit two's complement)
+ *   (100% round-trip verified over all 46 875 stock entries - see lut_make.py)
+ *
+ * The engine streams those words into a hardware FIFO, so replacing the bytes in
+ * place is enough: no pointer patching, no RAM address to know in advance.
+ *
+ * Generate the .lut on the host with:
+ *   python3 scripts/lut_make.py --index 0 --cube mylook.cube --out ML/LUT/look.lut
+ * lut_make.py composes the look on top of Canon's own cube (keeps Canon's tone
+ * and geometry) and has a 100% round-trip selftest.
+ */
+
+#include <module.h>
+#include <dryos.h>
+#include <menu.h>
+#include <config.h>
+#include <patch.h>
+#include <stdio.h>
+#include <string.h>
+#include <fio-ml.h>
+
+/* Reserve MMU pages for the ROM patch (R8 boots with 0 runtime pages; features
+ * take them on demand).  Same pattern ogate/mmutest use. */
+extern int mmu_reserve_pages_for_patches(const struct patch *patches, uint32_t count);
+
+/* Expected area for R8 1.5.0.  The REAL address is computed at runtime from
+ * *(0x0001845C) + 0xE214 (ogprobe proves base = 0xE146966C in QEMU and on the
+ * ROM constants), so the hardcoded value is only a sanity reference. */
+#define LUT_AREA        0xE1477880u
+#define LUT_BASE_PTR    0x0001845Cu
+#define LUT_AREA_OFS    0xE214u
+#define LUT_CUBE_BYTES  62500u
+#define LUT_WORDS       (LUT_CUBE_BYTES / 4u)
+#define LUT_CUBES       3u
+/* Factory signature of one stock Lucky cube: black at [0], white at [last]. */
+#define LUT_STOCK_BLACK 0x00000000u
+#define LUT_STOCK_WHITE 0x3FF00000u
+#define LUT_FILE        "ML/LUT/look.lut"
+#define LUT_LOG         "ML/LOGS/LVLUT.LOG"
+
+/* 1 = apply LUT_FILE to LUT_CUBE automatically at module start. */
+static CONFIG_INT("lvlut.enable", lut_enable, 0);
+/* Which stock cube to replace (0..2 - the LUT area holds exactly three). */
+static CONFIG_INT("lvlut.cube", lut_cube, 0);
+/* Append an action log to ML/LOGS/LVLUT.LOG. */
+static CONFIG_INT("lvlut.log", lut_log_on, 1);
+
+/* The MMU patch layer refuses a patch that spans a 64 kB page boundary, so the
+ * payload is walked in page-aligned chunks.  Supported payloads:
+ *   62 500 bytes  -> one cube  (lvlut.cube selects which)
+ *  187 500 bytes  -> all three cubes (robust when the active index is unknown)
+ */
+#define LUT_CHUNK_MAX   0x10000u
+#define LUT_MAX_CHUNKS  4
+
+static uint8_t *lut_new;          /* payload read from the card          */
+static uint8_t *lut_old;          /* backup of the bytes we are replacing */
+static int      lut_applied;
+static uint32_t lut_payload_size;
+
+static uint32_t lut_chunk_addr[LUT_MAX_CHUNKS];
+static uint32_t lut_chunk_size[LUT_MAX_CHUNKS];
+static int      lut_chunk_count;
+
+/* ML's vsnprintf does not understand %u, and reopening the same FIO file twice
+ * in a row fails, so messages are accumulated and flushed once per action. */
+static char lut_logbuf[1024];
+
+static void lut_log(const char *fmt, ...)
+{
+    va_list ap;
+    int used, room;
+
+    if (!lut_log_on) return;
+    used = (int)strlen(lut_logbuf);
+    room = (int)sizeof(lut_logbuf) - used - 1;
+    if (room <= 0) return;
+    va_start(ap, fmt);
+    vsnprintf(lut_logbuf + used, room, fmt, ap);
+    va_end(ap);
+}
+
+static void lut_log_flush(void)
+{
+    FILE *f;
+    if (!lut_log_on) return;
+    if (!lut_logbuf[0]) return;
+    f = FIO_OpenFile(LUT_LOG, O_WRONLY | O_APPEND | O_CREAT);
+    if (!f) f = FIO_CreateFile(LUT_LOG);
+    if (f)
+    {
+        FIO_WriteFile(f, lut_logbuf, (uint32_t)strlen(lut_logbuf));
+        FIO_CloseFile(f);
+    }
+    lut_logbuf[0] = '\0';
+}
+
+/* Truth of the LUT area: *(0x0001845C) is the ROM base the develop worker adds
+ * 0xE214 to.  Returns 0 when the word does not look like a ROM pointer. */
+static uint32_t lut_area_runtime(void)
+{
+    uint32_t base = *(volatile uint32_t *)(uintptr_t)LUT_BASE_PTR;
+    if (base < 0xE0000000u || base > 0xEFFFFFFFu) return 0;
+    return base + LUT_AREA_OFS;
+}
+
+/* Refuse to write unless the cube still carries Canon's factory signature.
+ * This catches a wrong base address AND a leftover LUT from a previous session
+ * (which must be reverted first, otherwise the backup would be a modified cube). */
+static int lut_stock_ok(uint32_t addr)
+{
+    const uint32_t *w = (const uint32_t *)(uintptr_t)addr;
+    return w[0] == LUT_STOCK_BLACK && w[LUT_WORDS - 1u] == LUT_STOCK_WHITE;
+}
+
+static int lut_cube_ok(void)
+{
+    return lut_cube >= 0 && (unsigned)lut_cube < LUT_CUBES;
+}
+
+static uint32_t lut_cube_addr(void)
+{
+    return LUT_AREA + (uint32_t)lut_cube * LUT_CUBE_BYTES;
+}
+
+/* How many bytes LUT_FILE should contain for the current configuration. */
+static uint32_t lut_expected_size(uint32_t file_size)
+{
+    if (file_size == LUT_CUBE_BYTES * LUT_CUBES) return LUT_CUBE_BYTES * LUT_CUBES;
+    if (file_size == LUT_CUBE_BYTES) return LUT_CUBE_BYTES;
+    return 0;
+}
+
+static int lut_load_file(uint32_t size)
+{
+    FILE *f;
+    f = FIO_OpenFile(LUT_FILE, O_RDONLY);
+    if (!f)
+    {
+        lut_log("lvlut: cannot open %s\n", LUT_FILE);
+        return -1;
+    }
+    if (FIO_ReadFile(f, lut_new, (int)size) != (int)size)
+    {
+        FIO_CloseFile(f);
+        lut_log("lvlut: short read on %s\n", LUT_FILE);
+        return -1;
+    }
+    FIO_CloseFile(f);
+    return 0;
+}
+
+static int lut_alloc(uint32_t size)
+{
+    free(lut_new); free(lut_old);
+    lut_new = malloc(size);
+    lut_old = malloc(size);
+    if (!lut_new || !lut_old)
+    {
+        lut_log("lvlut: out of memory (need 2 x %d bytes)\n", (int)size);
+        free(lut_new); free(lut_old);
+        lut_new = lut_old = NULL;
+        return -1;
+    }
+    return 0;
+}
+
+static void lut_apply_priv(void *priv, int delta)
+{
+    struct patch p[LUT_MAX_CHUNKS];
+    uint32_t file_size = 0, payload, start, done;
+    int rc = E_PATCH_OK, rc_res = 0, n = 0;
+
+    (void)priv;
+    (void)delta;
+
+    if (lut_applied)
+    {
+        NotifyBox(2500, "LUT already applied");
+        return;
+    }
+    if (FIO_GetFileSize(LUT_FILE, &file_size) != 0)
+    {
+        lut_log("lvlut: cannot stat %s\n", LUT_FILE);
+        NotifyBox(3000, "LUT file missing");
+        lut_log_flush();
+        return;
+    }
+    payload = lut_expected_size(file_size);
+    if (!payload)
+    {
+        lut_log("lvlut: %s is %d bytes, expected %d or %d\n", LUT_FILE,
+                (int)file_size, (int)LUT_CUBE_BYTES,
+                (int)(LUT_CUBE_BYTES * LUT_CUBES));
+        NotifyBox(3500, "LUT size bad (%d)", (int)file_size);
+        lut_log_flush();
+        return;
+    }
+    if (payload == LUT_CUBE_BYTES && !lut_cube_ok())
+    {
+        NotifyBox(3500, "lvlut.cube must be 0..2");
+        lut_log_flush();
+        return;
+    }
+
+    {
+        uint32_t area = lut_area_runtime();
+        int i, ncubes = (int)(payload / LUT_CUBE_BYTES);
+
+        if (!area)
+        {
+            lut_log("lvlut: *(0x%06X)=0x%08X is not a ROM pointer - refused\n",
+                    (unsigned)LUT_BASE_PTR,
+                    (unsigned)*(volatile uint32_t *)(uintptr_t)LUT_BASE_PTR);
+            NotifyBox(3500, "LUT: bad area pointer");
+            lut_log_flush();
+            return;
+        }
+        if (area != LUT_AREA)
+            lut_log("lvlut: WARNING runtime area 0x%08X != expected 0x%08X\n",
+                    (unsigned)area, (unsigned)LUT_AREA);
+        start = (payload == LUT_CUBE_BYTES * LUT_CUBES) ? area
+                                                       : area + (uint32_t)lut_cube * LUT_CUBE_BYTES;
+        for (i = 0; i < ncubes; i++)
+        {
+            uint32_t a = start + (uint32_t)i * LUT_CUBE_BYTES;
+            if (!lut_stock_ok(a))
+            {
+                const uint32_t *w = (const uint32_t *)(uintptr_t)a;
+                lut_log("lvlut: cube %d @0x%08X not stock ([0]=0x%08X [last]=0x%08X) - refused\n",
+                        i, (unsigned)a, (unsigned)w[0], (unsigned)w[LUT_WORDS - 1u]);
+                NotifyBox(4000, "LUT: cube %d not stock", i);
+                lut_log_flush();
+                return;
+            }
+        }
+    }
+    if (lut_alloc(payload) != 0 || lut_load_file(payload) != 0)
+    {
+        NotifyBox(3500, "LUT load failed");
+        lut_log_flush();
+        return;
+    }
+
+    memset(p, 0, sizeof(p));
+    lut_chunk_count = 0;
+    done = 0;
+    while (done < payload && n < LUT_MAX_CHUNKS)
+    {
+        uint32_t addr = start + done;
+        uint32_t page_end = (addr & 0xFFFF0000u) + LUT_CHUNK_MAX;
+        uint32_t span = page_end - addr;
+        if (span > payload - done) span = payload - done;
+
+        memcpy(lut_old + done, (const void *)(uintptr_t)addr, span);
+
+        p[n].addr             = (uint8_t *)(uintptr_t)addr;
+        p[n].old_values       = lut_old + done;
+        p[n].new_values       = lut_new + done;
+        p[n].size             = span;
+        p[n].description      = "lvlut realtime 3D LUT";
+        p[n].is_instruction   = 0;
+        p[n].keep_rom_memtype = 1;
+
+        lut_chunk_addr[n] = addr;
+        lut_chunk_size[n] = span;
+        n++;
+        done += span;
+    }
+
+    if (done != payload)
+    {
+        lut_log("lvlut: payload needs more than %d chunks\n", LUT_MAX_CHUNKS);
+        NotifyBox(3500, "LUT too fragmented");
+        lut_log_flush();
+        return;
+    }
+
+    rc_res = mmu_reserve_pages_for_patches(p, (uint32_t)n);
+    rc = apply_patches(p, (uint32_t)n);
+    lut_log("lvlut: apply base=0x%08X area=0x%08X start=0x%08X size=%d chunks=%d rc_res=%d rc=%d\n",
+            (unsigned)*(volatile uint32_t *)(uintptr_t)LUT_BASE_PTR,
+            (unsigned)lut_area_runtime(), (unsigned)start, (int)payload, n, rc_res, rc);
+
+    if (rc == E_PATCH_OK)
+    {
+        const uint32_t *now = (const uint32_t *)(uintptr_t)start;
+        uint32_t words = payload / 4u;
+        int ok = 0, bad = 0, i;
+        const uint32_t *src = (const uint32_t *)lut_new;
+        uint32_t probes[3];
+        probes[0] = 0; probes[1] = words / 2u; probes[2] = words - 1u;
+        for (i = 0; i < 3; i++)
+        {
+            if (now[probes[i]] == src[probes[i]]) ok++; else bad++;
+        }
+        lut_log("lvlut: verify ok=%d bad=%d [0]=0x%08X [mid]=0x%08X [last]=0x%08X\n",
+                ok, bad, (unsigned)now[0], (unsigned)now[words / 2u],
+                (unsigned)now[words - 1u]);
+        lut_applied = 1;
+        lut_payload_size = payload;
+        NotifyBox(4000, "LUT applied (%d cubes)", (int)(payload / LUT_CUBE_BYTES));
+    }
+    else
+    {
+        NotifyBox(4000, "LUT apply failed rc=%d", rc);
+    }
+    lut_log_flush();
+}
+
+static void lut_revert_priv(void *priv, int delta)
+{
+    int i;
+    (void)priv;
+    (void)delta;
+
+    if (!lut_applied)
+    {
+        NotifyBox(2500, "LUT not applied");
+        return;
+    }
+    for (i = lut_chunk_count - 1; i >= 0; i--)
+        unpatch_memory((uintptr_t)lut_chunk_addr[i]);
+    lut_log("lvlut: revert chunks=%d size=%d\n", lut_chunk_count,
+            (int)lut_payload_size);
+    lut_applied = 0;
+    lut_chunk_count = 0;
+    NotifyBox(3000, "LUT reverted");
+    lut_log_flush();
+}
+
+static void lut_status_priv(void *priv, int delta)
+{
+    uint32_t sz = 0;
+    int have = (FIO_GetFileSize(LUT_FILE, &sz) == 0);
+
+    (void)priv;
+    (void)delta;
+    NotifyBox(5000, "LUT %s cube=%d file=%s(%d)",
+              lut_applied ? "ON" : "off", lut_cube,
+              have ? "ok" : "missing", (int)sz);
+}
+
+static struct menu_entry lut_menu[] = {
+    {
+        .name   = "Realtime 3D LUT",
+        .select = menu_open_submenu,
+        .submenu_width = 700,
+        .children = (struct menu_entry[]) {
+            {
+                .name   = "Apply ML/LUT/look.lut",
+                .select = lut_apply_priv,
+                .help   = "Write the generated cube over the selected stock cube.",
+            },
+            {
+                .name   = "Revert to stock cube",
+                .select = lut_revert_priv,
+                .help   = "Restore the backup taken when the LUT was applied.",
+            },
+            {
+                .name   = "Status",
+                .select = lut_status_priv,
+                .help   = "Show whether a LUT is applied and whether the file exists.",
+            },
+            MENU_EOL,
+        },
+    },
+    MENU_EOL,
+};
+
+static unsigned int lut_init(void)
+{
+    uint32_t sz = 0;
+
+    /* ZERO task_create() in MODULE_INIT. */
+    menu_add("Movie", lut_menu, COUNT(lut_menu));
+
+    /* Test hook: an empty ML/SETTINGS/LVLUT.RUN applies the LUT at start, the
+     * same pattern ogprobe uses, so the QEMU regression can drive it. */
+    if (FIO_GetFileSize("ML/SETTINGS/LVLUT.RUN", &sz) == 0)
+    {
+        lut_apply_priv(0, 0);
+    }
+    else if (lut_enable && lut_cube_ok())
+    {
+        lut_apply_priv(0, 0);
+    }
+    return 0;
+}
+
+static unsigned int lut_deinit(void)
+{
+    if (lut_applied) lut_revert_priv(0, 0);
+    return 0;
+}
+
+MODULE_INFO_START()
+    MODULE_INIT(lut_init)
+    MODULE_DEINIT(lut_deinit)
+MODULE_INFO_END()
+
+MODULE_CONFIGS_START()
+    MODULE_CONFIG(lut_enable)
+    MODULE_CONFIG(lut_cube)
+    MODULE_CONFIG(lut_log_on)
+MODULE_CONFIGS_END()
