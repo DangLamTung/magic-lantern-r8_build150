@@ -1852,15 +1852,11 @@ static int ogate_ram_ptr_ok(uint32_t v)
     return p >= 0x00010000u && p < 0x20000000u;
 }
 
-/* Safe point (#10 R6 lifecycle): never hot-write live CMOS/DIGIC blobs or
- * MemoryNavigator m7 while Movie LiveView is actively streaming or recording.
- * Allowed when !lv, !is_movie_mode(), or in Canon is_menu_mode() / PLAY/QR. */
+/* Safe point: never hot-patch while H.264 recording is active.
+ * Outside REC, allow immediate 1-click apply/revert from the ML menu. */
 static int ogate_safe_point(void)
 {
-    if (RECORDING) return 0;
-    if (!lv) return 1;
-    if (is_menu_mode() || is_play_or_qr_mode()) return 1;
-    return 0;
+    return !RECORDING;
 }
 
 static void ogate_restore_blobs_ram(void)
