@@ -14,6 +14,7 @@
 #include "property.h"
 #include "fps.h"
 #include "module.h"
+#include "timer.h"
 
 /* to refactor with CBR */
 extern void _lv_vsync_signal();
@@ -66,7 +67,8 @@ int wait_lv_frames(int num_frames)
         frame_duration = MAX(frame_duration, 1000000 / fps);
         msleep(20);
         count++;
-        if (count > num_frames * frame_duration * 2 / 20)
+        /* frame_duration is in us; count steps are 20 ms */
+        if (count > num_frames * frame_duration * 2 / 20000)
         {
             /* timeout */
             return 0;
@@ -122,6 +124,78 @@ static void FAST vsync_func() // called once per frame.. in theory :)
     display_shake_step();
     #endif
 }
+
+#ifdef CONFIG_DIGIC_X
+/* R8 has no SensorDriverState spy yet; tick CBR_VSYNC / wait_lv_frames from
+ * a dedicated task, using the frame period reported by fps_get_current_x1000().
+ * It must not run in ShootTask: raw_lv_request() calls wait_lv_frames() from
+ * ShootTask, and a tick from the same task would deadlock. */
+static volatile int ml_lv_tick_running = 0;
+
+static void ml_lv_tick_task(void *unused)
+{
+    (void)unused;
+    while (ml_lv_tick_running)
+    {
+        ml_lv_vsync_tick_if_due();
+        msleep(2);
+    }
+}
+
+void ml_lv_tick_start(void)
+{
+    if (ml_lv_tick_running) return;
+    ml_lv_tick_running = 1;
+    task_create("ml_lv_tick", 0x1e, 0x1000, ml_lv_tick_task, 0);
+}
+
+void ml_lv_vsync_tick_if_due(void)
+{
+    static uint64_t last_us = 0;
+    static uint32_t acc_us = 0;
+
+    if (!lv)
+    {
+        last_us = 0;
+        acc_us = 0;
+        return;
+    }
+
+    int fps = fps_get_current_x1000();
+    if (fps <= 0)
+    {
+        /* QEMU does not fill Canon's fps state; 30 fps keeps the tick alive
+         * for R8_RAW_LV testing. Real R8 reports fps_x1000 > 0 in LiveView. */
+        fps = 30000;
+    }
+
+    uint64_t now = get_us_clock();
+    if (!last_us)
+    {
+        last_us = now;
+        return;
+    }
+
+    uint32_t dt = (uint32_t)(now - last_us);
+    last_us = now;
+
+    /* LiveView paused/stalled: resync instead of firing a burst of ticks */
+    if (dt > 200000)
+    {
+        acc_us = 0;
+        return;
+    }
+
+    acc_us += dt;
+    /* fps is x1000 (e.g. 30000 for 30 fps) -> period in microseconds */
+    uint32_t period_us = (uint32_t)(1000000000ULL / (uint32_t)fps);
+    if (acc_us >= period_us)
+    {
+        acc_us -= period_us;
+        vsync_func();
+    }
+}
+#endif
 
 #ifdef CONFIG_550D
 int display_is_on_550D = 0;

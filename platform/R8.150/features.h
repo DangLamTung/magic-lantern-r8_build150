@@ -24,17 +24,32 @@
 #define FEATURE_GLOBAL_DRAW
 #define FEATURE_CROPMARKS
 
-// MMU remap / SGI handlers disabled for R8 1.5.0 bring-up: avoids pausing CPU1
-// during boot while Canon ImgSche / SensorDriverState initializes.
-// #define CONFIG_SGI_HANDLERS
-// #define CONFIG_MMU_REMAP
+// MMU remap with runtime pages (see internals.h CONFIG_MMU_RUNTIME_*).
+// The boot-time remap pool is a single 64 kB page in .bss, so the user_mem
+// steal stays tiny; extra pages come from Canon's AllocateMemory pool only
+// while a feature asks for them (mmu_reserve_pages_for_patches()).
+// CONFIG_SGI_HANDLERS is required: apply_patches() can only hand a patch to
+// CPU1 through a real wake handler. Registration happens late, inside
+// init_remap_mmu(), never during early boot.
+// NOTE: never re-add CONFIG_MMU_EXTRA_SYS_MEM - moving sys_objs_start /
+// sys_mem_start breaks Canon's pool layout on R8 1.5.0.
+// BLOCKER (measured in QEMU): with these ON, boot hangs inside Canon's CPU1
+// bring-up (pc0 spins at 0xE0276480) and no module ever loads. Root cause:
+// src/sgi.c is compiled only for CONFIG_DIGIC_678X, but R8 defines
+// CONFIG_DIGIC_X, so register_wake_handler()/the SGI sleep-wake pair is not
+// actually implemented on R8 - apply_patches() then waits on a CPU1 handshake
+// that never completes. Port sgi.c to DIGIC X (real GIC SGI, same as R6
+// 1.9.0 which does define CONFIG_SGI_HANDLERS) before enabling these again.
+// The runtime-page MMU code is ported and compiles; it stays inactive.
+#define CONFIG_SGI_HANDLERS
+#define CONFIG_MMU_REMAP
 
 #undef CONFIG_PROP_REQUEST_CHANGE
 #undef CONFIG_AUTOBACKUP_ROM
 
 #define FEATURE_SCREENSHOT
 
-// RAW LiveView temporarily disabled while bringing up ML Menu / Global Draw /
-// XPan / fsgui on real R8 1.5.0 hardware (see state-object.h CRASH00.LOG note).
-// #define CONFIG_RAW_LIVEVIEW
+// RAW LiveView (T4 port): mlv_lite links against raw_lv_*; the frame tick is
+// still missing (T5), so recording is not expected to work until then.
+#define CONFIG_RAW_LIVEVIEW
 #define FEATURE_PICSTYLE

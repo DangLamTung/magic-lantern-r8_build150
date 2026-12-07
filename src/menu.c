@@ -5529,6 +5529,7 @@ menu_init( void )
     menu_find_by_name( "Audio",     ICON_ML_AUDIO   );
     menu_find_by_name( "Expo",      ICON_ML_EXPO    );
     menu_find_by_name( "Overlay",   ICON_ML_OVERLAY );
+    menu_find_by_name( "Film",      ICON_ML_FILM    );
     menu_find_by_name( "Movie",     ICON_ML_MOVIE   );
     menu_find_by_name( "Shoot",     ICON_ML_SHOOT   );
     menu_find_by_name( "Focus",     ICON_ML_FOCUS   );

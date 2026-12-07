@@ -242,6 +242,10 @@ int detect_double_click(int key, int pressed_code, int unpressed_code);
 
 int handle_common_events_startup(struct event * event);
 int handle_common_events_by_feature(struct event * event);
+
+/* Non-zero while a module owns the whole screen (fsgui Film Shelf): gui.c then
+ * drops every user button/dial event before Canon's XCM1 GUI can act on it. */
+extern int ml_ui_capture_inputs;
 int handle_other_events(struct event * event);
 
 /**

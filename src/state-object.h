@@ -72,5 +72,9 @@ SIZE_CHECK_STRUCT( state_object, 0x20 );
 
 /* waits for N LiveView frames (using state object vsync) */
 int wait_lv_frames(int num_frames);
+#ifdef CONFIG_DIGIC_X
+void ml_lv_vsync_tick_if_due(void);
+void ml_lv_tick_start(void);
+#endif
 
 #endif

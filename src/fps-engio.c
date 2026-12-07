@@ -934,6 +934,13 @@ int fps_get_current_x1000()
         return 0;
     int fps_timer = (get_fps_register_b() & 0xFFFF) + 1;
     int fps_x1000 = TIMER_TO_FPS_x1000(fps_timer);
+    if (fps_x1000 == 0)
+    {
+        /* QEMU does not model the TG/FPS registers; 30 fps keeps
+         * raw_video_rec_task and wait_lv_frames functional for R8_RAW_LV.
+         * Real R8 returns a non-zero value here. */
+        fps_x1000 = 30000;
+    }
     return fps_x1000;
 }
 

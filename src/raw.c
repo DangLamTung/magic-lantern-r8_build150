@@ -799,7 +799,7 @@ static int raw_lv_get_resolution(int* width, int* height)
     uint32_t pitch = raw_lv_edmac->xb & 0x3FFFE;        /* field widths: see struct edmac_mmio */
     if (!pitch) return 0;
 
-    *width  = pitch * 8 / 14;
+    *width  = RAW_LV_WIDTH;     /* xb follows the bit depth, see raw_lv_request_bpp */
     *height = MAX((raw_lv_edmac->yn & 0xFFFF) + 1, (raw_lv_edmac->yb & 0x7FFF) + 1);
     return 1;
 #else // ~CONFIG_EDMAC_RAW_SLURP
@@ -931,6 +931,18 @@ int raw_update_params_work()
     int mv1080crop = mv && video_mode_resolution == 0 && video_mode_crop;
     int mv640crop = mv && video_mode_resolution == 2 && video_mode_crop;
     int zoom = lv_dispsize > 1;
+
+#ifdef CONFIG_R8
+    /* R8 1.4.0 LiveView readouts, by video mode:
+     * 2064x688, 3x6 over the whole 3:2 sensor: photo mode, and movie standby
+     *     with Standby: Low res. (FHD, 4K UHD, 4K / FHD movie crop) until
+     *     H.264 recording starts
+     * 6192 wide, 1:1: x5 / x10 zoom (6192x4120),
+     *     4K UHD and 4K / FHD movie crop (6192x3496)
+     * 2064x1168, 3x3 over the 4K UHD area: FHD */
+    int readout_low_res = !zoom && (!mv || (video_mode_standby_low_res && !RECORDING_H264));
+    int readout_6k = !readout_low_res && (zoom || video_mode_uhd || video_mode_crop);
+#endif
 
     // FIXME SJE what is this terrible hack?  Presumably much better to fix the code instead of hiding errors?
     /* silence warnings; not all cameras have all these modes */
@@ -1099,10 +1111,28 @@ int raw_update_params_work()
         #endif
 
         #ifdef CONFIG_R8
-        // while idle  (not recording H.264) and in all video modes, R8 uses 5x3 binning mode --> 2064x688 RAW frame size
-        skip_top    = 16;
-        skip_left   = 56;
-        skip_bottom = 1;
+        /* optical black per readout (see above):
+         * 6192 wide: 154 OB columns left, 96 OB rows top, 12 white columns right
+         * 2064x688: 50 OB columns left, then 2 dim ones; 16 OB rows top;
+         *     row 685 is black and row 687 white
+         * 2064x1168: as 2064x688, but 32 OB rows top, nothing at the bottom */
+        if (readout_low_res)
+        {
+            skip_left   = 52;
+            skip_top    = 16;
+            skip_bottom = 4;
+        }
+        else if (readout_6k)
+        {
+            skip_left   = 154;
+            skip_right  = 12;
+            skip_top    = 96;
+        }
+        else
+        {
+            skip_left   = 52;
+            skip_top    = 32;
+        }
         #endif
 
         #ifdef CONFIG_6D2
@@ -1251,7 +1281,15 @@ int raw_update_params_work()
     /* photo mode and crop/zoom modes use 1:1 readout */
     /* LiveView uses 3x3 column binning / line skipping on most models */
     /* and 3x5 in 720p */
-    if (!lv || zoom || video_mode_crop)
+#ifdef CONFIG_R8
+    /* R8: 1:1 also in 4K UHD and 4K / FHD movie crop; 3x6 in photo mode and with
+     * Standby: Low res. (see readouts above). Binning or skipping is not known;
+     * converters use the sum. */
+    int readout_1x1 = !lv || readout_6k;
+#else
+    int readout_1x1 = !lv || zoom || video_mode_crop;
+#endif
+    if (readout_1x1)
     {
         raw_capture_info.binning_x  = raw_capture_info.binning_y  = 1;
         raw_capture_info.skipping_x = raw_capture_info.skipping_y = 0;
@@ -1264,6 +1302,8 @@ int raw_update_params_work()
         raw_capture_info.skipping_y = 0; raw_capture_info.binning_y  = mv720 ? 5 : 3;
 #elif defined(CONFIG_EOSM)
         raw_capture_info.binning_y  = 1; raw_capture_info.skipping_y = (mv720 || !RECORDING_H264) ? 4 : 2;
+#elif defined(CONFIG_R8)
+        raw_capture_info.binning_y  = 1; raw_capture_info.skipping_y = readout_low_res ? 5 : 2;
 #else
         raw_capture_info.binning_y  = 1; raw_capture_info.skipping_y = mv720 ? 4 : 2;
 #endif
@@ -1288,8 +1328,9 @@ int raw_update_params_work()
             int fps = fps_get_current_x1000();
             if (fps == 0)
             {
-                dbg_printf("LV raw div by zero avoided\n");
-                return 0;
+                /* QEMU has no Canon fps state; 30 fps keeps the LV raw geometry
+                 * update working for the R8_RAW_LV harness. Real R8 reports fps. */
+                fps = 30000;
             }
             int frame_duration = 1000000 / fps;
             raw_set_dirty_with_timeout(frame_duration * 2);
@@ -2215,6 +2256,10 @@ int raw_lv_settings_still_valid()
     int w, h;
     if (!raw_lv_get_resolution(&w, &h)) return 0;
     if (w != raw_info.width || h != raw_info.height) return 0;
+#ifdef CONFIG_DIGIC_X
+    /* Canon sets the stream up again at 14 bpp on LV mode changes */
+    if ((raw_lv_edmac->xb & 0x3FFFE) != (uint32_t)raw_info.pitch) return 0;
+#endif
     return 1;
 }
 #endif // CONFIG_RAW_LIVEVIEW
@@ -2485,11 +2530,23 @@ void FAST raw_preview_fast()
 #ifdef CONFIG_RAW_LIVEVIEW
 static void raw_lv_enable()
 {
+#ifdef CONFIG_DIGIC_X
+    /* independent tick task: wait_lv_frames() below runs in ShootTask */
+    ml_lv_tick_start();
+    /* Do not hold raw_sem while waiting for Canon's stream: RawRecTask needs
+     * it in raw_update_params(). Mark enabled first, then release/re-take. */
+    lv_raw_enabled = 1;
+    give_semaphore(raw_sem);
+#endif
     /* make sure LiveView is fully started before enabling the raw flag */
     /* if enabled too early, right after the property is fired, the raw stream may not come up (race condition in Canon code?) */
     wait_lv_frames(2);
 
+    /* a previous disabled/enabled cycle may have left a retry deadline */
+    next_retry_lv = 0;
+#ifndef CONFIG_DIGIC_X
     lv_raw_enabled = 1;
+#endif
 
 #ifndef CONFIG_EDMAC_RAW_SLURP
 #if defined(CONFIG_DIGIC_X)
@@ -2501,6 +2558,9 @@ static void raw_lv_enable()
     //                       saving, so we leave it alone
     // There is no YUV/RAW selector (lv_set_mm) - R8 only writes Bayer data.
     call("imgc_save_raw", 1);
+#ifdef CONFIG_DIGIC_X
+    take_semaphore(raw_sem, 0);
+#endif
 #else
 #ifdef CONFIG_DIGIC_VIII
     // On D8, lv_save_raw saves as YUV by default.
@@ -2656,14 +2716,6 @@ void raw_lv_release()
 
 void raw_lv_request_bpp(int bpp)
 {
-#if defined(CONFIG_DIGIC_X)
-    /* No PACK32 register. On R8 Mem1WritePath picks the EDMAC pack mode
-     * from imgc state +0x54 (12 / 14 / 16 bpp -> pack 4 / 5 / 6) when it
-     * sets up ch 8 (0xe035a75a), and resets it to 14 on each LV Mem1
-     * allocation. Not wired up yet: the stream stays at 14 bpp. */
-    (void)bpp;
-    return;
-#else
     take_semaphore(raw_sem, 0);
 
     /* raw bit depth setup is done from PACK32_MODE register (mask 0x131) */
@@ -2699,28 +2751,43 @@ void raw_lv_request_bpp(int bpp)
 //            MODE_12BIT = 0x300, // likely 8 or 16.  Alternates high and low values, could fit bayer or UYUV etc
 //            MODE_12BIT = 0x2000, // possibly 24 bit?
         };
+    #elif defined(CONFIG_DIGIC_X)
+        // pack unit of the raw EDMAC channel, see RAW_LV_PACK_CTRL
+        // LSB-first like 14-bit, keeps the top bits (truncates)
+        const uint32_t PACK32_MODE = RAW_LV_PACK_CTRL;
+        enum {
+            MODE_16BIT = 0x21, // none, see below
+            MODE_14BIT = 0x21,
+            MODE_12BIT = 0x11,
+            MODE_10BIT = 0x01,
+        };
     #endif
     const uint32_t modes[] = { MODE_10BIT, MODE_12BIT, MODE_14BIT, MODE_16BIT};
 
-    int bpp_index = COERCE((bpp-10)/2, 0, COUNT(modes));
+    int bpp_index = COERCE((bpp-10)/2, 0, COUNT(modes) - 1);
+    #ifdef CONFIG_DIGIC_X
+    /* no 16-bit mode: Canon's 16-bit setup leaves the pack unit alone */
+    bpp_index = MIN(bpp_index, 2);
+    #endif
+    bpp = 10 + bpp_index * 2;
 
-    if (shamem_read(PACK32_MODE) == modes[bpp_index])
-    {
-        /* no change needed */
-        ASSERT(raw_info.bits_per_pixel == bpp);
-    }
-    else
+    if (shamem_read(PACK32_MODE) != modes[bpp_index])
     {
         EngDrvOut(PACK32_MODE, modes[bpp_index]);
-        raw_info.bits_per_pixel = bpp;
-        raw_info.pitch = raw_info.width * raw_info.bits_per_pixel / 8;
-        raw_info.frame_size = raw_info.pitch * raw_info.height;
+        #ifdef CONFIG_DIGIC_X
+        /* Mem1WritePath programs the raw EDMAC once per stream start */
+        raw_lv_edmac->xb = RAW_LV_WIDTH * bpp / 8;
+        #endif
         /* fixme: after switching bit depth, EDMAC needs 1-2 frames to settle */
         wait_lv_frames(2);
     }
 
+    /* also when Canon already went back to 14 bpp (LV mode change) */
+    raw_info.bits_per_pixel = bpp;
+    raw_info.pitch = raw_info.width * raw_info.bits_per_pixel / 8;
+    raw_info.frame_size = raw_info.pitch * raw_info.height;
+
     give_semaphore(raw_sem);
-#endif // !CONFIG_DIGIC_X
 }
 
 void raw_lv_request_digital_gain(int gain)

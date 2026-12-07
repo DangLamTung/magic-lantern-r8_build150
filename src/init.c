@@ -58,6 +58,7 @@ extern void platform_post_init();
 
 #if defined(CONFIG_MMU_REMAP)
 #include "patch.h"
+#include "propvalues.h"
 #endif
 
 static int _hold_your_horses = 1; // 0 after config is read
@@ -468,10 +469,20 @@ static void led_fade(int arg1, void * on)
 /* This runs ML initialization routines and starts user tasks.
  * Unlike init_task, from here we can do file I/O and others.
  */
+#if defined(CONFIG_R8)
+/* defined next to the assert handler below; needed earlier for the boot marker */
+static void r8_diag_log(const char *tag);
+static void r8_diag_task(void *unused);
+#endif
+
 static void my_big_init_task()
 {
     _mem_init();
     _find_ml_card();
+#if defined(CONFIG_R8)
+    r8_diag_log("BOOT");
+    task_create("r8diag", 0x1e, 0x1000, r8_diag_task, 0);
+#endif
 
     /* should we require SET for loading ML, or not? */
     extern int _set_at_startup;
@@ -551,6 +562,7 @@ static void my_big_init_task()
     call_init_funcs(); // among other things, this initialises modules
     msleep(200); // leave some time for property handlers to run
 
+
 #ifdef CONFIG_XF605
     uart_printf("hello from ML, after early tasks");
 #endif
@@ -622,6 +634,92 @@ void hold_your_horses()
     }
 }
 
+#if defined(CONFIG_R8)
+/** R8 crash/boot diagnostics.
+ *
+ * The words that decide an R8 movie/Open Gate failure are not in Canon's assert
+ * message, so they are captured here:
+ *   0x00016D18+4  row index used by ImageSequence (GetCurrentRow @0xE0B7FB02)
+ *   0xE1393C9C[]  row -> sensor slot map (the ONLY such table in the ROM);
+ *                 row 6 = 4K 50/60p family, row 13 = 4K crop/HI_FPS family
+ *   0x00016030..  Prima::SensorDriverState block (assert at :2858 checks +8)
+ *   0x00107550    imager mode / sub-mode
+ *   num_patches   how many ROM patches were live when it crashed
+ * Read-only: a handful of word loads, safe in the assert handler.
+ */
+static void r8_diag_block(char *buf, size_t size)
+{
+    uint32_t row  = *(volatile uint32_t *)(uintptr_t)0x00016D1Cu;
+    int slot = -1;
+    if (row < 17u)
+        slot = (int)*(volatile uint32_t *)(uintptr_t)(0xE1393C9Cu + row * 4u);
+
+    snprintf(buf, size,
+        "r8diag: row=%d slot=%d mv=%d res=%d fps=%d crop=%d pch=%d/%d\n"
+        "r8diag: sd=%x %x %x %x t550=%x t554=%x\n",
+        (int)row, slot, is_movie_mode() ? 1 : 0,
+        video_mode_resolution, video_mode_fps, video_mode_crop,
+        num_patches, MAX_PATCHES,
+        (unsigned)*(volatile uint32_t *)(uintptr_t)0x00016030u,
+        (unsigned)*(volatile uint32_t *)(uintptr_t)0x00016034u,
+        (unsigned)*(volatile uint32_t *)(uintptr_t)0x00016038u,
+        (unsigned)*(volatile uint32_t *)(uintptr_t)0x0001603Cu,
+        (unsigned)*(volatile uint32_t *)(uintptr_t)0x00107550u,
+        (unsigned)*(volatile uint32_t *)(uintptr_t)0x00107554u);
+}
+
+/* Delayed marker: a tiny task writes the steady-state block a few seconds in,
+ * independent of how far the init task gets (some build paths return early). */
+static void r8_diag_task(void *unused)
+{
+    (void)unused;
+    msleep(4000);
+    r8_diag_log("LATE");
+}
+
+/* Boot-time copy: written once the card is mounted, so every session leaves a
+ * marker of the state Canon booted into (photo vs movie, row, patch budget). */
+static void r8_diag_log(const char *tag)
+{
+    /* FIO_CreateFileOrAppend does not append on this build (verified in QEMU:
+     * the second marker never appeared), so keep every marker in RAM and rewrite
+     * the whole file - the same pattern ogprobe uses successfully on the R8. */
+    static char buf[1024];
+    char blk[256];
+    char line[320];
+    int n;
+    FILE *f;
+    size_t used = strlen(buf);
+
+    if (used + sizeof(line) >= sizeof(buf)) return;
+    r8_diag_block(blk, sizeof(blk));
+    n = snprintf(line, sizeof(line), "[%s] %s", tag, blk);
+    if (n <= 0) return;
+    if (n > (int)sizeof(line) - 1) n = (int)sizeof(line) - 1;
+    memcpy(buf + used, line, (size_t)n);
+    buf[used + (size_t)n] = '\0';
+
+    f = FIO_CreateFile("ML/LOGS/R8DIAG.LOG");
+    if (!f) return;
+    FIO_WriteFile(f, buf, (size_t)strlen(buf));
+    FIO_CloseFile(f);
+}
+
+/* Read hardware EventFlag (0xE08512D0: 0xD2402000 + id*4, alloc bitmap @0x0016AE80).
+ * Guarded by id < 64 && bitmap[id] != 0 so unallocated slots / QEMU never touch MMIO. */
+static void r8_evflag_read(uint32_t st_addr, uint32_t exp_arr,
+                           uint32_t *out_got, uint32_t *out_exp)
+{
+    uint32_t idx = *(volatile uint32_t *)(uintptr_t)st_addr;
+    uint32_t id  = *(volatile uint32_t *)(uintptr_t)(st_addr + 0x18u);
+    *out_exp = (idx < 3u) ? *(volatile uint32_t *)(uintptr_t)(exp_arr + idx * 4u) : 0xFFFFu;
+    if (id < 64u && *(volatile uint32_t *)(uintptr_t)(0x0016AE80u + id * 4u) != 0u)
+        *out_got = *(volatile uint32_t *)(uintptr_t)(0xD2402000u + id * 4u) & 0x7FFFu;
+    else
+        *out_got = 0xFFFFu;
+}
+#endif /* CONFIG_R8 */
+
 /**
  * Custom assert handler - intercept ERR70 and try to save a crash log.
  * Crash log should contain Canon error message.
@@ -636,12 +734,73 @@ static void assert_save_crash_log(char* msg, char* file, int line, uint32_t lr)
     if (file == NULL)
         file = "nullptr";
 
-#ifdef CONFIG_DIGIC_678X
+#if defined(CONFIG_R8)
+    uint32_t isp_comp = *(volatile uint32_t *)0x00017960u;
+    uint32_t isp_wait = *(volatile uint32_t *)0x00017968u;
+    uint32_t isp_miss = isp_wait & ~isp_comp;
+    uint32_t isp_vd   = *(volatile uint32_t *)0x0001798Cu;
+    uint32_t corr_msk = *(volatile uint32_t *)0x00015E8Cu;
+    uint32_t sd_acc   = *(volatile uint32_t *)0x00016038u;
+    uint32_t dp_flg   = *(volatile uint32_t *)0x0013BB98u;
+    int job_pprch = -1, job_mode = -1;
+    uint32_t job_err = 0;
+    uint32_t isp_obj = *(volatile uint32_t *)0x0000F710u;
+    if (isp_obj >= 0x1000u && isp_obj < 0x40000000u && (isp_obj & 3u) == 0u)
+    {
+        uint32_t idx = *(volatile uint8_t *)(isp_obj + 20u);
+        if (idx < 4u)
+        {
+            uint32_t slot = *(volatile uint32_t *)(isp_obj + 12u + idx * 4u);
+            if (slot >= 0x1000u && slot < 0x40000000u && (slot & 3u) == 0u)
+            {
+                uint32_t job = *(volatile uint32_t *)slot;
+                if (job >= 0x1000u && job < 0x40000000u && (job & 3u) == 0u)
+                {
+                    job_pprch = (int)*(volatile uint32_t *)(job + 0x324u);
+                    job_mode  = (int)*(volatile uint32_t *)(job + 0x1C8u);
+                    job_err   = *(volatile uint32_t *)(job + 0x1CCu);
+                }
+            }
+        }
+    }
+    uint32_t rp_got, rp_exp, r1_got, r1_exp, rs_got, rs_exp, ol_got, ol_exp;
+    r8_evflag_read(0x000297C4u, 0x0016B608u, &rp_got, &rp_exp);
+    r8_evflag_read(0x0003C20Cu, 0x00181544u, &r1_got, &r1_exp);
+    r8_evflag_read(0x0003C28Cu, 0x00181588u, &rs_got, &rs_exp);
+    r8_evflag_read(0x0003C2D4u, 0x001815C8u, &ol_got, &ol_exp);
+    uint32_t ol_en = *(volatile uint32_t *)0x000297F8u;
+    uint32_t rs_en = *(volatile uint32_t *)0x000297FCu;
+    uint32_t c5_cnt = (rs_got != 0xFFFFu) ? *(volatile uint32_t *)0xD24207F8u : 0u;
+    snprintf(assert_msg, sizeof(assert_msg),
+        "ASSERT: %s\n"
+        "at %s:%d, %s:%x\n"
+        "lv:%d mode:%d\n"
+        "isp: comp=%x wait=%x miss=%x corr=%x vd=%d sd=%d dp=%d\n"
+        "job: pprch=%d mode=%d err=%x\n"
+        "r8rp: rp=%x/%x r1=%x/%x rs=%x/%x ol=%x/%x en=%d/%d c5=%x\n\n",
+        msg,
+        file, line, get_current_task_name(), lr,
+        lv, shooting_mode,
+        isp_comp, isp_wait, isp_miss, corr_msk, (int)isp_vd, (int)sd_acc, (int)dp_flg,
+        job_pprch, job_mode, job_err,
+        (unsigned)rp_got, (unsigned)rp_exp,
+        (unsigned)r1_got, (unsigned)r1_exp,
+        (unsigned)rs_got, (unsigned)rs_exp,
+        (unsigned)ol_got, (unsigned)ol_exp,
+        (int)ol_en, (int)rs_en, (unsigned)c5_cnt
+    );
+    {
+        size_t used = strlen(assert_msg);
+        if (used + 8 < sizeof(assert_msg))
+            r8_diag_block(assert_msg + used, sizeof(assert_msg) - used);
+    }
+#elif defined(CONFIG_DIGIC_678X)
     // compiler warning on unused len
     snprintf(assert_msg, sizeof(assert_msg),
 #else
     int len = snprintf(assert_msg, sizeof(assert_msg), 
 #endif
+#if !defined(CONFIG_R8)
         "ASSERT: %s\n"
         "at %s:%d, %s:%x\n"
         "lv:%d mode:%d\n\n", 
@@ -649,6 +808,7 @@ static void assert_save_crash_log(char* msg, char* file, int line, uint32_t lr)
         file, line, get_current_task_name(), lr,
         lv, shooting_mode
     );
+#endif
 // SJE FIXME: assert handling is buggy on modern Digic.
 // Disable some of it here and do quick hack output:
 #ifdef CONFIG_DIGIC_678X

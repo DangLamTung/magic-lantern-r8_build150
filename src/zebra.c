@@ -406,6 +406,9 @@ PROP_HANDLER(PROP_LCD_POSITION)
 /* from powersave.c */
 extern int idle_globaldraw_disable;
 
+/* from lens.c: CONFIG_INT("ml.info.bars") - clean Global Draw */
+extern int ml_info_bars;
+
 int get_global_draw() // menu setting, or off if 
 {
 #ifdef FEATURE_GLOBAL_DRAW
@@ -2690,6 +2693,18 @@ struct menu_entry zebra_menus[] = {
         .choices = (const char *[]) {"OFF", "LiveView", "QuickReview", "ON, all modes"},
         .help = "Enable/disable ML overlay graphics (zebra, cropmarks...)",
         //.essential = FOR_LIVEVIEW,
+    },
+    {
+        /* Clean Global Draw: keep cropmarks / zebras, drop ML's own telemetry
+         * bars from LiveView (they still show inside the ML menu).
+         * Defined in lens.c, gating should_draw_bottom_bar()/draw_ml_topbar(). */
+        .name = "ML Info Bars",
+        .priv       = &ml_info_bars,
+        .max = 1,
+        .choices = (const char *[]) {"OFF", "ON"},
+        .help = "ML top/bottom telemetry bars in LiveView.",
+        .help2 = "OFF = clean screen: cropmarks and overlays only.",
+        .depends_on = DEP_GLOBAL_DRAW,
     },
     #endif
     #ifdef FEATURE_ZEBRA
