@@ -1,0 +1,1094 @@
+/** Read-only Open Gate probe for Canon EOS R8 1.5.0.
+ *
+ * Dumps everything Phase 2 needs, and writes NOTHING to Canon memory:
+ *   - the Prima::SensorDriverState global block at 0x00016030 (20 words)
+ *   - the three state-transition trace rings it points at (+0x14/+0x18/+0x1C)
+ *   - *(0x00016068), the word both path3 and path4 handlers read
+ *   - the ImgSche state dword 0x00017908 and the one-shot flag 0x00017934
+ *   - the 0xE138A330 entry pair {0x28, 0xE0C69A57}
+ *   - free memory
+ *
+ * Run it from Debug -> "OG probe dump" while sitting in the mode you want
+ * measured (photo LiveView, then movie 4K 25p, then 30p). One file per run is
+ * appended, each block prefixed with the source of the run.
+ *
+ * Reading the state object from a TASK is safe; the platform header records that
+ * polling it inside INT-10h asserts at Prima::SensorDriverState.c:2858.
+ */
+
+#include <module.h>
+#include <dryos.h>
+#include <menu.h>
+#include <stdio.h>
+#include <string.h>
+#include <fio-ml.h>
+#include <mem.h>
+#include <propvalues.h>
+#include <config.h>
+
+static CONFIG_INT("ogprobe.runs", og_runs, 0);
+
+extern int GetMemoryInformation(int *total, int *free);
+
+#define FP_LOG "ML/LOGS/OGPROBE.LOG"
+
+/* The real camera log is much larger than QEMU's: all 7 DRAM buffers are valid
+ * there, each dumping 64 words plus up to 24 command-scan lines, and sub-object A
+ * adds 64 more. QEMU alone already used 9.8 KB of the old 12 KB, so a hardware run
+ * would have been silently cut. 48 KB leaves room for ~700 lines. */
+static char ogbuf[49152];
+static int og_truncated;
+
+static void og_flush(void)
+{
+    FILE *f = FIO_CreateFile(FP_LOG);
+    if (!f) return;
+    FIO_WriteFile(f, ogbuf, (int)strlen(ogbuf));
+    FIO_CloseFile(f);
+}
+
+static void og(const char *fmt, ...)
+{
+    va_list ap;
+    int room = (int)sizeof(ogbuf) - (int)strlen(ogbuf) - 2;
+    if (room <= 0)
+    {
+        /* Never lose lines without a trace: leave one visible marker, then stop.
+         * (The buffer is flushed by rewriting the file, so appending is the only
+         * option and the earlier content is worth more than later lines.) */
+        if (!og_truncated)
+        {
+            static const char mark[] = "*** LOG TRUNCATED: probe buffer full, later lines lost ***\n";
+            size_t m = sizeof(mark) - 1;
+            if (m + 1 < sizeof(ogbuf))
+            {
+                memcpy(ogbuf + sizeof(ogbuf) - m - 1, mark, m);
+                ogbuf[sizeof(ogbuf) - 1] = '\0';
+            }
+            og_truncated = 1;
+        }
+        return;
+    }
+    va_start(ap, fmt);
+    vsnprintf(ogbuf + strlen(ogbuf), room, fmt, ap);
+    va_end(ap);
+    {
+        size_t n = strlen(ogbuf);
+        if (n + 1 < sizeof(ogbuf)) { ogbuf[n] = '\n'; ogbuf[n + 1] = '\0'; }
+    }
+}
+
+#define RD32(a) (*(volatile uint32_t *)(a))
+#define RD16(a) (*(volatile uint16_t *)(a))
+#define RD8(a)  (*(volatile uint8_t *)(a))
+
+static int plausible_ptr(uint32_t v)
+{
+    /* DIGIC X uncached DRAM pointers carry bit 0x40000000 (e.g. 0x41522F20 for
+     * the live SensorDriver CMOS/DIGIC register buffers). Accept cached
+     * (0x00001000..0x1FFFFFFF) and uncached (0x40001000..0x5FFFFFFF) DRAM. */
+    uint32_t p = v & ~0x40000000u;
+    return p >= 0x00001000u && p < 0x20000000u;
+}
+
+/* ROM addresses are outside plausible_ptr()'s range; the descriptor bank lives
+ * in ROM, so it needs its own check. */
+static int rom_ptr(uint32_t v)
+{
+    return v >= 0xE0000000u && v < 0xE4000000u && (v & 1u) == 0;
+}
+
+/* Canon objects start with a pointer to an ASCII type name in ROM
+ * (e.g. 0xE22EB35C -> "StateObject", 0xE22F1EF0 -> "ImageSchedulerState").
+ * Printing it makes every hardware log self-naming. */
+/* Decode up to 24 chars of a ROM ASCII string. */
+static void og_ascii(uint32_t addr, char *out, int cap)
+{
+    int i;
+    if (cap < 2) { out[0] = 0; return; }
+    for (i = 0; i < cap - 1; i++)
+    {
+        char c = (char)RD8(addr + (uint32_t)i);
+        out[i] = c;
+        if (c == 0) break;
+    }
+    out[i] = 0;
+}
+
+static void og_tag(uint32_t obj, const char *what)
+{
+    uint32_t tp = RD32(obj);
+    char buf[25];
+    int i;
+    if (!rom_ptr(tp))
+    {
+        og("   %s type: (0x%08X not a ROM pointer)", what, (unsigned)tp);
+        return;
+    }
+    for (i = 0; i < 24; i++)
+    {
+        char c = (char)RD8(tp + (uint32_t)i);
+        buf[i] = c;
+        if (c == 0) break;
+    }
+    if (i == 24) buf[24] = 0;
+    og("   %s type: \"%s\" (0x%08X)", what, buf, (unsigned)tp);
+    /* A StateObject header carries its class name in the next word. */
+    if (strcmp(buf, "StateObject") == 0)
+    {
+        uint32_t cls = RD32(obj + 0x04);
+        if (rom_ptr(cls))
+        {
+            char cb[25];
+            og_ascii(cls, cb, sizeof(cb));
+            og("     class: \"%s\" (0x%08X)", cb, (unsigned)cls);
+        }
+    }
+}
+
+
+/* ---- Open Gate Phase 2: the seven live DRAM buffers behind ctx+0x64..0x80 ----
+ * On R6 the sensor slot data lives in DRAM blobs that Canon edits in place
+ * (OG_BLOB_CMOS 0x42B8116C / OG_BLOB_DIGIC 0x42B8AA48 in og_r6_190.h). On R8 the
+ * same role is played by the 0x4152xxxx buffers, but their layout is unknown, so
+ * this probe prints just enough to identify each one: the first 8 words, then
+ * how many words look like a command (top byte 0xD2 = DIGIC write, 0x04 = the
+ * R8 register form seen at ctx+0x0C/+0x98), and how many look like plain data.
+ * Read-only. */
+
+/* ---- Open Gate Phase 1: candidate R8 state globals ----
+ * Found by scanning the SensorDriver (0xE0C65000..0xE0C7A000) and
+ * ShootVsizeSetting (0xE0C9B000..0xE0CA0000) code windows for 16-bit
+ * PC-relative LDRs whose literal lands in low RAM. The method is validated by
+ * 0x00016030 (the already-known SensorDriverState block) coming out top with
+ * 104 references. These are candidates only: each one is dumped read-only so a
+ * hardware run can say what it holds. R6 equivalents in parentheses:
+ *   0x000173C8 (50 refs)  - hottest global in ShootVsizeSetting
+ *   0x0001B470 (30 refs)  - hottest in SensorDriver besides 0x16030
+ *   0x0002D048 (29 refs)
+ *   0x00017938 (20 refs)  - next to the known ImgSche 0x17908/0x17934
+ *   0x00017A68 (14 refs)  - also in the ImgSche cluster
+ *   0x0001761C / 0x00017628 - close to R6 OG_IMGCTRL 0x17658
+ *   0x00017398 (14 refs), 0x00016CF4 (13 refs), 0x00016068 (known: =6)
+ */
+static const uint32_t og_cand_addr[] =
+{
+    0x000173C8u, 0x0001B470u, 0x0002D048u, 0x00017938u, 0x00017A68u,
+    0x0001761Cu, 0x00017628u, 0x00017398u, 0x00016CF4u, 0x00016068u,
+};
+
+
+/* ---- Open Gate: LVCAP / Imager state (rounds 100-102) ----
+ * 0x00107550 holds the current LVCAP mode id (read by Canon's own mode-name
+ * printers at 0xE035EF0C / 0xE035FF0E / 0xE0360668), 0x00004FE4 holds the
+ * Imager object (loader in IMAGER_ModeChangeToMovFULL_BASE_FPS), 0x00008868 is
+ * the object whose +0x28 the "mode equipped" check compares against.
+ * Reading these on the camera names the mode each shooting setting really uses,
+ * which is the missing input for the Open Gate mode table.
+ */
+
+/* ---- Open Gate: property values (verified getter) ----
+ * 0xE085B5FA is R8 1.5.0's real prop_get_value: (prop, &ptr, &len) -> rc, and it
+ * returns a POINTER into PropMgr's live buffer. fsgui already relies on it for
+ * 0x04010001, so it is a known-good call on this body. Reading the aspect and the
+ * three movie properties names the shooting configuration without touching ROM.
+ */
+static int og_prop_get(uint32_t prop, void **ptr, uint32_t *len)
+{
+    typedef int (*t)(uint32_t, void **, uint32_t *);
+    return ((t)(0xE085B5FAu | 1u))(prop, ptr, len);
+}
+
+static void og_dump_props(void)
+{
+    static const struct { uint32_t id; const char *what; } items[] = {
+        { 0x80040054u, "IMAGE_ASPECT_RATIO" },
+        { 0x80050037u, "movie prop A" },
+        { 0x8003007Cu, "movie prop B" },
+        { 0x80070007u, "movie prop C" },
+        { 0x04010001u, "PictureStyle UserDef1" },
+        { 0x80040001u, "probe 0x80040001" },
+    };
+    int i;
+    og("  -- Canon properties (prop_get_value 0xE085B5FA) --");
+    for (i = 0; i < (int)(sizeof(items) / sizeof(items[0])); i++)
+    {
+        void *ptr = 0;
+        uint32_t len = 0;
+        int rc = og_prop_get(items[i].id, &ptr, &len);
+        uint32_t first = 0;
+        if (ptr && len >= 4) first = *(volatile uint32_t *)((uint32_t)ptr & ~0x40000000u);
+        og("   0x%08X rc=%d ptr=0x%08X len=%d first=%d  %s",
+           (unsigned)items[i].id, rc,
+           (unsigned)(uint32_t)ptr, (int)len, (int)first, items[i].what);
+    }
+}
+
+static void og_dump_lvcap_state(void)
+{
+    uint32_t mode = RD32(0x00107550u);
+    uint32_t sub  = RD32(0x00107554u);
+    uint32_t img  = RD32(0x00004FE4u);
+    uint32_t mobj = RD32(0x00008868u);
+    int i;
+
+    og("  -- LVCAP / Imager state --");
+    og("   *(0x107550) mode=%d (0x%X)  *(0x107554) sub=%d (0x%X)",
+       (int)mode, (unsigned)mode, (int)sub, (unsigned)sub);
+    og("   *(0x4FE4) Imager object=0x%08X  *(0x8868) mode object=0x%08X",
+       (unsigned)img, (unsigned)mobj);
+    if (plausible_ptr(img))
+    {
+        for (i = 0; i < 6; i++)
+            og("   imager+0x%02X: %08X %08X %08X %08X", i * 16,
+               (unsigned)RD32(img + (uint32_t)i * 16u),
+               (unsigned)RD32(img + (uint32_t)i * 16u + 4u),
+               (unsigned)RD32(img + (uint32_t)i * 16u + 8u),
+               (unsigned)RD32(img + (uint32_t)i * 16u + 12u));
+    }
+    if (plausible_ptr(mobj))
+    {
+        og("   modeobj+0x20: %08X %08X %08X %08X",
+           (unsigned)RD32(mobj + 0x20u), (unsigned)RD32(mobj + 0x24u),
+           (unsigned)RD32(mobj + 0x28u), (unsigned)RD32(mobj + 0x2Cu));
+    }
+}
+
+
+/* ---- Open Gate runtime state (R1-R4, rounds 138-142) -----------------
+ * Every address here was proven by disassembly and recorded in
+ * analysis/og_r8_150_map.h. The 17 "EngRsc*" handles printed until round 142 are
+ * gone: rounds 141/142 proved they are resource-lookup handles, not parameter
+ * records, so reading them told us nothing about Open Gate.
+ *
+ * What is dumped now is the chain that decides the frame geometry:
+ *   mode_id -> COL[mode] -> {HD time, VD time, sensor window W/H}
+ *   PostDev ctx (0x239F8) -> ChaseWrHsize
+ *   OrcaInSize (*(0x166E78)) -> X/Y scale (s,a,b,n)
+ */
+
+/* R1: timing tables (ROM) */
+#define R8_TIMING_T2      0xE138D8D4u   /* HD ticks, 17x17 u16, row stride 34 */
+#define R8_TIMING_T0      0xE138D44Cu   /* VD table, same shape */
+#define R8_COL_TBL        0xE138DFE4u   /* u32[101] mode_id -> column */
+/* R1-extended: sensor readout window (ROM), 16-byte records */
+#define R8_SENSOR_WIN     0xE1F64724u
+/* R149 candidate: per-mode sensor readout window table, 64-byte blocks.
+ * Block +0x30/+0x34 look like {u16 a, u16 rows}: B0 has {5832,4000}/{5400,4000}
+ * while B2 has {5832,3368}/{5400,3368} with everything else identical. Reading
+ * these on hardware in 4K vs Photo-LV-3:2 tells us whether the hypothesis holds. */
+#define R8_SENWIN_BASE    0xE1034920u
+#define R8_SENWIN_BLK     0x40u
+/* R4: PostDev ctx and OrcaInSize (RAM) */
+#define R8_POSTDEV_CTX    0x000239F8u
+#define R8_ORCA_INSIZE    0x00166E78u
+
+static void og_dump_ogate_globals(void)
+{
+    uint32_t mode_id, fps, col = 0;
+
+    og("  -- mode/fps global 0x107550 --");
+    mode_id = RD32(0x00107550u);
+    fps     = RD32(0x00107558u);
+    og("   mode_id=%d fps=%d  (+0x04=%d)", (int)mode_id, (int)fps,
+       (int)RD32(0x00107554u));
+
+    if (mode_id < 101u)
+    {
+        col = RD32(R8_COL_TBL + mode_id * 4u);
+        if (col < 17u)
+        {
+            og("   -> COL[mode]=%d  HD(T2)=%d VD(T0)=%d",
+               (int)col,
+               (int)RD16(R8_TIMING_T2 + col * 34u + fps * 2u),
+               (int)RD16(R8_TIMING_T0 + col * 34u + fps * 2u));
+            og("   -> sensor window W=%d H=%d  (rec 0x%08X)",
+               (int)RD32(R8_SENSOR_WIN + col * 16u),
+               (int)RD32(R8_SENSOR_WIN + col * 16u + 4u),
+               (unsigned)(R8_SENSOR_WIN + col * 16u));
+        }
+        else
+        {
+            og("   -> COL[mode]=%d (invalid, >=17)", (int)col);
+        }
+    }
+    else
+    {
+        og("   -> mode_id >= 101, no column");
+    }
+
+    og("  -- M1 shot-work object (*(0x128B8)) --");
+    {
+        uint32_t o = RD32(0x00128B8u);
+        og("   *(0x128B8)=0x%08X", (unsigned)o);
+        if (plausible_ptr(o))
+            og("   +0xDE0=%d +0x12C8=%d",
+               (int)RD32(o + 0xDE0u), (int)RD32(o + 0x12C8u));
+    }
+
+    og("  -- M2 MemoryNavigator object (*(0x88BC)) --");
+    {
+        static const struct { const char *name; uint32_t ofs; } sm[10] = {
+            { "m5",  0x02A8u }, { "m10", 0x0578u }, { "m4",  0x0848u },
+            { "m1",  0x0B18u }, { "mM3", 0x0DE8u }, { "m2",  0x10B8u },
+            { "m7",  0x1388u }, { "m8",  0x1658u }, { "m6",  0x1928u },
+            { "m9",  0x1BF8u },
+        };
+        uint32_t m = RD32(0x000088BCu);
+        uint32_t active_map = RD32(0x000088BCu + 8u);
+        int m_mode = plausible_ptr(m) ? (int)RD32(m) : -1;
+        og("   *(0x88BC)=0x%08X mode=%d active_map=%d (0x4DD0+0x2C)=0x%08X",
+           (unsigned)m, m_mode, (int)active_map,
+           (unsigned)RD32(0x0004DD0u + 0x2Cu));
+        if (plausible_ptr(m))
+        {
+            int s, t, printed = 0;
+            for (s = 0; s < 10 && printed < 48; s++)
+            {
+                for (t = 0; t < 45 && printed < 48; t++)
+                {
+                    uint32_t e = m + sm[s].ofs + (uint32_t)t * 16u;
+                    uint32_t reg = RD32(e + 0u);
+                    uint32_t ofs = RD32(e + 4u);
+                    uint32_t sz  = RD32(e + 8u);
+                    uint32_t cnt = RD32(e + 12u);
+                    if (sz >= 0x00800000u && sz <= 0x10000000u && cnt >= 1u && cnt <= 32u)
+                    {
+                        og("   %s[0x%02X] reg=%d ofs=0x%X sz=0x%08X cnt=%d",
+                           sm[s].name, t, (int)reg, (unsigned)ofs, (unsigned)sz, (int)cnt);
+                        printed++;
+                    }
+                }
+            }
+        }
+    }
+
+    og("  -- R4 PostDev ctx 0x239F8 (handle, ThY, ThC, QpC, ChaseWrHsize, Mode) --");
+    og("   %d %d %d %d | %d %d  (handle=0x%08X)",
+       (int)RD32(R8_POSTDEV_CTX + 0x00u), (int)RD32(R8_POSTDEV_CTX + 0x04u),
+       (int)RD32(R8_POSTDEV_CTX + 0x08u), (int)RD32(R8_POSTDEV_CTX + 0x0Cu),
+       (int)RD16(R8_POSTDEV_CTX + 0x10u), (int)RD32(R8_POSTDEV_CTX + 0x14u),
+       (unsigned)RD32(R8_POSTDEV_CTX + 0x00u));
+
+    og("  -- R4 OrcaInSize (*(0x166E78)) 4 blocks x {s,a,b} --");
+    {
+        uint32_t ob = RD32(R8_ORCA_INSIZE);
+        og("   *(0x166E78)=0x%08X", (unsigned)ob);
+        if (plausible_ptr(ob))
+        {
+            int k;
+            for (k = 0; k < 4; k++)
+            {
+                uint32_t b = ob + 0x10u + (uint32_t)k * 0x18u;
+                og("   blk%d s=%d a=%d b=%d n=%d", k,
+                   (int)RD32(b), (int)RD32(b + 4u),
+                   (int)RD32(b + 8u), (int)RD32(b + 12u));
+            }
+        }
+    }
+
+    og("  -- M6 player object frame field (+0xAB0) --");
+    {
+        uint32_t pp = RD32(0xE0B1983Cu);
+        og("   *(0xE0B1983C)=0x%08X", (unsigned)pp);
+        if (plausible_ptr(pp))
+        {
+            uint32_t ob2 = RD32(pp);
+            if (plausible_ptr(ob2))
+                og("   object=0x%08X  W(+0xA90)=%d H(+0xA94)=%d H2(+0xAB0)=%d",
+                   (unsigned)ob2, (int)RD32(ob2 + 0xA90u), (int)RD32(ob2 + 0xA94u),
+                   (int)RD32(ob2 + 0xAB0u));
+            else
+                og("   object=0x%08X (not a pointer)", (unsigned)ob2);
+        }
+    }
+
+    og("  -- R149 sensor-window table (16 blocks, +0x30/+0x34/+0x38) --");
+    {
+        int k;
+        for (k = 0; k < 16; k++)
+        {
+            uint32_t b = R8_SENWIN_BASE + (uint32_t)k * R8_SENWIN_BLK;
+            og("   blk%d @0x%08X: w1=0x%08X w2=0x%08X w3=0x%08X  (%d,%d) (%d,%d)",
+               k, (unsigned)b,
+               (unsigned)RD32(b + 0x30u), (unsigned)RD32(b + 0x34u),
+               (unsigned)RD32(b + 0x38u),
+               (int)RD16(b + 0x30u), (int)RD16(b + 0x32u),
+               (int)RD16(b + 0x34u), (int)RD16(b + 0x36u));
+        }
+    }
+
+    og("  -- R149b sensor-window live copy search in RAM --");
+    {
+        /* SAFETY: a blind 9.9 MB sweep (0x10000..0xA00000, every 4 bytes) can hit
+         * an unmapped page on the real camera and raise a data abort, killing the
+         * whole probe session. It is therefore OPT-IN: the card must carry
+         * ML/SETTINGS/OGPROBE_SCAN.RUN. Without it we print one line and move on. */
+        uint32_t scan_sz = 0;
+        int scan_on = (FIO_GetFileSize("ML/SETTINGS/OGPROBE_SCAN.RUN", &scan_sz) == 0);
+
+        if (!scan_on)
+        {
+            og("   skipped (put ML/SETTINGS/OGPROBE_SCAN.RUN on the card to enable)");
+        }
+        else
+        {
+            const uint32_t needle[2] = { 0x0D2816C8u, 0x0FA016C8u };
+            int ni;
+            for (ni = 0; ni < 2; ni++)
+            {
+                uint32_t a;
+                int hits = 0;
+                uint32_t first[4] = { 0, 0, 0, 0 };
+                for (a = 0x00010000u; a < 0x00A00000u; a += 4u)
+                {
+                    if (RD32(a) == needle[ni])
+                    {
+                        if (hits < 4) first[hits] = a;
+                        hits++;
+                    }
+                }
+                og("   needle 0x%08X: %d hit(s)  %08X %08X %08X %08X",
+                   (unsigned)needle[ni], hits,
+                   (unsigned)first[0], (unsigned)first[1],
+                   (unsigned)first[2], (unsigned)first[3]);
+            }
+
+            /* FAMILY scan (R171, endian fixed): find the LIVE copy of the sensor
+             * readout window / scaler record, which is what R6 patched in its
+             * CMOS/DIGIC RAM blobs.
+             *
+             * IMPORTANT endianness: the needle above proves the packed format is
+             * 0x0D2816C8 = (3368 << 16) | 5832, i.e. **height in the HIGH 16 bits,
+             * width in the LOW 16 bits** on this little-endian ARM. The previous
+             * version had these the wrong way round and would never match.
+             *
+             * Two shapes are scanned because R8 uses both:
+             *   A) u16 packed:  { u16 w; u16 h; }  -> w = v & 0xFFFF, h = v >> 16
+             *   B) u32 pair  :  { u32 w; u32 h; }  -> w = *a,     h = *(a + 4)
+             */
+            {
+                static const uint32_t ws[] = { 5832, 5400, 6000, 6192, 5472, 3840 };
+                static const uint32_t hs[] = { 2160, 2560, 2736, 2880,
+                                               2984, 3368, 3374, 3375, 3376,
+                                               3496, 3992, 4000, 4120 };
+                uint32_t a;
+                int hitsA = 0, hitsB = 0;
+                const int nw = (int)(sizeof(ws) / sizeof(ws[0]));
+                const int nh = (int)(sizeof(hs) / sizeof(hs[0]));
+
+                for (a = 0x00010000u; a < 0x00A00000u; a += 4u)
+                {
+                    uint32_t v = RD32(a);
+                    uint32_t w16 = v & 0xFFFFu;   /* width  (low half)  */
+                    uint32_t h16 = v >> 16;       /* height (high half) */
+                    uint32_t w32 = v;
+                    uint32_t h32 = RD32(a + 4u);
+                    int i;
+
+                    /* Shape A: packed 16-bit pair. */
+                    for (i = 0; i < nh; i++)
+                    {
+                        int k, okw = 0;
+                        if (h16 != hs[i]) continue;
+                        for (k = 0; k < nw; k++)
+                            if (w16 == ws[k]) { okw = 1; break; }
+                        if (!okw) continue;
+                        if (hitsA < 32)
+                            og("   fam16 %d x %d @0x%06X",
+                               (int)w16, (int)h16, (unsigned)a);
+                        hitsA++;
+                        break;
+                    }
+
+                    /* Shape B: two consecutive u32 {w, h}. */
+                    for (i = 0; i < nh; i++)
+                    {
+                        int k, okw = 0;
+                        if (h32 != hs[i]) continue;
+                        for (k = 0; k < nw; k++)
+                            if (w32 == ws[k]) { okw = 1; break; }
+                        if (!okw) continue;
+                        if (hitsB < 32)
+                            og("   fam32 %d x %d @0x%06X",
+                               (int)w32, (int)h32, (unsigned)a);
+                        hitsB++;
+                        break;
+                    }
+                }
+                og("   family scan: %d packed16 hit(s), %d pair32 hit(s)",
+                   hitsA, hitsB);
+            }
+        }
+    }
+
+    /* ---- R8_BLOB_PTRS = 0x00009378 (twin of R6 OG_BLOB_PTRS = 0x375B4) ----
+     * Proven by objdump of ImageSequence::ImageSequenceParam.c @ 0xE0B73512:
+     *   *(0x00009378 + 0x08) = active sensor mode/slot
+     *   *(0x00009378 + 0x0C) = LIVE CMOS register blob pointer (R6: 0x42B8116C)
+     *   *(0x00009378 + 0x10) = LIVE DIGIC register blob pointer (R6: 0x42B8AA48)
+     *     (contains {0xD2413064, val}, {0xD24124C0, val}, {0xD2412B04, val},
+     *      {0xD2408280, val} pairs checked by 0xE0B70598).
+     * Read-only: prints pointers, first 24 DIGIC 0xD241/0xD24081xx pairs, and
+     * saves 64 KB snapshots ML/LOGS/OG_CMOS.BIN and ML/LOGS/OG_DIGIC.BIN for
+     * offline diffing (Photo 3:2 vs 4K 25p) on Mac. */
+    /* ---- RAM pointers into the develop-record ROM (R6 OG_DEV_PTR/OG_POST_PTR) ----
+     * R6 keeps the LV-develop and MvPostDevelop records in ROM (0xE1F7F480 / 0xE1CA7D58)
+     * and reaches them through low-RAM .data pointers (OG_DEV_PTR 0x3F0A0,
+     * OG_POST_PTR 0x2DB5C). R8's record addresses differ, so this scans the firmware's
+     * low DRAM for any word that points into the 0xE1C00000..0xE2000000 record band and
+     * prints the first words of each target. Read-only; one hardware run identifies both
+     * records unambiguously (the develop record starts with small field counts). */
+    /* ---- R8 Defmark (R6 OG_DFMK_* twin): DefectParamGetDfmkData @0xE0C19B6A ----
+     * objdump of Prima::DefectParam.c:
+     *     ldr r5,=0x00016108          ; DfmkParam global (R6 twin: 0x389A4)
+     *     ldr r0,[r5,#0x3C]           ; init flag (must be 1)
+     *     ldr r0,[r5,#0x38]           ; calibration block base
+     *     switch (sensorMode) { r4 = base + <per-mode literal> }
+     *     default -> "DefectParamGetDfmkData SensorMode=[%d] not support"
+     * Per-sensor-mode offsets (literals @0xE0C19CD4..CE8):
+     *     1 -> 0x0CC328   2 -> 0x0E1BAC   3 -> 0x15FCD4
+     *     7 -> 0x0F2610   9 -> 0x175558  16 -> 0x077304
+     * Read-only. R6 patched its defmark list only to shift coordinates for a TALLER
+     * readout; at the stock 3496-row readout the factory list is already correct, so
+     * this dump is what we need before enabling a 4120-row readout. */
+    og("  -- R8 Defmark (R6 OG_DFMK_* twin) --");
+    {
+        uint32_t g = RD32(0x00016108u + 0x38u);
+        uint32_t f = RD32(0x00016108u + 0x3Cu);
+        og("   DfmkParam 0x16108: flag(+0x3C)=%d base(+0x38)=0x%08X", (int)f, (unsigned)g);
+        if (plausible_ptr(g))
+        {
+            static const uint32_t mode_lit[6] = { 1u, 2u, 3u, 7u, 9u, 16u };
+            static const uint32_t mode_ofs[6] = {
+                0x0CC328u, 0x0E1BACu, 0x15FCD4u, 0x0F2610u, 0x175558u, 0x077304u
+            };
+            int i;
+            og("   base[0..3]: %08X %08X %08X %08X",
+               (unsigned)RD32(g), (unsigned)RD32(g + 4u),
+               (unsigned)RD32(g + 8u), (unsigned)RD32(g + 12u));
+            for (i = 0; i < 6; i++)
+            {
+                uint32_t p = g + mode_ofs[i];
+                if (!plausible_ptr(p)) continue;
+                og("   mode %d -> 0x%08X  %08X %08X %08X %08X",
+                   (int)mode_lit[i], (unsigned)p,
+                   (unsigned)RD32(p), (unsigned)RD32(p + 4u),
+                   (unsigned)RD32(p + 8u), (unsigned)RD32(p + 12u));
+            }
+        }
+    }
+
+    /* ---- RAM pointers into the develop-record bands (R6 OG_DEV_PTR / OG_POST_PTR) ----
+     * R6 reaches its LV-develop record (0xE1F7F480, 0x9B0 B) and its MvPostDevelop
+     * record (0xE1CA7D58, 0xF0 B) through low-RAM .data pointers (0x3F0A0 / 0x2DB5C).
+     * R8 keeps the same *kind* of tables in these bands, so scan the firmware's low
+     * DRAM for words pointing there and print the target's first words. Read-only.
+     * Band A = 0xE1F00000..0xE1FFFFFF (develop / size / stage tables)
+     * Band B = 0xE1CA0000..0xE1CC0000 (post-develop / crop band, R6 layout) */
+    og("  -- RAM ptrs into develop bands (R6 OG_DEV_PTR 0x3F0A0 / OG_POST_PTR 0x2DB5C) --");
+    {
+        uint32_t a;
+        int nA = 0, nB = 0, shA = 0, shB = 0;
+        for (a = 0x00010000u; a < 0x00060000u; a += 4u)
+        {
+            uint32_t v = RD32(a), t;
+            if (v >= 0xE1F00000u && v < 0xE2000000u)
+            {
+                t = v & ~3u;
+                nA++;
+                if (shA < 30)
+                {
+                    og("   A [0x%06X] -> 0x%08X  %08X %08X %08X %08X",
+                       (unsigned)a, (unsigned)v, (unsigned)RD32(t),
+                       (unsigned)RD32(t + 4u), (unsigned)RD32(t + 8u), (unsigned)RD32(t + 12u));
+                    shA++;
+                }
+            }
+            else if (v >= 0xE1CA0000u && v < 0xE1CC0000u)
+            {
+                t = v & ~3u;
+                nB++;
+                if (shB < 20)
+                {
+                    og("   B [0x%06X] -> 0x%08X  %08X %08X %08X %08X",
+                       (unsigned)a, (unsigned)v, (unsigned)RD32(t),
+                       (unsigned)RD32(t + 4u), (unsigned)RD32(t + 8u), (unsigned)RD32(t + 12u));
+                    shB++;
+                }
+            }
+        }
+        og("   band A (0xE1F00000+): %d ptr(s);  band B (0xE1CA0000+): %d ptr(s)", nA, nB);
+    }
+
+    /* ---- Lucky LUT descriptor that GetCLog3LuckyParam actually uses --------
+     * objdump of GetCLog3LuckyParam @0xE04FA58E:
+     *     ldr r5,=0x00008EB8        ; global struct pointer (NOT 0x1845C)
+     *     ldr r2,[r5,#0]
+     *     bl  0xE029ADE6            ; worker FILLS that struct:
+     *          struct[0] = *(0x1845C) + 0xE214 + 15625*index*4
+     *          struct[1] = 15625, struct[2] = 25, struct[3] = 1
+     *     then out[0..2] = struct[0..2], out[3] = (struct[3] != 0) ? 0 : 1
+     * The consumer (BlockAffineLayer @0xE01AE8C6) applies the cube only when
+     * out[3] == 0 and grid == 25.  Read-only here. */
+    og("  -- Lucky LUT descriptor *(0x8EB8) (used by GetCLog3LuckyParam) --");
+    {
+        uint32_t sp = RD32(0x00008EB8u);
+        og("   global[0x8EB8] = 0x%08X usable=%d", (unsigned)sp, plausible_ptr(sp));
+        if (plausible_ptr(sp))
+        {
+            uint32_t tbl = RD32(sp), ent = RD32(sp + 4u);
+            uint32_t grd = RD32(sp + 8u), flg = RD32(sp + 12u);
+            og("   struct: ptr=0x%08X entries=%d grid=%d flag=%d  (flag==0 -> APPLY)",
+               (unsigned)tbl, (int)ent, (int)grd, (int)flg);
+            if (plausible_ptr(tbl))
+            {
+                int k;
+                for (k = 0; k < 8; k++)
+                    og("     [%d] @0x%08X = %08X", k, (unsigned)(tbl + (uint32_t)k * 4u),
+                       (unsigned)RD32(tbl + (uint32_t)k * 4u));
+                og("     [last] @0x%08X = %08X",
+                   (unsigned)(tbl + (ent ? (ent - 1u) * 4u : 0u)),
+                   (unsigned)RD32(tbl + (ent ? (ent - 1u) * 4u : 0u)));
+            }
+        }
+    }
+
+    /* ---- R8 sensor-slot state (R6 OG_LVCAP twin hunt) ----------------------
+     * GetSensorSlot @0xE0B7FB1E (objdump proven):
+     *     ldr r4,=0x00016D18          ; state struct
+     *     ldr r0,[r4,#4]              ; index (validated < 17)
+     *     ldr r0,=0xE1393CE0 ; -0x44  ; slot table base 0xE1393C9C
+     *     ldr.w r4,[r0,index,lsl #2]  ; -> sensor slot (0..10)
+     * Mode2Row @0xE0B26EB8:
+     *     ldr r0,=0xE138DF9E ; +0x46  ; row table base 0xE138DFE4
+     *     ldr.w r4,[r0,mode,lsl #2]   ; mode -> timing row (6..17, 17 = invalid)
+     * Read-only: one hardware run reveals the 4K capture-mode -> slot map that
+     * R6 patched through OG_LVCAP (R6: mode 0x1B stock slot 10, open gate slot 9). */
+    og("  -- R8 sensor-slot state (R6 OG_LVCAP twin hunt) --");
+    {
+        uint32_t idx = RD32(0x00016D1Cu);
+        og("   state 0x16D18: +0=%08X +4(idx)=%d +8=%08X +12=%08X",
+           (unsigned)RD32(0x00016D18u), (int)idx,
+           (unsigned)RD32(0x00016D20u), (unsigned)RD32(0x00016D24u));
+        {
+            int k, pos = 0;
+            char sbuf[80];
+            for (k = 0; k < 17 && pos + 4 < (int)sizeof(sbuf); k++)
+            {
+                uint32_t v = RD32(0xE1393C9Cu + (uint32_t)k * 4u);
+                pos += snprintf(sbuf + pos, sizeof(sbuf) - (size_t)pos,
+                                "%s%d", k ? "," : "", (int)v);
+            }
+            og("   slot table 0xE1393C9C[0..16]=[%s] (idx=%d -> %d)",
+               sbuf, (int)idx, idx < 17u ? (int)RD32(0xE1393C9Cu + idx * 4u) : -1);
+        }
+        /* capture-mode map candidate band (R6 OG_MAP_TBL 0xE0FEEF00, 0x20-byte records) */
+        {
+            uint32_t a;
+            og("   map band 0xE0FEEE40 (u16 pairs, 0x20 B/record):");
+            for (a = 0xE0FEEE40u; a < 0xE0FEF000u; a += 0x20u)
+            {
+                uint32_t w = RD32(a);
+                og("    0x%08X: %04X %04X %04X %04X %04X %04X %04X %04X",
+                   (unsigned)a, (unsigned)(w & 0xFFFFu), (unsigned)(w >> 16),
+                   (unsigned)(RD32(a + 4u) & 0xFFFFu), (unsigned)(RD32(a + 4u) >> 16),
+                   (unsigned)(RD32(a + 8u) & 0xFFFFu), (unsigned)(RD32(a + 8u) >> 16),
+                   (unsigned)(RD32(a + 12u) & 0xFFFFu), (unsigned)(RD32(a + 12u) >> 16));
+            }
+        }
+        og("   row table 0xE138DFE4[0x1B] = %d  (13 = 4K 29.97/25/23.98p)",
+           (int)RD32(0xE138DFE4u + 0x1Bu * 4u));
+        og("   row13 T0(ROD) @0xE138D60C = 0x%08X", (unsigned)RD32(0xE138D60Cu));
+    }
+
+    og("  -- R8_BLOB_PTRS 0x00009378 (R6 0x375B4 twin: live CMOS & DIGIC blobs) --");
+    {
+        uint32_t m    = RD32(0x00009380u); /* +0x08 */
+        uint32_t cmos = RD32(0x00009384u); /* +0x0C */
+        uint32_t dig  = RD32(0x00009388u); /* +0x10 */
+        og("   +0x00=%08X +0x04=%08X mode(+0x08)=%d",
+           (unsigned)RD32(0x00009378u), (unsigned)RD32(0x0000937Cu), (int)m);
+        og("   CMOS_BLOB(+0x0C)=0x%08X (ok=%d)  DIGIC_BLOB(+0x10)=0x%08X (ok=%d)",
+           (unsigned)cmos, plausible_ptr(cmos), (unsigned)dig, plausible_ptr(dig));
+        if (plausible_ptr(cmos))
+        {
+            og("   CMOS[0..3]: %08X %08X %08X %08X",
+               (unsigned)RD32(cmos), (unsigned)RD32(cmos + 4u),
+               (unsigned)RD32(cmos + 8u), (unsigned)RD32(cmos + 12u));
+            FILE *fc = FIO_CreateFile("ML/LOGS/OG_CMOS.BIN");
+            if (fc)
+            {
+                FIO_WriteFile(fc, (const void *)(uintptr_t)cmos, 65536u);
+                FIO_CloseFile(fc);
+                og("   saved ML/LOGS/OG_CMOS.BIN (65536 B from 0x%08X)", (unsigned)cmos);
+            }
+        }
+        if (plausible_ptr(dig))
+        {
+            uint32_t off;
+            int found = 0;
+            og("   DIGIC[0..3]: %08X %08X %08X %08X",
+               (unsigned)RD32(dig), (unsigned)RD32(dig + 4u),
+               (unsigned)RD32(dig + 8u), (unsigned)RD32(dig + 12u));
+            for (off = 0; off < 65536u && found < 24; off += 4u)
+            {
+                uint32_t r = RD32(dig + off);
+                if (r == 0xD2413064u || r == 0xD24124C0u || r == 0xD24124D0u ||
+                    r == 0xD2412B04u || r == 0xD2412B10u || r == 0xD2412B30u ||
+                    r == 0xD2408198u || r == 0xD240819Cu || r == 0xD2408280u)
+                {
+                    og("   DIGIC +0x%04X @0x%08X: reg=0x%08X val=0x%08X",
+                       (unsigned)off, (unsigned)(dig + off),
+                       (unsigned)r, (unsigned)RD32(dig + off + 4u));
+                    found++;
+                }
+            }
+            FILE *fd = FIO_CreateFile("ML/LOGS/OG_DIGIC.BIN");
+            if (fd)
+            {
+                FIO_WriteFile(fd, (const void *)(uintptr_t)dig, 65536u);
+                FIO_CloseFile(fd);
+                og("   saved ML/LOGS/OG_DIGIC.BIN (65536 B from 0x%08X)", (unsigned)dig);
+            }
+        }
+    }
+
+    /* ---- Canon "Lucky" 3D LUT (the C-Log 3 colour/tone cube) ----
+     * Reverse engineered from GetCLog3LuckyParam @0xE04FA58E and its worker
+     * @0xE029ADE6:
+     *     base  = *(*(0x00018444) + 0x18)          <- runtime RAM pointer
+     *     grid  = 25            (25^3 = 15625 entries)
+     *     entry = 4 bytes       (add.w r0,r0,r1,lsl #2)
+     *     ptr   = base + 0xE214 + 15625 * clog_index * 4
+     * The out struct is {ptr, 15625, 25, enabled}; C-Log 3 takes the branch
+     * where r0 (the "Clog" value) == 3. Read-only here: nothing is written. */
+    og("  -- Lucky 3D LUT (CLog3 colour cube) --");
+    {
+        /* GetLucky3DTable @0xE0837006 is exactly:
+         *     ldr r0,[pc,#120]  -> literal 0x00018444   (a RAM address)
+         *     ldr r0,[r0,#24]   -> r0 = *(0x0001845C)    (ONE dereference)
+         *     bx  lr
+         * Worker @0xE029ADE6 then builds
+         *     base = *(0x0001845C)
+         *     ptr  = base + 0xE214 + 15625 * clog_index * 4     (index 3 = CLog3)
+         * grid = 25, entries = 15625, entry size = 4 bytes.
+         * Everything below is read-only. */
+        uint32_t base = RD32(0x0001845Cu);
+        int b_ok = (base >= 0x00001000u && base < 0x60000000u) ||
+                   (base >= 0xE0000000u && base < 0xE4000000u);
+        og("   base *(0x1845C)=0x%08X usable=%d", (unsigned)base, b_ok);
+        if (b_ok)
+        {
+            uint32_t tbl = base + 0xE214u + 15625u * 3u * 4u;   /* index 3 = CLog3 */
+            int k;
+            og("   grid=25 entries=15625 entry=4B");
+            og("   CLog3 table @0x%08X", (unsigned)tbl);
+            for (k = 0; k < 8; k++)
+                og("    [%d] @0x%08X = %08X", k, (unsigned)(tbl + (uint32_t)k * 4u),
+                   (unsigned)RD32(tbl + (uint32_t)k * 4u));
+            og("    corner[0]    = %08X", (unsigned)RD32(tbl));
+            og("    corner[12]   = %08X", (unsigned)RD32(tbl + 12u * 4u));
+            og("    corner[last] = %08X", (unsigned)RD32(tbl + 15624u * 4u));
+        }
+    }
+
+    og("  -- M3 stage table (ROM, static) --");
+    og("   stage ptr table @0xE233E404 -> 0x%08X, records @0xE1F8E098 stride 0x30",
+       (unsigned)RD32(0xE233E404u));
+}
+
+static void og_dump_candidates(void)
+{
+    int i;
+    og("  -- candidate R8 state globals (%d) --",
+       (int)(sizeof(og_cand_addr) / sizeof(og_cand_addr[0])));
+    for (i = 0; i < (int)(sizeof(og_cand_addr) / sizeof(og_cand_addr[0])); i++)
+    {
+        uint32_t a = og_cand_addr[i];
+        og("   @0x%06X: %08X %08X %08X %08X", (unsigned)a,
+           (unsigned)RD32(a), (unsigned)RD32(a + 4u),
+           (unsigned)RD32(a + 8u), (unsigned)RD32(a + 12u));
+        og("       +0x10: %08X %08X %08X %08X",
+           (unsigned)RD32(a + 16u), (unsigned)RD32(a + 20u),
+           (unsigned)RD32(a + 24u), (unsigned)RD32(a + 28u));
+    }
+}
+
+
+/* Scan a RAM block for R8 register-command words. The only live example we have
+ * is ctx sub-object A, whose +0x0C / +0x10 / +0x98 held 0x042200C6, 0x042000C0,
+ * 0x043600B0 - i.e. a 0x04xx register in the high half and a control value in the
+ * low half. If the sensor blob is built in RAM, its cells will look like this and
+ * this scan names them without guessing. Read-only. */
+static void og_scan_cmd_words(uint32_t base, int words, const char *what)
+{
+    int i, n = 0;
+    og("   cmd scan in %s (0x%08X, %d words):", what, (unsigned)base, words);
+    for (i = 0; i < words; i++)
+    {
+        uint32_t w = RD32(base + 4u * (uint32_t)i);
+        uint32_t reg = w >> 16;
+        if (reg >= 0x0400u && reg <= 0x07FFu && (w & 0xFFFFu) != reg)
+        {
+            og("     +0x%03X: 0x%08X  (reg 0x%04X data 0x%04X)",
+               i * 4, (unsigned)w, (unsigned)reg, (unsigned)(w & 0xFFFFu));
+            if (++n >= 24) { og("     ... (stopped at 24)"); break; }
+        }
+    }
+    if (n == 0) og("     (no 0x04xx-0x07xx command words)");
+}
+
+static void og_dump_dram_bufs(uint32_t ctx0)
+{
+    int b;
+    og("  -- ctx buffers (ctx+0x64, 7 entries) --");
+    if (!plausible_ptr(ctx0))
+    {
+        og("   ctx0 = 0x%08X is not a pointer (no context in this build/mode)",
+           (unsigned)ctx0);
+        return;
+    }
+    for (b = 0; b < 7; b++)
+    {
+        uint32_t slot = ctx0 + 0x64u + 4u * (uint32_t)b;
+        uint32_t p = RD32(slot);
+        int i, n_d2 = 0, n_04 = 0, n_zero = 0, n_ptr = 0;
+
+        if (!plausible_ptr(p))
+        {
+            og("   buf[%d] @ctx+0x%02X = 0x%08X (not a pointer)", b, 0x64 + 4 * b,
+               (unsigned)p);
+            continue;
+        }
+        for (i = 0; i < 0x100; i++)
+        {
+            uint32_t w = RD32(p + 4u * (uint32_t)i);
+            if (w == 0) n_zero++;
+            else if ((w >> 24) == 0xD2u) n_d2++;
+            else if ((w >> 24) == 0x04u) n_04++;
+            else if (plausible_ptr(w)) n_ptr++;
+        }
+        og("   buf[%d] @ctx+0x%02X = 0x%08X  d2=%d w04=%d zero=%d ptr=%d",
+           b, 0x64 + 4 * b, (unsigned)p, n_d2, n_04, n_zero, n_ptr);
+        og_scan_cmd_words(p, 64, "ctx buffer");
+        og("     +0x00: %08X %08X %08X %08X",
+           (unsigned)RD32(p), (unsigned)RD32(p + 4u),
+           (unsigned)RD32(p + 8u), (unsigned)RD32(p + 12u));
+        og("     +0x10: %08X %08X %08X %08X",
+           (unsigned)RD32(p + 16u), (unsigned)RD32(p + 20u),
+           (unsigned)RD32(p + 24u), (unsigned)RD32(p + 28u));
+        og("     +0x20: %08X %08X %08X %08X",
+           (unsigned)RD32(p + 32u), (unsigned)RD32(p + 36u),
+           (unsigned)RD32(p + 40u), (unsigned)RD32(p + 44u));
+    }
+}
+
+static void og_dump_block(uint32_t base, int words, const char *title)
+{
+    int i;
+    og("  -- %s @0x%08X --", title, (unsigned)base);
+    for (i = 0; i < words; i += 4)
+    {
+        og("   +0x%02X: %08X %08X %08X %08X",
+           (unsigned)(i * 4),
+           (unsigned)RD32(base + i * 4 + 0),
+           (unsigned)RD32(base + i * 4 + 4),
+           (unsigned)RD32(base + i * 4 + 8),
+           (unsigned)RD32(base + i * 4 + 12));
+    }
+}
+
+static void og_probe(void)
+{
+    int total = 0, freem = 0;
+    uint32_t blk = 0x00016030u;
+    uint32_t obj = RD32(blk + 0x00);
+    uint32_t a   = RD32(blk + 0x14);
+    uint32_t b   = RD32(blk + 0x18);
+    uint32_t c   = RD32(blk + 0x1C);
+
+    ogbuf[0] = '\0';
+    og_runs = og_runs + 1;
+    og("==== OGPROBE run #%d  t=%d ms ====", og_runs, (int)get_ms_clock());
+    GetMemoryInformation(&total, &freem);
+    og("mem total=%d free=%d", total, freem);
+    og("mode: movie=%d shooting_mode=%d custom=%d", is_movie_mode() ? 1 : 0,
+       shooting_mode, shooting_mode_custom);
+    og("video: res=%d fps=%d crop=%d lv_movie_select=%d",
+       video_mode_resolution, video_mode_fps, video_mode_crop, lv_movie_select);
+    og("lv: dispsize=%d disp_mode=%d mirror_down=%d hdmi=%d",
+       lv_dispsize, lv_disp_mode, mirror_down, hdmi_code);
+
+    og_dump_block(blk, 20, "SensorDriverState global block 0x16030");
+
+    og("  *(0x16030)=0x%08X  *(0x16054)=0x%08X  *(0x16068)=%d",
+       (unsigned)obj, (unsigned)RD32(blk + 0x24), (int)RD32(blk + 0x38));
+
+    if (plausible_ptr(obj))
+    {
+        og("  -- registry object fields --");
+        og("   +0x14 inputs=%d  +0x18 states=%d  +0x1C live=%d",
+           (int)RD32(obj + 0x14), (int)RD32(obj + 0x18), (int)RD32(obj + 0x1C));
+    }
+    else
+    {
+        og("  registry object is NULL / not a pointer (0x%08X)", (unsigned)obj);
+    }
+
+    if (plausible_ptr(a)) og_dump_block(a, 16, "trace ring A (block+0x14)");
+    if (plausible_ptr(b)) og_dump_block(b, 16, "trace ring B (block+0x18)");
+    if (plausible_ptr(c)) og_dump_block(c, 16, "trace ring C (block+0x1C)");
+    og_flush();
+
+    og("  -- ImgSche state --");
+    og("   *(0x00017908)=%d (0x%08X)", (int)RD32(0x00017908u), (unsigned)RD32(0x00017908u));
+    og("   *(0x00017934)=%d", (int)RD32(0x00017934u));
+
+    /* Call the three ShootVsizeSetting lookups directly: they are pure
+     * (mode, subarg) -> constant with no side effects, so this confirms the
+     * static decode on the real camera without writing anything. Modes 1 and 4
+     * are invalid (assert), so only the valid ones are probed. */
+    {
+        static const int modes[6] = { 0, 2, 3, 5, 6, 7 };
+        int mi, si;
+        int (*vsize)(int, int) = (int (*)(int, int))0xE0C9C0EB;
+        int (*lb)(int, int)    = (int (*)(int, int))0xE0C9BDA5;
+        int (*lc)(int, int)    = (int (*)(int, int))0xE0C9BDE9;
+        og("  -- ShootVsizeSetting live results (mode, subarg -> A/B/C) --");
+        for (mi = 0; mi < 6; mi++)
+        {
+            for (si = 0; si < 8; si++)
+            {
+                og("   m=%d s=%d -> %d %d %d", modes[mi], si,
+                   vsize(modes[mi], si), lb(modes[mi], si), lc(modes[mi], si));
+            }
+        }
+    }
+    og_flush();
+
+    /* Prima::SensorDriver API table (see the plan, Round 34): a 24-slot
+     * (handler, context) table. Read-only. */
+    {
+        uint32_t drv = 0x0000869Cu;
+        uint32_t obj = RD32(drv + 0x00);
+        int i;
+        og("  -- Prima::SensorDriver block 0x869C --");
+        og("   object=0x%08X", (unsigned)obj);
+        if (plausible_ptr(obj)) og_tag(obj, "SensorDriver object");
+        for (i = 0; i < 6; i++)
+        {
+            og("   fn[%d]=0x%08X ctx[%d]=0x%08X", i,
+               (unsigned)RD32(drv + 0x04 + 4 * i), i,
+               (unsigned)RD32(drv + 0x6C + 4 * i));
+        }
+        if (plausible_ptr(obj))
+        {
+            /* Cover +0x00..+0x9F: the +0x80 field is the round-49 lead
+             * (two wrappers store 23/24 there), so it must appear in logs. */
+            og_dump_block(obj, 40, "SensorDriver object");
+            og("   object+0x80 = %d (0x%08X)", (int)RD32(obj + 0x80),
+               (unsigned)RD32(obj + 0x80));
+        }
+        {
+            uint32_t ctx0 = RD32(drv + 0x6C);
+            /* Emitted unconditionally: on a build/mode where the context is not
+             * readable the log still shows the section and the reason, so the
+             * presence of the marker is a testable contract. */
+            og_dump_dram_bufs(ctx0);
+            if (plausible_ptr(ctx0))
+            {
+                uint32_t sub_a = RD32(ctx0 + 0x00);
+                uint32_t sub_b = RD32(ctx0 + 0x04);
+                og_tag(ctx0, "ctx[0]");
+                og_dump_block(ctx0, 40, "ctx[0] object (shared by all handlers)");
+                if (plausible_ptr(sub_a))
+                {
+                    og_tag(sub_a, "sub-object A");
+                    og_dump_block(sub_a, 64, "ctx sub-object A (ctx+0x00)");
+                    og_scan_cmd_words(sub_a, 128, "sub-object A");
+                }
+                if (plausible_ptr(sub_b))
+                {
+                    uint32_t desc = RD32(sub_b + 0x10);
+                    og_tag(sub_b, "sub-object B");
+                    og_dump_block(sub_b, 32, "ctx sub-object B (ctx+0x04, ImgSche-linked)");
+                    if (rom_ptr(desc))
+                        og_dump_block(desc, 16, "ImgSche shoot-init descriptor (sub_b+0x10)");
+                    else
+                        og("   (sub_b+0x10 = 0x%08X not a ROM pointer)", (unsigned)desc);
+                }
+            }
+        }
+    }
+    og_flush();
+
+    /* Movie recording-size table: 41 records, 20 bytes each (see the plan,
+     * Round 2.16). Dumped so the camera log can be correlated with the size
+     * Canon actually records. Read-only. */
+    {
+        uint32_t tbl = 0xE1F80BACu;
+        int i;
+        og("  -- movie size table @0xE1F80BAC (41 x 20 bytes) --");
+        for (i = 0; i < 41; i++)
+        {
+            uint32_t r = tbl + (uint32_t)i * 20;
+            og("   [%d] %d x %d  code=%d idx=%d/%d", i,
+               (int)RD32(r + 0), (int)RD32(r + 4), (int)RD32(r + 8),
+               (int)RD32(r + 12), (int)RD32(r + 16));
+        }
+    }
+    og_flush();
+
+    og_dump_lvcap_state();
+    og_dump_props();
+    og_dump_ogate_globals();
+    og_flush();
+    og_dump_candidates();
+
+    og("  -- 0xE138A330 entry pair --");
+    og("   0xE138A330=0x%08X  0xE138A334=0x%08X",
+       (unsigned)RD32(0xE138A330u), (unsigned)RD32(0xE138A334u));
+
+    og("==== end ====\n");
+    og_flush();
+}
+
+static void og_menu_run(void *priv, int delta)
+{
+    (void)priv;
+    (void)delta;
+    og_probe();
+    NotifyBox(3000, "OG probe written to\nML/LOGS/OGPROBE.LOG");
+}
+
+static struct menu_entry og_menu[] = {
+    {
+        .name   = "OG probe dump (read only)",
+        .select = og_menu_run,
+        .help   = "Dump SensorDriverState state to ML/LOGS/OGPROBE.LOG. Writes nothing.",
+    },
+};
+
+static unsigned int og_init(void)
+{
+    uint32_t sz = 0;
+    /* ZERO task_create() in MODULE_INIT. */
+    menu_add("Debug", og_menu, COUNT(og_menu));
+    if (FIO_GetFileSize("ML/SETTINGS/OGPROBE.RUN", &sz) == 0)
+        og_probe();
+    return 0;
+}
+
+static unsigned int og_deinit(void)
+{
+    return 0;
+}
+
+MODULE_INFO_START()
+    MODULE_INIT(og_init)
+    MODULE_DEINIT(og_deinit)
+MODULE_INFO_END()
+
+MODULE_CONFIGS_START()
+MODULE_CONFIGS_END()
