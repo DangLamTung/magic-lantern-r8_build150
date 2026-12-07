@@ -493,14 +493,15 @@ static int audiose_play(uint32_t slot)
  *   boot_phase 0 (tick 1, ~0.5-1s after boot): play STARTUP.WAV if enabled
  *   boot_phase 1 (tick 2, ~1s later): arm shutter clip into Canon AudioSE RAM
  *   boot_phase 2: idle (except selftest if configured) */
+static int audiose_boot_phase;
+
 static unsigned int audiose_tick_cbr(unsigned int ctx)
 {
-    static int boot_phase;
     static int seen;
 
     (void)ctx;
 
-    if (boot_phase == 0)
+    if (audiose_boot_phase == 0)
     {
         if (audiose_startup)
         {
@@ -512,16 +513,16 @@ static unsigned int audiose_tick_cbr(unsigned int ctx)
                 loaded = audiose_load(audiose_clip_path());
             if (loaded == 0 && pcm_buf && pcm_len)
                 audiose_play(audiose_slot_value());
-            boot_phase = 1;
+            audiose_boot_phase = 1;
             return 0;
         }
         /* Startup sound disabled: arm shutter clip immediately on tick 1. */
-        boot_phase = 1;
+        audiose_boot_phase = 1;
     }
 
-    if (boot_phase == 1)
+    if (audiose_boot_phase == 1)
     {
-        boot_phase = 2;
+        audiose_boot_phase = 2;
         if (audiose_enabled)
         {
             if (audiose_load(audiose_clip_path()) == 0)
