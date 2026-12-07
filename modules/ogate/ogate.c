@@ -4094,8 +4094,9 @@ static void ogate_revert_impl(int force_ram)
     if (!force_ram && (og_sblob_applied || og_mnav_applied) && !ogate_safe_point())
     {
         og_defer_revert = 1;
-        ogate_log("revert: deferred until safe point (press MENU or Photo mode)\n");
-        NotifyBox(4000, "OG: Press Canon MENU or Photo mode to revert");
+        ogate_log("revert: deferred until safe point (press MENU or PLAY)\n");
+        gui_stop_menu();
+        NotifyBox(5000, "OG revert: press Canon MENU or PLAY once");
         return;
     }
 
@@ -4429,7 +4430,11 @@ static MENU_UPDATE_FUNC(ogate_status_upd)
     int n = (og_pbidx_applied ? 1 : 0) + (og_enccls_applied ? 1 : 0) +
             (og_imgh_applied ? 1 : 0) + (og_tbl_applied ? 1 : 0) +
             (og_scaler_applied ? 1 : 0) + (og_encsz_applied ? 1 : 0);
-    if (og_encsz_applied && og_scaler_applied)
+    if (og_apply_pending)
+        MENU_SET_VALUE("PENDING -> press MENU");
+    else if (og_defer_revert)
+        MENU_SET_VALUE("REVERT -> press MENU");
+    else if (og_encsz_applied && (og_scaler_applied || og_postdev_applied))
         MENU_SET_VALUE("ON (%dx%d%s)", 3840, og_th, og_lvl_applied ? " L6.1" : "");
     else if (n > 0)
         MENU_SET_VALUE("PARTIAL (%d/6)", n);
@@ -4532,8 +4537,9 @@ static void ogate_enable_all(void *priv, int delta)
         if (!ogate_safe_point())
         {
             og_apply_pending = 1;
-            ogate_log("enable-all: deferred until safe point (press MENU or Photo mode)\n");
-            NotifyBox(4000, "OG: Press Canon MENU or Photo mode to apply Open Gate");
+            ogate_log("enable-all: deferred until safe point (press MENU or PLAY)\n");
+            gui_stop_menu();
+            NotifyBox(5000, "Open Gate ready: press Canon MENU or PLAY once");
             return;
         }
     }
