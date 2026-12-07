@@ -767,8 +767,21 @@ static void aud_selftest_at_init(void)
 static unsigned int audiose_init(void)
 {
     /* ZERO task_create() in MODULE_INIT (prevents SensorDriverState INT-10h race).
-     * Startup chime + shutter arming run from CBR_SECONDS_CLOCK (audiose_tick_cbr). */
+     * Play startup sound immediately during module init for instant boot chime;
+     * shutter arming runs 1s later from CBR_SECONDS_CLOCK (audiose_tick_cbr). */
     aud_selftest_at_init();
+    if (audiose_startup && audiose_boot_phase == 0)
+    {
+        uint32_t ssz = 0;
+        int loaded = -1;
+        if (FIO_GetFileSize("ML/SOUNDS/STARTUP.WAV", &ssz) == 0 && ssz > 44)
+            loaded = audiose_load("ML/SOUNDS/STARTUP.WAV");
+        if (loaded != 0)
+            loaded = audiose_load(audiose_clip_path());
+        if (loaded == 0 && pcm_buf && pcm_len)
+            audiose_play(audiose_slot_value());
+        audiose_boot_phase = 1;
+    }
     menu_add("Audio", audiose_menu, COUNT(audiose_menu));
     return 0;
 }
