@@ -1858,7 +1858,7 @@ static int ogate_ram_ptr_ok(uint32_t v)
 static int ogate_safe_point(void)
 {
     if (RECORDING) return 0;
-    if (!lv || !is_movie_mode()) return 1;
+    if (!lv) return 1;
     if (is_menu_mode() || is_play_or_qr_mode()) return 1;
     return 0;
 }
