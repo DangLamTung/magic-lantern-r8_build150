@@ -349,6 +349,14 @@ static int is_prop_allowed(uint32_t property)
 void prop_request_change(unsigned property, const void* addr, size_t len)
 {
 #ifdef CONFIG_PROP_REQUEST_CHANGE
+    #if defined(CONFIG_DIGIC_678X) || defined(CONFIG_DIGIC_X)
+    /* Must gate BEFORE prop_get_prop_len() / ml_assert_handler(): any disallowed
+     * property (e.g. powersave_prolong -> PROP_ICU_AUTO_POWEROFF) must be a
+     * silent no-op, never an assert + LED blink. */
+    if (!is_prop_allowed(property))
+        return;
+    #endif
+
     #if defined(CONFIG_40D)
     if (property != PROP_AFPOINT) {
         return;

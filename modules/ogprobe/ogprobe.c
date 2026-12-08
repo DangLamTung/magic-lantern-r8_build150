@@ -1172,10 +1172,7 @@ static unsigned int og_init(void)
     /* ZERO task_create() in MODULE_INIT. */
     menu_add("Debug", og_menu, COUNT(og_menu));
     if (FIO_GetFileSize("ML/SETTINGS/OGPROBE.RUN", &sz) == 0)
-    {
         og_probe();
-        og_dump_dual_iso_run(0, 0);
-    }
     if (FIO_GetFileSize("ML/SETTINGS/DUALISO_PROBE.RUN", &sz) == 0)
         og_dump_dual_iso_run(0, 0);
     return 0;
