@@ -45,35 +45,19 @@
 #define CONFIG_MMU_REMAP
 
 /* Property writes. Gated TWICE: this flag, and prop_write_allow[] in
- * property_whitelist.h (now enforced for CONFIG_DIGIC_X as well). Only the
- * properties listed there can be written; everything else stays read-only.
- * Start with PROP_MOVIE_POWER_SAVE_STANDBY_SETTING (MLV sensor readout) and
- * verify each new property on hardware before adding the next. */
+ * property_whitelist.h (now enforced at the very top of prop_request_change()
+ * for CONFIG_DIGIC_X before any length check/assert). Only the properties listed
+ * there can be written; everything else is a silent no-op. */
 #define CONFIG_PROP_REQUEST_CHANGE
 #undef CONFIG_AUTOBACKUP_ROM
 
-/* Overlay pack (round 2 of the feature push). Canon's R8 already has zebra,
- * false colour, histogram and peaking in its own movie menu, so ML adds the
- * parts that are missing: waveform, spotmeter, and the RAW histogram/clipping
- * read straight from the 14-bit Bayer buffer used by MLV recording. */
-/* FEATURE_ZEBRA_FAST needs alter_bitmap_palette_entry(), absent on R8 1.5.0 */
-#define FEATURE_ZEBRA
-#define FEATURE_FOCUS_PEAK
-#define FEATURE_MAGIC_ZOOM
-#define FEATURE_GHOST_IMAGE
-#define FEATURE_HISTOGRAM
-#define FEATURE_VECTORSCOPE
-#define FEATURE_WAVEFORM
-#define FEATURE_SPOTMETER
-#define FEATURE_RAW_HISTOGRAM
-#define FEATURE_RAW_SPOTMETER
-
+/* Keep autoexec.bin under 256 KB (0x40000): enabling all 10 overlay features
+ * pushed autoexec.bin to 268-278 KB and blocked real R8 hardware on power-on
+ * before R8DIAG.LOG was even written. Add features back one at a time while
+ * monitoring autoexec.bin size. */
 #define FEATURE_SCREENSHOT
 
 // RAW LiveView (T4 port): mlv_lite links against raw_lv_*; the frame tick is
 // still missing (T5), so recording is not expected to work until then.
 #define CONFIG_RAW_LIVEVIEW
 #define FEATURE_PICSTYLE
-
-/* Touchscreen: provisional R8 port, event codes in gui.h */
-#define CONFIG_TOUCHSCREEN
