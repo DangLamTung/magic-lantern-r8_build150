@@ -4521,6 +4521,25 @@ static void ogate_enable_all(void *priv, int delta)
         NotifyBox(4000, "OG: turn Native Aspect (XPan) OFF first");
         return;
     }
+    /* Mutual exclusion with MLV RAW video (raw_lv_request holds LiveView RAW DMA + RAM). */
+    {
+        extern int raw_lv_is_enabled(void);
+        if (raw_lv_is_enabled())
+        {
+            og_apply_pending = 0;
+            ogate_log("enable-all: refused - RAW video (mlv_lite) is active\n");
+            NotifyBox(4000, "OG: turn RAW video OFF first");
+            return;
+        }
+    }
+    /* Open Gate 3840x2560 patches the 4K UHD 25p pipeline (res==5), not FHD (res==0). */
+    if (is_movie_mode() && video_mode_resolution != 5)
+    {
+        og_apply_pending = 0;
+        ogate_log("enable-all: refused - movie res=%d (need 4K UHD res=5)\n", video_mode_resolution);
+        NotifyBox(4000, "OG: switch Canon movie mode to 4K 25p first");
+        return;
+    }
     if ((og_encsz_applied || og_orcactrl_applied || og_scaler_applied ||
          og_tbl_applied || og_devpath_applied || og_postdev_applied || og_encpool_applied) &&
         og_applied_th != 0 && og_applied_th != og_th)
