@@ -38,7 +38,17 @@
 #include <patch.h>
 #include <stdio.h>
 #include <string.h>
+#include <propvalues.h>
 #include <fio-ml.h>
+
+/* Prerequisites that must be stock before touching the still pipeline.  The
+ * ogate module's Open Gate patches change the sensor window (3368 -> 4000) and
+ * OutImageSize (3496 -> 4120); applying an XPan crop on top of those yields a
+ * wrong, off-centre band - previously it failed silently. */
+#define XPAN_SENWIN_ADDR   0xE10349D0u
+#define XPAN_SENWIN_STOCK  0x0D2816C8u   /* {5832, 3368} */
+#define XPAN_IMGH_ADDR     0xE1F64788u
+#define XPAN_IMGH_STOCK    3496u
 
 struct aspect_preset {
     const char *name;
@@ -97,6 +107,16 @@ static void xpan_log(const char *s)
     if (!f) return;
     FIO_WriteFile(f, xpan_logbuf, (int)(used + len));
     FIO_CloseFile(f);
+}
+
+/* Visible feedback: this module used to refuse silently (log only, and the log
+ * is only written in CI selftest), so a failed apply looked like "nothing
+ * happens". Every refusal is now shown on screen too. */
+static void xpan_notify(const char *s)
+{
+    xpan_log(s);
+    xpan_log("\n");
+    NotifyBox(4000, "%s", s);
 }
 
 /* ------------------------------------------------------------------ still */
@@ -266,38 +286,61 @@ static int lv_write_row(const struct lv_row *r, uint32_t h_l, char *err, int err
     return 1;
 }
 
+/* Writes one row set (1 = main rows, 2 = alt rows). Returns 1 on success and
+ * leaves a human-readable reason in err on refusal. */
+static int xpan_lv_write_set(int set, char *err, int err_len)
+{
+    int i;
+
+    if (set == 1)
+    {
+        for (i = 0; i < LV_MAIN_ROWS; i++)
+            if (!lv_write_row(&lv_rows_main[i], presets[xpan_mode].h_l, err, err_len))
+                return 0;
+    }
+    else
+    {
+        for (i = 0; i < LV_ALT_ROWS; i++)
+            if (!lv_write_row(&lv_rows_alt[i], presets[xpan_mode].h_l, err, err_len))
+                return 0;
+    }
+    return 1;
+}
+
 static void xpan_lv_apply(void)
 {
     char b[220], err[160];
-    int i, n = 0;
+    int other;
 
     xpan_lv_restore();
     if (xpan_lv_mode <= 0 || !xpan_applied || xpan_mode <= 0) return;
 
-    if (xpan_lv_mode == 1)
+    err[0] = 0;
+    if (xpan_lv_write_set(xpan_lv_mode, err, sizeof(err)))
     {
-        for (i = 0; i < LV_MAIN_ROWS; i++, n++)
-            if (!lv_write_row(&lv_rows_main[i], presets[xpan_mode].h_l, err, sizeof(err)))
-                goto fail;
-    }
-    else
-    {
-        for (i = 0; i < LV_ALT_ROWS; i++, n++)
-            if (!lv_write_row(&lv_rows_alt[i], presets[xpan_mode].h_l, err, sizeof(err)))
-                goto fail;
+        lv_flush();
+        snprintf(b, sizeof(b), "lv: set %d wrote %s\n", xpan_lv_mode, presets[xpan_mode].name);
+        xpan_log(b);
+        return;
     }
 
-    lv_flush();
-    snprintf(b, sizeof(b), "lv: mode %d wrote %d row(s) for %s\n",
-             xpan_lv_mode, n, presets[xpan_mode].name);
-    xpan_log(b);
-    return;
+    /* It is still not known which frame-row set stills LiveView actually uses on
+     * R8 1.5.0, and picking the wrong one used to fail silently (log only). Try
+     * the other set before giving up, then say what happened on screen. */
+    other = (xpan_lv_mode == 1) ? 2 : 1;
+    xpan_lv_restore();
+    if (xpan_lv_write_set(other, err, sizeof(err)))
+    {
+        lv_flush();
+        snprintf(b, sizeof(b), "lv: set %d not stock, auto set %d ok\n", xpan_lv_mode, other);
+        xpan_log(b);
+        NotifyBox(2500, "LV: auto row set %d", other);
+        return;
+    }
 
-fail:
     xpan_lv_restore();          /* put back everything already written */
-    xpan_log("lv: ");
-    xpan_log(err);
-    xpan_log("\n");
+    snprintf(b, sizeof(b), "LV: no usable row set (%s)", err);
+    xpan_notify(b);
 }
 
 /* ------------------------------------------------------------ still on/off */
@@ -318,6 +361,25 @@ static void xpan_restore(void)
     xpan_log(b);
 }
 
+/* Stock-value gate: refuse (loudly) if another module changed the still
+ * prerequisites instead of producing a wrong, off-centre band. */
+static int xpan_prereq_ok(void)
+{
+    uint32_t sw = rd32(XPAN_SENWIN_ADDR);
+    uint32_t ih = rd32(XPAN_IMGH_ADDR);
+
+    if (sw != XPAN_SENWIN_STOCK || ih != XPAN_IMGH_STOCK)
+    {
+        char b[160];
+
+        snprintf(b, sizeof(b), "Aspect: turn Open Gate OFF (senwin=0x%08X imgh=%d)",
+                 (unsigned)sw, (int)ih);
+        xpan_notify(b);
+        return 0;
+    }
+    return 1;
+}
+
 static int xpan_apply_mode(int idx)
 {
     char b[200];
@@ -327,12 +389,20 @@ static int xpan_apply_mode(int idx)
     if (xpan_applied) xpan_restore();
     if (idx == 0) return E_PATCH_OK;
 
+    /* Never remap ROM pages under an active recording. */
+    if (RECORDING)
+    {
+        xpan_notify("Aspect: stop recording first");
+        return -1;
+    }
+    if (!xpan_prereq_ok()) return -1;
+
     xpan_fill_preset(idx);
     rc_res = mmu_reserve_pages_for_patches(xpan_patches, XPAN_WANT_PATCHES);
     if (rc_res != 0)
     {
-        snprintf(b, sizeof(b), "apply[%d]: reserve FAILED %d - nothing written\n", idx, rc_res);
-        xpan_log(b);
+        snprintf(b, sizeof(b), "Aspect: MMU reserve failed (%d)", rc_res);
+        xpan_notify(b);
         return rc_res;
     }
     /* Apply Page 1 (0..9) and Page 2 (10..17) in two separate batches so the
@@ -345,6 +415,7 @@ static int xpan_apply_mode(int idx)
         xpan_applied = 1;
         xpan_mode = idx;
         xpan_lv_apply();
+        NotifyBox(2500, "Aspect: %s", presets[idx].name);
     }
     else
     {
@@ -352,6 +423,8 @@ static int xpan_apply_mode(int idx)
         int i;
         for (i = 0; i < 10; i++)
             unpatch_memory((uintptr_t)xpan_patches[i].addr);
+        snprintf(b, sizeof(b), "Aspect: patch failed (0x%x)", (unsigned)rc);
+        xpan_notify(b);
     }
     snprintf(b, sizeof(b), "apply[%d:%s] rc_res=%d rc=0x%x -> y0=%d encH=%d h2=%d\n",
              idx, presets[idx].name, rc_res, (unsigned)rc,
