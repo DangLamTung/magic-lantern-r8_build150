@@ -1659,6 +1659,8 @@ static void mlv_play_stop_fps_timer()
     }
 }
 
+static void mlv_play_runtime_init();
+
 static void mlv_play_start_fps_timer(uint32_t fps_nom, uint32_t fps_denom)
 {
     if (fps_nom == 0 || fps_nom < 2 * fps_denom)
@@ -2725,7 +2727,8 @@ cleanup:
 void mlv_play_file(char *filename)
 {
     gui_stop_menu();
-    
+
+    mlv_play_runtime_init();
     task_create("mlv_play_task", 0x1e, 0x4000, mlv_play_task, (void*)filename);
 }
 
@@ -2855,27 +2858,41 @@ static unsigned int mlv_play_keypress_cbr(unsigned int key)
     return 1;
 }
 
-static unsigned int mlv_play_init()
+/* R8 rule: MODULE_INIT must not create tasks/queues or touch the SD card.
+ * module_load_all() can run while LiveView is already streaming at 50 fps, and
+ * synchronous FAT32 I/O there makes Canon's SensorDriverState miss the INT-10h
+ * deadline (see CRASH79..85.LOG). Everything heavy moves to the first play. */
+static int mlv_play_runtime_inited = 0;
+
+static void mlv_play_runtime_init()
 {
+    if (mlv_play_runtime_inited) return;
+
     /* setup log file */
     mlv_play_trace_ctx = trace_start("mlv_play", "mlv_play.log");
     trace_set_flushrate(mlv_play_trace_ctx, 500);
     trace_format(mlv_play_trace_ctx, TRACE_FMT_TIME_REL | TRACE_FMT_COMMENT, ' ');
-    
+
     /* setup queues for frame buffers */
     mlv_play_queue_empty = (struct msg_queue *) msg_queue_create("mlv_play_queue_empty", 10);
     mlv_play_queue_render = (struct msg_queue *) msg_queue_create("mlv_play_queue_render", 10);
     mlv_play_queue_osd = (struct msg_queue *) msg_queue_create("mlv_play_queue_osd", 10);
     mlv_play_queue_fps = (struct msg_queue *) msg_queue_create("mlv_play_queue_fps", 100);
-    
+
     mlv_playlist_queue = (struct msg_queue *) msg_queue_create("mlv_playlist_queue", 500);
     mlv_playlist_scan_queue = (struct msg_queue *) msg_queue_create("mlv_playlist_scan_queue", 500);
-    
+
+    mlv_play_sem = create_named_semaphore("mlv_play_running", SEM_CREATE_UNLOCKED);
+
+    mlv_play_runtime_inited = 1;
+}
+
+static unsigned int mlv_play_init()
+{
+    /* fileman registration is cheap and side-effect free */
     fileman_register_type("RAW", "RAW Video", mlv_play_filehandler);
     fileman_register_type("MLV", "MLV Video", mlv_play_filehandler);
-    
-    mlv_play_sem = create_named_semaphore("mlv_play_running", SEM_CREATE_UNLOCKED);
-    
+
     return 0;
 }
 
