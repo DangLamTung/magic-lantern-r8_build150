@@ -1856,7 +1856,10 @@ static int ogate_ram_ptr_ok(uint32_t v)
  * Outside REC, allow immediate 1-click apply/revert from the ML menu. */
 static int ogate_safe_point(void)
 {
-    return !RECORDING;
+    /* Never apply 62 ROM/RAM patches + SGI CPU1 stops while Movie LiveView is
+     * actively streaming (starves Prima::SensorDriverState INT-10h, miss=52).
+     * Safe in Photo mode, PLAY mode, or Canon MENU (lv==0). */
+    return !RECORDING && !(is_movie_mode() && lv);
 }
 
 static void ogate_restore_blobs_ram(void)
@@ -4531,6 +4534,14 @@ static void ogate_enable_all(void *priv, int delta)
             NotifyBox(4000, "OG: turn RAW video OFF first");
             return;
         }
+    }
+    /* Open Gate 4120-row sensor patch requires full 4K readout, not Standby: Low res. (row=16 slot=9). */
+    if (video_mode_standby_low_res)
+    {
+        og_apply_pending = 0;
+        ogate_log("enable-all: refused - Canon Standby: Low res. is ON\n");
+        NotifyBox(4500, "OG: set Canon Standby Low res -> OFF");
+        return;
     }
     if ((og_encsz_applied || og_orcactrl_applied || og_scaler_applied ||
          og_tbl_applied || og_devpath_applied || og_postdev_applied || og_encpool_applied) &&
