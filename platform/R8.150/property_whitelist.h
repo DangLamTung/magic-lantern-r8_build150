@@ -33,9 +33,18 @@ const uint32_t prop_handler_deny[] =
     PROP_LV_AFFRAME // so far crash only confirmed on Digic 8
 };
 
-// allow writes / allow prop_request_change() for these:
+// allow writes / allow prop_request_change() for these.
+// ONE PROPERTY AT A TIME: each one must be verified on hardware (write the value,
+// read it back via the matching PROP_HANDLER, confirm no hang) before the next is
+// added. The property length check in prop_request_change() protects against
+// wrong-sized payloads, but not against wrong *semantics*.
 const uint32_t prop_write_allow[] =
 {
+    // Movie standby sensor readout: 0 = full (FHD 2064x1168 / 4K 6192x3496),
+    // 1 = low res (2064x688). Lets the MLV menu pick the RAW readout.
+    // PROP_HANDLER(PROP_MOVIE_POWER_SAVE_STANDBY_SETTING) in propvalues.c keeps
+    // video_mode_standby_low_res in sync, so a read-back verifies the write.
+    PROP_MOVIE_POWER_SAVE_STANDBY_SETTING,
 };
 
 // anything not listed above will allow reads but not writes

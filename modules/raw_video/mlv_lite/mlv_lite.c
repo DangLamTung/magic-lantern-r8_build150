@@ -182,6 +182,8 @@ static CONFIG_INT("raw.h264.proxy", h264_proxy_menu, 0);
 static CONFIG_INT("raw.sync_beep", sync_beep, 1);
 
 static CONFIG_INT("raw.output_format", output_format, 3);
+/* mirror of Canon's "Standby: Low res." movie setting */
+static CONFIG_INT("raw.standby_low_res", standby_low_res, 1);
 #define OUTPUT_14BIT_NATIVE 0
 #define OUTPUT_12BIT_UNCOMPRESSED 1
 #define OUTPUT_10BIT_UNCOMPRESSED 2
@@ -4229,6 +4231,35 @@ static MENU_UPDATE_FUNC(dram3_memory_update)
     }
 }
 
+/* property.h defines this inside #ifdef CONFIG_R8, but -DCONFIG_R8 is passed to
+ * the core build only, never to modules. Same ID, verified on R8 1.5.0
+ * (see the PROP_HANDLER in src/propvalues.c). */
+#ifndef PROP_MOVIE_POWER_SAVE_STANDBY_SETTING
+#define PROP_MOVIE_POWER_SAVE_STANDBY_SETTING 0x800000D8
+#endif
+
+/* Sensor readout selector. Canon's "Standby: Low res." toggle lives in its own
+ * movie menu; ML can flip the same property (PROP_MOVIE_POWER_SAVE_STANDBY_SETTING
+ * = 0x800000D8) so the RAW resolution can be picked from here.
+ * Write path is double-gated: CONFIG_PROP_REQUEST_CHANGE in features.h and
+ * prop_write_allow[] in platform/R8.150/property_whitelist.h. */
+static void raw_standby_lowres_select(void *priv, int delta)
+{
+    int *value = priv;
+    int v;
+
+    if (RECORDING)
+    {
+        NotifyBox(3000, "Stop recording first");
+        return;
+    }
+    /* 0 = full readout (FHD 2064x1168 / 4K 6192x3496), 1 = low res (2064x688) */
+    *value = COERCE(*value + delta, 0, 1);
+    v = *value;
+    prop_request_change(PROP_MOVIE_POWER_SAVE_STANDBY_SETTING, &v, 4);
+    NotifyBox(3000, "Standby low res: %s", v ? "ON (light RAW)" : "OFF (FHD/6K RAW)");
+}
+
 static MENU_UPDATE_FUNC(raw_readout_update)
 {
     int rw = raw_info.width;
@@ -4245,7 +4276,7 @@ static MENU_UPDATE_FUNC(raw_readout_update)
     if (rw <= 2100 && rh <= 720)
     {
         MENU_SET_VALUE("%dx%d (LowRes %dx%d)", rw, rh, rx, ry);
-        MENU_SET_WARNING(MENU_WARN_INFO, "Canon menu: set Standby Low res. -> OFF for FHD/6K.");
+        MENU_SET_WARNING(MENU_WARN_ADVICE, "Low res standby: flip the item above to OFF.");
     }
     else if (rw <= 2100)
     {
@@ -4433,11 +4464,21 @@ static struct menu_entry raw_video_menu[] =
                 .advanced = 1,
             },
             {
+                .name = "Standby low res",
+                .priv = &standby_low_res,
+                .max = 1,
+                .select = raw_standby_lowres_select,
+                .choices = CHOICES("OFF (FHD/6K RAW)", "ON (light RAW)"),
+                .help = "Flip Canon's Standby: Low res. so the RAW readout matches your card.",
+                .help2 = "OFF: FHD=2064x1168 (3x3), 4K=6192x3496 (1:1) - heavy, short bursts.\n"
+                         "ON: 2064x688 (3x6) - light, long takes at 43 MB/s.",
+            },
+            {
                 .name = "Sensor readout",
                 .update = raw_readout_update,
                 .icon_type = IT_ALWAYS_ON,
-                .help = "Current Canon sensor readout & binning (controlled by Canon movie mode).",
-                .help2 = "Canon Standby Low res OFF: FHD=2064x1168 (3x3), 4K=6192x3496 (1:1).",
+                .help = "Current Canon sensor readout & binning.",
+                .help2 = "Read-only; changes when Standby low res or Canon movie mode changes.",
             },
             {
                 .name = "Playback",
@@ -4859,5 +4900,6 @@ MODULE_CONFIGS_START()
     MODULE_CONFIG(warm_up)
     MODULE_CONFIG(sync_beep)
     MODULE_CONFIG(output_format)
+    MODULE_CONFIG(standby_low_res)
     MODULE_CONFIG(h264_proxy_menu)
 MODULE_CONFIGS_END()

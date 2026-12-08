@@ -1656,8 +1656,14 @@ PROP_HANDLER( PROP_ISO )
 {
     int raw = iso_prop_to_raw(buf);
 
+#ifndef FEATURE_EXPO_OVERRIDE
+    /* Read-only port (CONFIG_PROP_REQUEST_CHANGE is #undef on R8 1.5.0): there is
+     * no expo override, so the CONTROL_BV gate below would leave lens_info.iso at
+     * 0 forever and the MLV EXPO block wrote "ISO 0" (measured on M08-1449.MLV).
+     * Track whatever Canon reports; the override branch below stays untouched. */
+    lensinfo_set_iso(raw);
+#else
     if (!CONTROL_BV) lensinfo_set_iso(raw);
-    #ifdef FEATURE_EXPO_OVERRIDE
     else if 
         (
             raw && !gui_menu_shown()
@@ -1672,7 +1678,7 @@ PROP_HANDLER( PROP_ISO )
         bv_set_rawiso(raw);
     }
     bv_auto_update();
-    #endif
+#endif
     lens_display_set_dirty();
     iso_ack = raw;
 }
@@ -1717,12 +1723,17 @@ PROP_HANDLER( PROP_SHUTTER )
 {
     int raw = shutter_prop_to_raw(buf, 0);
 
+#ifndef FEATURE_EXPO_OVERRIDE
+    /* Read-only port: keep lens_info.shutter in sync so the MLV EXPO block has a
+     * real exposure time (see the PROP_ISO comment above for the rationale). */
+    if (shooting_mode != SHOOTMODE_AV && shooting_mode != SHOOTMODE_P)
+        lensinfo_set_shutter(raw);
+#else
     if (!CONTROL_BV) 
     {
         if (shooting_mode != SHOOTMODE_AV && shooting_mode != SHOOTMODE_P)
             lensinfo_set_shutter(raw);
     }
-    #ifdef FEATURE_EXPO_OVERRIDE
     else if (raw  // sync expo override to Canon values
             #if !defined(CONFIG_100D) // any other cameras which need this ?
                                       // symptoms: http://www.magiclantern.fm/forum/index.php?topic=16040.msg187050#msg187050
@@ -1741,7 +1752,7 @@ PROP_HANDLER( PROP_SHUTTER )
         bv_set_rawshutter(raw);
     }
     bv_auto_update();
-    #endif
+#endif
     lens_display_set_dirty();
 }
 

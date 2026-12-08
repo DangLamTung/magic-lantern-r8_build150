@@ -44,7 +44,12 @@
 #define CONFIG_SGI_HANDLERS
 #define CONFIG_MMU_REMAP
 
-#undef CONFIG_PROP_REQUEST_CHANGE
+/* Property writes. Gated TWICE: this flag, and prop_write_allow[] in
+ * property_whitelist.h (now enforced for CONFIG_DIGIC_X as well). Only the
+ * properties listed there can be written; everything else stays read-only.
+ * Start with PROP_MOVIE_POWER_SAVE_STANDBY_SETTING (MLV sensor readout) and
+ * verify each new property on hardware before adding the next. */
+#define CONFIG_PROP_REQUEST_CHANGE
 #undef CONFIG_AUTOBACKUP_ROM
 
 #define FEATURE_SCREENSHOT
@@ -53,3 +58,6 @@
 // still missing (T5), so recording is not expected to work until then.
 #define CONFIG_RAW_LIVEVIEW
 #define FEATURE_PICSTYLE
+
+/* Touchscreen: provisional R8 port, event codes in gui.h */
+#define CONFIG_TOUCHSCREEN
