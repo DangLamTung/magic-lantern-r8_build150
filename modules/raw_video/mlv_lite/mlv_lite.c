@@ -4229,6 +4229,38 @@ static MENU_UPDATE_FUNC(dram3_memory_update)
     }
 }
 
+static MENU_UPDATE_FUNC(raw_readout_update)
+{
+    int rw = raw_info.width;
+    int rh = raw_info.height;
+    int rx = raw_capture_info.binning_x + raw_capture_info.skipping_x;
+    int ry = raw_capture_info.binning_y + raw_capture_info.skipping_y;
+
+    if (rw <= 0 || rh <= 0)
+    {
+        MENU_SET_VALUE("Enable RAW first");
+        return;
+    }
+
+    if (rw <= 2100 && rh <= 720)
+    {
+        MENU_SET_VALUE("%dx%d (LowRes %dx%d)", rw, rh, rx, ry);
+        MENU_SET_WARNING(MENU_WARN_INFO, "Canon menu: set Standby Low res. -> OFF for FHD/6K.");
+    }
+    else if (rw <= 2100)
+    {
+        MENU_SET_VALUE("%dx%d (FHD %dx%d)", rw, rh, rx, ry);
+    }
+    else if (rh >= 4000)
+    {
+        MENU_SET_VALUE("%dx%d (3:2 1:1)", rw, rh);
+    }
+    else
+    {
+        MENU_SET_VALUE("%dx%d (6K 1:1)", rw, rh);
+    }
+}
+
 static MENU_UPDATE_FUNC(raw_playback_update)
 {
     if ((thunk)mlv_play_file == (thunk)ret_0)
@@ -4399,6 +4431,13 @@ static struct menu_entry raw_video_menu[] =
                 .help   = "Plots the EDMAC read/write pointers within the source raw buffer.",
                 .help2  = "If green (RD) is always above red (WR), it's safe to use single-buffering.",
                 .advanced = 1,
+            },
+            {
+                .name = "Sensor readout",
+                .update = raw_readout_update,
+                .icon_type = IT_ALWAYS_ON,
+                .help = "Current Canon sensor readout & binning (controlled by Canon movie mode).",
+                .help2 = "Canon Standby Low res OFF: FHD=2064x1168 (3x3), 4K=6192x3496 (1:1).",
             },
             {
                 .name = "Playback",
