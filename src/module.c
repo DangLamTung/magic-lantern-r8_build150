@@ -667,6 +667,11 @@ static void _module_load_all(uint32_t list_only)
             printf("  [i] load: %s\n", module_list[mod].filename);
 
             int32_t ret = tcc_add_file(state, module_list[mod].long_filename);
+#ifdef CONFIG_R8
+            /* Yield between module reads so Canon SensorDriverState INT-10h
+             * is not starved while LiveView runs at 50 fps. */
+            msleep(30);
+#endif
 
             // SJE FIXME trying to determine module base address
             // so I can use addr2line.  The listed address seems wrong,
@@ -831,6 +836,9 @@ static void _module_load_all(uint32_t list_only)
             if(module_list[mod].info->init)
             {
                 int err = module_list[mod].info->init();
+#ifdef CONFIG_R8
+                msleep(30);
+#endif
                 
                 if (err)
                 {

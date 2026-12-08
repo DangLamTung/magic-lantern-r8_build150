@@ -2207,7 +2207,8 @@ static void raw_rec_runtime_init()
 static REQUIRES(ShootTask) EXCLUDES(settings_sem)
 unsigned int raw_rec_polling_cbr(unsigned int unused)
 {
-    if (raw_video_enabled)
+    extern int ml_started;
+    if (raw_video_enabled && lv && is_movie_mode() && ml_started)
     {
         raw_rec_runtime_init();
     }

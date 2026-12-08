@@ -61,11 +61,8 @@ static void batt_v_dump_log(void)
 static unsigned int batt_v_draw_cbr(unsigned int ctx)
 {
     (void)ctx;
-    if (!batt_logged && r8_batt_rpt_len > 0)
-    {
-        batt_logged = 1;
-        batt_v_dump_log();
-    }
+    /* Do not write ML/BATT_V.LOG from LiveView draw CBR: synchronous FAT32
+     * writes while lv==1 (50 fps) starve Prima::SensorDriverState INT-10h. */
     if (!batt_v_enabled || gui_menu_shown())
         return 0;
 
