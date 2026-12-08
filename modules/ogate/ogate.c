@@ -4532,14 +4532,6 @@ static void ogate_enable_all(void *priv, int delta)
             return;
         }
     }
-    /* Open Gate 3840x2560 patches the 4K UHD 25p pipeline (res==5), not FHD (res==0). */
-    if (is_movie_mode() && video_mode_resolution != 5)
-    {
-        og_apply_pending = 0;
-        ogate_log("enable-all: refused - movie res!=5 (need 4K UHD 25p)\n");
-        NotifyBox(4000, "OG: switch Canon movie mode to 4K 25p first");
-        return;
-    }
     if ((og_encsz_applied || og_orcactrl_applied || og_scaler_applied ||
          og_tbl_applied || og_devpath_applied || og_postdev_applied || og_encpool_applied) &&
         og_applied_th != 0 && og_applied_th != og_th)

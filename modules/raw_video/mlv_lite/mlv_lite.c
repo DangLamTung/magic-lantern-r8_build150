@@ -4886,7 +4886,8 @@ MODULE_CBRS_START()
 MODULE_CBRS_END()
 
 MODULE_CONFIGS_START()
-    MODULE_CONFIG(raw_video_enabled)
+    /* Do NOT persist raw_video_enabled across reboots on R8: leaving RAW video
+     * ON at boot blocks normal Canon H.264 movie modes and Open Gate. */
     MODULE_CONFIG(resolution_index_x)
     MODULE_CONFIG(res_x_fine)
     MODULE_CONFIG(aspect_ratio_index)
