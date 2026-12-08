@@ -49,6 +49,8 @@
 #define XPAN_SENWIN_STOCK  0x0D2816C8u   /* {5832, 3368} */
 #define XPAN_IMGH_ADDR     0xE1F64788u
 #define XPAN_IMGH_STOCK    3496u
+#define XPAN_OG_PBIDX_ADDR 0xE0B195DCu
+#define XPAN_OG_PBIDX_STK  0xD1076F07u   /* patched whenever ogate is active */
 
 struct aspect_preset {
     const char *name;
@@ -367,14 +369,11 @@ static int xpan_prereq_ok(void)
 {
     uint32_t sw = rd32(XPAN_SENWIN_ADDR);
     uint32_t ih = rd32(XPAN_IMGH_ADDR);
+    uint32_t pb = rd32(XPAN_OG_PBIDX_ADDR);
 
-    if (sw != XPAN_SENWIN_STOCK || ih != XPAN_IMGH_STOCK)
+    if (sw != XPAN_SENWIN_STOCK || ih != XPAN_IMGH_STOCK || pb != XPAN_OG_PBIDX_STK)
     {
-        char b[160];
-
-        snprintf(b, sizeof(b), "Aspect: turn Open Gate OFF (senwin=0x%08X imgh=%d)",
-                 (unsigned)sw, (int)ih);
-        xpan_notify(b);
+        xpan_notify("Aspect: turn Open Gate OFF first");
         return 0;
     }
     return 1;
@@ -413,8 +412,8 @@ static int xpan_apply_mode(int idx)
     {
         xpan_applied = 1;
         xpan_mode = idx;
-        xpan_lv_apply();
         NotifyBox(2500, "Aspect: %s", presets[idx].name);
+        xpan_lv_apply();
     }
     else
     {

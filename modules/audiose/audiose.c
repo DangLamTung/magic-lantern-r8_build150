@@ -769,8 +769,18 @@ static unsigned int audiose_init(void)
             loaded = audiose_load(audiose_clip_path());
         if (loaded == 0 && pcm_buf && pcm_len)
             audiose_play(audiose_slot_value());
-        audiose_boot_phase = 1;
     }
+    else if (audiose_enabled && audiose_boot_phase == 0)
+    {
+        /* Startup chime disabled: preload & arm shutter clip safely at boot (fps=0). */
+        if (audiose_load_clip() == 0)
+        {
+            audiose_arm();
+            audiose_boot_phase = 2;
+        }
+    }
+    if (audiose_boot_phase == 0)
+        audiose_boot_phase = 1;
     menu_add("Audio", audiose_menu, COUNT(audiose_menu));
     return 0;
 }
