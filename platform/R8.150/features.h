@@ -44,11 +44,9 @@
 #define CONFIG_SGI_HANDLERS
 #define CONFIG_MMU_REMAP
 
-/* Property writes. Gated TWICE: this flag, and prop_write_allow[] in
- * property_whitelist.h (now enforced at the very top of prop_request_change()
- * for CONFIG_DIGIC_X before any length check/assert). Only the properties listed
- * there can be written; everything else is a silent no-op. */
-#define CONFIG_PROP_REQUEST_CHANGE
+/* Property writes: kept disabled until boot stability is re-confirmed on
+ * real R8 1.5.0 hardware (isolating against CRASH87 / PROP_AFMA). */
+#undef CONFIG_PROP_REQUEST_CHANGE
 #undef CONFIG_AUTOBACKUP_ROM
 
 /* Keep autoexec.bin under 256 KB (0x40000): enabling all 10 overlay features
