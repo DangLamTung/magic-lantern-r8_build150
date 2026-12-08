@@ -4536,7 +4536,7 @@ static void ogate_enable_all(void *priv, int delta)
     if (is_movie_mode() && video_mode_resolution != 5)
     {
         og_apply_pending = 0;
-        ogate_log("enable-all: refused - movie res=%d (need 4K UHD res=5)\n", video_mode_resolution);
+        ogate_log("enable-all: refused - movie res!=5 (need 4K UHD 25p)\n");
         NotifyBox(4000, "OG: switch Canon movie mode to 4K 25p first");
         return;
     }
