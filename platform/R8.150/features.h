@@ -56,6 +56,11 @@
  * false colour, histogram and peaking in its own movie menu, so ML adds the
  * parts that are missing: waveform, spotmeter, and the RAW histogram/clipping
  * read straight from the 14-bit Bayer buffer used by MLV recording. */
+/* FEATURE_ZEBRA_FAST needs alter_bitmap_palette_entry(), absent on R8 1.5.0 */
+#define FEATURE_ZEBRA
+#define FEATURE_FOCUS_PEAK
+#define FEATURE_MAGIC_ZOOM
+#define FEATURE_GHOST_IMAGE
 #define FEATURE_HISTOGRAM
 #define FEATURE_VECTORSCOPE
 #define FEATURE_WAVEFORM
