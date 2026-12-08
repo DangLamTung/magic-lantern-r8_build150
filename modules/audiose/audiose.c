@@ -22,6 +22,7 @@
 #include <stdio.h>
 #include <beep.h>
 #include <property.h>
+#include <propvalues.h>
 #include <fio-ml.h>
 
 /* R8_150.sym exports the ROM routine, not ML's sync_caches() wrapper.
@@ -494,6 +495,17 @@ static int audiose_play(uint32_t slot)
  *   boot_phase 1 (tick 2, ~1s later): arm shutter clip into Canon AudioSE RAM
  *   boot_phase 2: idle (except selftest if configured) */
 static int audiose_boot_phase;
+/* 1 when pcm_buf holds the shutter clip (not the one-shot startup chime). */
+static int audiose_clip_loaded;
+
+/* Loads the shutter clip into pcm_buf. Sets audiose_clip_loaded on success. */
+static int audiose_load_clip(void)
+{
+    audiose_clip_loaded = 0;
+    if (audiose_load(audiose_clip_path()) != 0) return -1;
+    audiose_clip_loaded = 1;
+    return 0;
+}
 
 static unsigned int audiose_tick_cbr(unsigned int ctx)
 {
@@ -501,66 +513,39 @@ static unsigned int audiose_tick_cbr(unsigned int ctx)
 
     (void)ctx;
 
-    if (audiose_boot_phase == 0)
-    {
-        if (audiose_startup)
-        {
-            uint32_t ssz = 0;
-            int loaded = -1;
-            if (FIO_GetFileSize("ML/SOUNDS/STARTUP.WAV", &ssz) == 0 && ssz > 44)
-                loaded = audiose_load("ML/SOUNDS/STARTUP.WAV");
-            if (loaded != 0)
-                loaded = audiose_load(audiose_clip_path());
-            if (loaded == 0 && pcm_buf && pcm_len)
-                audiose_play(audiose_slot_value());
-            audiose_boot_phase = 1;
-            return 0;
-        }
-        /* Startup sound disabled: arm shutter clip immediately on tick 1. */
-        audiose_boot_phase = 1;
-    }
-
+    /* No SD card I/O in this CBR: a 26 kB WAV read (open+read+close) stalls
+     * Canon's FAT32 driver for ~20-30 ms, which makes SensorDriverState miss the
+     * INT-10h deadline and ASSERT (CRASH77/78). The startup chime is loaded and
+     * played from audiose_init() instead, where R8 boot has fps=0 (no LV yet). */
     if (audiose_boot_phase == 1)
     {
-        audiose_boot_phase = 2;
-        if (audiose_enabled)
+        if (!audiose_enabled)
         {
-            if (audiose_load(audiose_clip_path()) == 0)
-                audiose_arm();
+            audiose_boot_phase = 2;
         }
+        else if (audiose_clip_loaded && pcm_buf && pcm_len)
+        {
+            audiose_arm();
+            audiose_boot_phase = 2;
+        }
+        else if (!lv && audiose_load_clip() == 0)
+        {
+            audiose_arm();
+            audiose_boot_phase = 2;
+        }
+        /* else: LiveView is streaming - retry on a later tick, never on this one. */
         return 0;
     }
 
-    /* Report half-shutter triggers once per second at most, so the key handler
-     * stays free of file I/O (it runs inside Canon's AF/metering path). */
     if (audiose_half_count)
-    {
-        char b[96];
-        int n = snprintf(b, sizeof(b), "half-shutter x%d (armed=%d, %d ms)\n",
-                         audiose_half_count, pcm_buf && pcm_len ? 1 : 0,
-                         (int)(pcm_len / 2 / 24));
-        FILE *f = FIO_CreateFile("ML/LOGS/AUDIOSE.LOG");
-        if (f) { FIO_WriteFile(f, b, n); FIO_CloseFile(f); }
         audiose_half_count = 0;
-    }
 
-    if (audiose_half_count)
-    {
-        char hb[96];
-        int hn = snprintf(hb, sizeof(hb), "half-shutter x%d (armed=%d, %d ms)\n",
-                          audiose_half_count, (pcm_buf && pcm_len) ? 1 : 0,
-                          (int)(pcm_len / 2 / 24));
-        FILE *hf = FIO_CreateFile("ML/LOGS/AUDIOSE.LOG");
-        if (hf) { FIO_WriteFile(hf, hb, hn); FIO_CloseFile(hf); }
-        audiose_half_count = 0;
-    }
-
-    if (!audiose_selftest) return 0;
+    if (!audiose_selftest || lv) return 0;
     if (++seen < (int)audiose_selftest) return 0;
 
-    if (!pcm_buf || !pcm_len)
+    if (!audiose_clip_loaded)
     {
-        if (audiose_load(audiose_clip_path()) != 0) return 0;
+        if (audiose_load_clip() != 0) return 0;
     }
     audiose_play(audiose_slot_value());
     return 0;
@@ -768,8 +753,11 @@ static void aud_selftest_at_init(void)
 static unsigned int audiose_init(void)
 {
     /* ZERO task_create() in MODULE_INIT (prevents SensorDriverState INT-10h race).
-     * Play startup sound immediately during module init for instant boot chime;
-     * shutter arming runs 1s later from CBR_SECONDS_CLOCK (audiose_tick_cbr). */
+     * Timeline now:
+     *   init      : load + play STARTUP.WAV - safe SD I/O window (R8 boot has fps=0,
+     *               LiveView not streaming yet, so no INT-10h deadline to miss).
+     *   tick 1..  : arm the shutter clip (SD I/O only while !lv).
+     */
     aud_selftest_at_init();
     if (audiose_startup && audiose_boot_phase == 0)
     {
