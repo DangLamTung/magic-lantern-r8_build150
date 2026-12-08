@@ -344,8 +344,6 @@ ML_SRC_OBJS_00 = \
     tweaks.o \
     tweaks-eyefi.o \
     lens.o \
-    afma.o \
-    afma-dx.o \
     property.o \
     propvalues.o \
     gui-common.o \
