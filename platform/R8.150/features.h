@@ -52,6 +52,17 @@
 #define CONFIG_PROP_REQUEST_CHANGE
 #undef CONFIG_AUTOBACKUP_ROM
 
+/* Overlay pack (round 2 of the feature push). Canon's R8 already has zebra,
+ * false colour, histogram and peaking in its own movie menu, so ML adds the
+ * parts that are missing: waveform, spotmeter, and the RAW histogram/clipping
+ * read straight from the 14-bit Bayer buffer used by MLV recording. */
+#define FEATURE_HISTOGRAM
+#define FEATURE_VECTORSCOPE
+#define FEATURE_WAVEFORM
+#define FEATURE_SPOTMETER
+#define FEATURE_RAW_HISTOGRAM
+#define FEATURE_RAW_SPOTMETER
+
 #define FEATURE_SCREENSHOT
 
 // RAW LiveView (T4 port): mlv_lite links against raw_lv_*; the frame tick is
