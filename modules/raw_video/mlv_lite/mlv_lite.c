@@ -4404,7 +4404,8 @@ static struct menu_entry raw_video_menu[] =
                 .max    = 1,
                 .update = h264_proxy_update,
                 .help   = "Record a H.264 video at the same time.",
-                .help2  = "For best performance, record H.264 on SD and RAW on CF.",
+                .help2  = "R8 has one card slot: sound comes from the H.264 file, not the MLV.\n"
+                          "Only fits the card in low-res standby (1920x540 RAW + 1080p H.264).",
                 .advanced = 1,
             },
             {
