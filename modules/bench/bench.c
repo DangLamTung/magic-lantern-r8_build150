@@ -177,16 +177,18 @@ static void twocard_init()
 
 static unsigned int bench_init()
 {
-#ifndef CONFIG_DIGIC_X
-    /* R8 is single-slot (B:/ only); probing A:/ in MODULE_INIT stalls FIO during active LV. */
-    int cf_present = is_dir("A:/");
-    int sd_present = is_dir("B:/");
-    
-    if (cf_present && sd_present)
+    /* DIGIC X single-slot bodies (e.g. R8) have no A:/ drive; probing A:/ in
+     * MODULE_INIT stalls DryOS FIO while LiveView 50fps is already running. */
+    if (get_digic_version() < 10)
     {
-        twocard_init();
+        int cf_present = is_dir("A:/");
+        int sd_present = is_dir("B:/");
+        
+        if (cf_present && sd_present)
+        {
+            twocard_init();
+        }
     }
-#endif
     
     menu_add("Debug", bench_menu, COUNT(bench_menu));
     
