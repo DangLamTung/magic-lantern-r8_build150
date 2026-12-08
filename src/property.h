@@ -481,6 +481,9 @@
 // 1 if Standby: Low res. LiveView then reads the whole 3:2 sensor at 3x6 (R8: 2064x688)
 // in FHD and 4K UHD, until H.264 recording starts
 #define PROP_MOVIE_POWER_SAVE_STANDBY_SETTING 0x800000D8
+// AF micro-adjustment block, 17 bytes. Verified from GUI_SetAFMicroAdjustment()
+// @0xE0826776: literal 0x8004001B + 12 == 0x80040027, payload ctx+0x98..0xA8.
+#define PROP_AFMA 0x80040027
 #endif
 
 #define PROP_REMOTE_SW1 0x80020015
