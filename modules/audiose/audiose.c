@@ -759,7 +759,10 @@ static unsigned int audiose_init(void)
      *   tick 1..  : arm the shutter clip (SD I/O only while !lv).
      */
     aud_selftest_at_init();
-    if (audiose_startup && audiose_boot_phase == 0)
+    /* Only do boot-time SD WAV reads when LiveView is NOT streaming yet (!lv).
+     * When module_load_all() runs after LV 50fps has started, synchronous FAT32
+     * I/O here stalls Canon's INT-10h pipeline (SensorDriverState.c:2858). */
+    if (!lv && audiose_startup && audiose_boot_phase == 0)
     {
         uint32_t ssz = 0;
         int loaded = -1;
@@ -770,9 +773,9 @@ static unsigned int audiose_init(void)
         if (loaded == 0 && pcm_buf && pcm_len)
             audiose_play(audiose_slot_value());
     }
-    else if (audiose_enabled && audiose_boot_phase == 0)
+    else if (!lv && audiose_enabled && audiose_boot_phase == 0)
     {
-        /* Startup chime disabled: preload & arm shutter clip safely at boot (fps=0). */
+        /* Startup chime disabled: preload & arm shutter clip safely when !lv. */
         if (audiose_load_clip() == 0)
         {
             audiose_arm();

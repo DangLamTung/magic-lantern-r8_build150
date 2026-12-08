@@ -177,6 +177,8 @@ static void twocard_init()
 
 static unsigned int bench_init()
 {
+#ifndef CONFIG_DIGIC_X
+    /* R8 is single-slot (B:/ only); probing A:/ in MODULE_INIT stalls FIO during active LV. */
     int cf_present = is_dir("A:/");
     int sd_present = is_dir("B:/");
     
@@ -184,6 +186,7 @@ static unsigned int bench_init()
     {
         twocard_init();
     }
+#endif
     
     menu_add("Debug", bench_menu, COUNT(bench_menu));
     

@@ -1889,12 +1889,14 @@ void panning_update()
 static REQUIRES(ShootTask) EXCLUDES(settings_sem)
 void raw_video_enable()
 {
-    /* Do not hold settings_sem here: raw_lv_request() may wait for LV frames
-     * (or block in Canon's imgc_save_raw), and RawRecTask needs the sem to
-     * prepare the recording. raw_lv_request() has its own raw_sem. */
-    raw_lv_request();
+    take_semaphore(settings_sem, 0);
 
+    /* toggle the lv_save_raw flag from raw.c */
+    raw_lv_request();
+    
     msleep(50);
+
+    give_semaphore(settings_sem);
 }
 
 static REQUIRES(ShootTask) EXCLUDES(settings_sem)
@@ -2195,7 +2197,8 @@ static void raw_rec_runtime_init()
     if (is_card_spanning_possible)
         write_queue_sem = create_named_semaphore("queue_sem", SEM_CREATE_UNLOCKED);
 
-    ASSERT(((uint32_t)task_create("compress_task", 0x0F, 0x1000, compress_task, (void*)0) & 1) == 0);
+    /* Use background priority 0x1C on DIGIC X (0x0F preempts Canon ISP tasks). */
+    ASSERT(((uint32_t)task_create("compress_task", 0x1C, 0x1000, compress_task, (void*)0) & 1) == 0);
     raw_rec_runtime_inited = 1;
 }
 
@@ -2259,8 +2262,8 @@ unsigned int raw_rec_polling_cbr(unsigned int unused)
         realloc = 1;
     }
 
-    /* reallocate buffers if needed (only while idle; PREPARING owns the sem) */
-    if (realloc && RAW_IS_IDLE && gui_state == GUISTATE_IDLE)
+    /* reallocate buffers if needed (only if not recording) */
+    if (realloc && (RAW_IS_IDLE || RAW_IS_PREPARING) && gui_state == GUISTATE_IDLE)
     {
         gui_uilock(UILOCK_EVERYTHING);
         take_semaphore(settings_sem, 0);
@@ -3582,9 +3585,9 @@ void raw_video_rec_task(uint32_t card_index)
 
         // Make sure preview or raw updates are not running.
         // (they won't start in RAW_PREPARING, but we might catch them running)
-        /* Set state before buffer work: polling CBR only reallocates while
-         * RAW_IS_IDLE, so PREPARING prevents a concurrent reallocation. */
+        take_semaphore(settings_sem, 0);
         raw_recording_state = RAW_PREPARING;
+        give_semaphore(settings_sem);
 
         mlv_rec_call_cbr(MLV_REC_EVENT_PREPARING, NULL);
 
