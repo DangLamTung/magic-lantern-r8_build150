@@ -1083,6 +1083,25 @@ static void og_dump_dual_iso(void)
        lens_info.raw_iso, lens_info.iso, lens_info.raw_iso_auto,
        lens_info.iso_auto, lens_info.iso_analog_raw);
 
+    /* IMAGER_SetIsoValue() (0xE02FC234) stores the Canon ISO code here:
+     *   iso_u16 = *(uint16_t *)(*(uint32_t *)0x00107550 + 0x1C + 0x10)
+     * The gain path reads this value, so it is the index the sensor mode driver
+     * turns into CMOS gain - the number Dual ISO has to alternate. */
+    {
+        uint32_t ic = RD32(0x00107550u);
+        if (plausible_ptr(ic))
+        {
+            og("ImagerDS ctx=0x%08X  iso_u16=0x%04X (%d)  flag@0x8868+8=0x%08X",
+               (unsigned)ic, (unsigned)RD16(ic + 0x2Cu), (int)RD16(ic + 0x2Cu),
+               (unsigned)RD32(0x00008868u + 8u));
+            og_dump_block(ic + 0x1Cu, 16, "ImagerDS ctx (iso at +0x10)");
+        }
+        else
+        {
+            og("ImagerDS ctx = 0x%08X (not a pointer)", (unsigned)ic);
+        }
+    }
+
     /* per-sensor-mode gain pointer tables: dump the pointers first */
     og_dump_block(tbl - 0x78u, 16, "gain ptr table -0x78");
     og_dump_block(tbl - 0x50u, 16, "gain ptr table -0x50");
