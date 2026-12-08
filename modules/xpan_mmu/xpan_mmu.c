@@ -386,15 +386,14 @@ static int xpan_apply_mode(int idx)
     int rc_res, rc;
 
     if (idx < 0 || idx >= (int)(sizeof(presets) / sizeof(presets[0]))) idx = 0;
-    if (xpan_applied) xpan_restore();
-    if (idx == 0) return E_PATCH_OK;
-
-    /* Never remap ROM pages under an active recording. */
+    /* Never touch ROM pages under an active recording (check before restoring). */
     if (RECORDING)
     {
         xpan_notify("Aspect: stop recording first");
         return -1;
     }
+    if (xpan_applied) xpan_restore();
+    if (idx == 0) return E_PATCH_OK;
     if (!xpan_prereq_ok()) return -1;
 
     xpan_fill_preset(idx);

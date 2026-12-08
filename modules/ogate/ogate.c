@@ -1292,6 +1292,11 @@ static int og_applied_th;
  * mode, and re-applied when it returns to a supported movie mode - the user only
  * chooses "Open Gate on" once.  og_want_on remembers that intent. */
 static CONFIG_INT("ogate.want_on", og_want_on, 0);
+/* Off by default: is_movie_mode() (shooting_mode == SHOOTMODE_MOVIE) has not been
+ * verified on R8 1.5.0 real hardware yet, and a wrong answer here would revert
+ * Open Gate right after it was enabled. Enable only after checking
+ * "movie=" in ML/LOGS/OGATE.LOG on the camera. */
+static CONFIG_INT("ogate.handoff", og_handoff, 0);
 static int og_is_on;
 static int og_reapply_guard;   /* seconds; stops a retry loop if apply fails */
 
@@ -1590,19 +1595,20 @@ static unsigned int ogate_repatch_cbr(unsigned int ctx)
     }
     /* Photo mode: stills must see the stock sensor window / OutImageSize so the
      * XPan (xpan_mmu) still crop works. Remember the intent and revert. */
-    if (og_is_on && !is_movie_mode())
+    if (og_handoff && og_is_on && !is_movie_mode())
     {
         if (ogate_safe_point())
         {
-            ogate_log("auto-revert: photo mode (XPan ok)\n");
+            ogate_log("handoff: photo mode -> revert (XPan ok)\n");
             ogate_revert_impl(0);
+            og_is_on = 0;         /* one attempt only: no per-second retry/notify */
             NotifyBox(3000, "OG off: photo mode (XPan ready)");
         }
         return 0;
     }
     /* Back in a supported movie mode: restore Open Gate without another click. */
     if (og_reapply_guard > 0) og_reapply_guard--;
-    if (og_want_on && !og_is_on && !og_apply_pending && og_reapply_guard == 0 &&
+    if (og_handoff && og_want_on && !og_is_on && !og_apply_pending && og_reapply_guard == 0 &&
         is_movie_mode() && ogate_safe_point() &&
         video_mode_crop == 0 && video_mode_resolution == 0 && video_mode_fps <= 30)
     {
@@ -4888,4 +4894,5 @@ MODULE_CONFIGS_START()
     MODULE_CONFIG(og_lvfull)
     MODULE_CONFIG(og_slot_mode)
     MODULE_CONFIG(og_want_on)
+    MODULE_CONFIG(og_handoff)
 MODULE_CONFIGS_END()
