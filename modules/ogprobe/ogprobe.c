@@ -25,6 +25,7 @@
 #include <mem.h>
 #include <propvalues.h>
 #include <config.h>
+#include <lens.h>
 
 static CONFIG_INT("ogprobe.runs", og_runs, 0);
 
@@ -1054,6 +1055,77 @@ static void og_probe(void)
     og_flush();
 }
 
+/* Dual ISO feasibility probe (READ ONLY).
+ *
+ * Static analysis (analysis/R8_DUAL_ISO_FEASIBILITY.md) found the DIGIC X
+ * equivalent of the old ADTG path: ISO/gain reaches the sensor as a list of
+ * {addr, 20-bit value} pairs, and the builder at 0xE0B71B60..0xE0B71C40 reads
+ * two ROM tables (0xE10362D8+0x48, 0xE103B820) plus per-mode pointer tables in
+ * RAM at 0x0010D0F8 (+/- 0x28/0x50/0x78).
+ *
+ * Which entry actually carries ISO is not knowable statically - it depends on
+ * what Canon rewrites per frame. So: dump the same blocks at two ISO settings
+ * and diff the logs. Any entry that changes with ISO is a dual ISO candidate.
+ */
+#define DI_PROBE_ISO_TABLE_B   0x0010D0F8u  /* per-sensor-mode gain pointer table */
+#define DI_PROBE_ROM_A         0xE103B820u
+#define DI_PROBE_ROM_B         0xE1036320u
+#define DI_PROBE_RAM_A         0x14D00000u
+#define DI_PROBE_RAM_B         0x14F00000u
+
+static void og_dump_dual_iso(void)
+{
+    uint32_t tbl = DI_PROBE_ISO_TABLE_B;
+    int i;
+
+    og("---- dual ISO probe ----");
+    og("iso state: raw_iso=%d iso=%d raw_iso_auto=%d iso_auto=%d analog_raw=%d",
+       lens_info.raw_iso, lens_info.iso, lens_info.raw_iso_auto,
+       lens_info.iso_auto, lens_info.iso_analog_raw);
+
+    /* per-sensor-mode gain pointer tables: dump the pointers first */
+    og_dump_block(tbl - 0x78u, 16, "gain ptr table -0x78");
+    og_dump_block(tbl - 0x50u, 16, "gain ptr table -0x50");
+    og_dump_block(tbl - 0x28u, 16, "gain ptr table -0x28");
+    og_dump_block(tbl,        16, "gain ptr table +0x00");
+    og_dump_block(tbl + 0x28u, 16, "gain ptr table +0x28");
+
+    /* follow the first four entries of the main table and dump the structures */
+    for (i = 0; i < 4; i++)
+    {
+        uint32_t p = RD32(tbl + (uint32_t)i * 4u);
+        if (plausible_ptr(p))
+        {
+            og("  gain struct[%d] = 0x%08X", i, (unsigned)p);
+            og_dump_block(p, 40, "gain entries");
+        }
+        else
+        {
+            og("  gain struct[%d] = 0x%08X (not a pointer)", i, (unsigned)p);
+        }
+    }
+
+    /* the two ROM write tables the builder consumes */
+    og_dump_block(DI_PROBE_ROM_A, 64, "ROM cmos write table A");
+    og_dump_block(DI_PROBE_ROM_B, 64, "ROM cmos write table B");
+
+    /* RAM destinations the sensor driver writes through */
+    og_dump_block(DI_PROBE_RAM_A, 32, "RAM gain/copy buffer A");
+    og_dump_block(DI_PROBE_RAM_B, 32, "RAM gain/copy buffer B");
+}
+
+static void og_dump_dual_iso_run(void *priv, int delta)
+{
+    (void)priv;
+    (void)delta;
+    ogbuf[0] = '\0';
+    og("==== OGPROBE dual ISO run #%d  t=%d ms ====", og_runs + 1, (int)get_ms_clock());
+    og_dump_dual_iso();
+    og("==== end ====\n");
+    og_flush();
+    NotifyBox(3000, "Dual ISO probe written to\nML/LOGS/OGPROBE.LOG");
+}
+
 static void og_menu_run(void *priv, int delta)
 {
     (void)priv;
@@ -1068,6 +1140,11 @@ static struct menu_entry og_menu[] = {
         .select = og_menu_run,
         .help   = "Dump SensorDriverState state to ML/LOGS/OGPROBE.LOG. Writes nothing.",
     },
+    {
+        .name   = "Dual ISO probe (read only)",
+        .select = og_dump_dual_iso_run,
+        .help   = "Dump CMOS gain tables. Run at ISO 100, then ISO 1600, and diff the log.",
+    },
 };
 
 static unsigned int og_init(void)
@@ -1076,7 +1153,12 @@ static unsigned int og_init(void)
     /* ZERO task_create() in MODULE_INIT. */
     menu_add("Debug", og_menu, COUNT(og_menu));
     if (FIO_GetFileSize("ML/SETTINGS/OGPROBE.RUN", &sz) == 0)
+    {
         og_probe();
+        og_dump_dual_iso_run(0, 0);
+    }
+    if (FIO_GetFileSize("ML/SETTINGS/DUALISO_PROBE.RUN", &sz) == 0)
+        og_dump_dual_iso_run(0, 0);
     return 0;
 }
 
