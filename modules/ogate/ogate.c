@@ -1286,6 +1286,15 @@ static volatile int og_mode_changed;
 static uint32_t og_mnav_obj;
 static int og_applied_th;
 
+/* Photo <-> movie handoff.  Open Gate rewrites the sensor window (3368 -> 4000)
+ * and OutImageSize (3496 -> 4120); the xpan_mmu still-crop module needs those
+ * stock.  So Open Gate is reverted automatically when the camera enters photo
+ * mode, and re-applied when it returns to a supported movie mode - the user only
+ * chooses "Open Gate on" once.  og_want_on remembers that intent. */
+static CONFIG_INT("ogate.want_on", og_want_on, 0);
+static int og_is_on;
+static int og_reapply_guard;   /* seconds; stops a retry loop if apply fails */
+
 static void ogate_arm_mode_snapshot(void)
 {
     og_armed_crop = video_mode_crop;
@@ -1578,6 +1587,29 @@ static unsigned int ogate_repatch_cbr(unsigned int ctx)
         (video_mode_crop != 0 || video_mode_resolution != 0 || video_mode_fps > 30))
     {
         og_mode_changed = 1;
+    }
+    /* Photo mode: stills must see the stock sensor window / OutImageSize so the
+     * XPan (xpan_mmu) still crop works. Remember the intent and revert. */
+    if (og_is_on && !is_movie_mode())
+    {
+        if (ogate_safe_point())
+        {
+            ogate_log("auto-revert: photo mode (XPan ok)\n");
+            ogate_revert_impl(0);
+            NotifyBox(3000, "OG off: photo mode (XPan ready)");
+        }
+        return 0;
+    }
+    /* Back in a supported movie mode: restore Open Gate without another click. */
+    if (og_reapply_guard > 0) og_reapply_guard--;
+    if (og_want_on && !og_is_on && !og_apply_pending && og_reapply_guard == 0 &&
+        is_movie_mode() && ogate_safe_point() &&
+        video_mode_crop == 0 && video_mode_resolution == 0 && video_mode_fps <= 30)
+    {
+        og_reapply_guard = 30;
+        ogate_log("auto-apply: back in movie mode\n");
+        ogate_enable_all(0, 0);
+        return 0;
     }
     if (og_mode_changed && ogate_safe_point())
     {
@@ -4402,6 +4434,7 @@ static void ogate_revert_impl(int force_ram)
 
     og_applied_th = 0;
     snprintf(ogate_msg, sizeof(ogate_msg), "reverted");
+    og_is_on = 0;
     if (og_defer_revert)
         NotifyBox(4000, "OG reverted (%d grp, RAM deferred)", ok);
     else
@@ -4412,6 +4445,7 @@ static void ogate_revert(void *priv, int delta)
 {
     (void)priv;
     (void)delta;
+    og_want_on = 0;         /* explicit user OFF: do not auto-restore later */
     ogate_revert_impl(0);
 }
 
@@ -4577,6 +4611,8 @@ static void ogate_enable_all(void *priv, int delta)
         else
             NotifyBox(3500, "Video Aspect partial - check OGATE.LOG");
     }
+    og_is_on = og_encsz_applied && (og_scaler_applied || og_postdev_applied);
+    if (og_is_on) og_want_on = 1;
 }
 
 /* 1-click fallback if REC hits Err70 / H.264 MaxFS limit: bump level to 6.1.
@@ -4851,4 +4887,5 @@ MODULE_CONFIGS_START()
     MODULE_CONFIG(og_aspect)
     MODULE_CONFIG(og_lvfull)
     MODULE_CONFIG(og_slot_mode)
+    MODULE_CONFIG(og_want_on)
 MODULE_CONFIGS_END()
