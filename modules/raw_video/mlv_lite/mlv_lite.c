@@ -1068,7 +1068,7 @@ void refresh_raw_settings(int force)
 {
     if (!lv) return;
     
-    if (!RAW_IS_IDLE) return;
+    if (!RAW_IS_IDLE || !settings_sem) return;
 
     take_semaphore(settings_sem, 0);
 
@@ -2208,7 +2208,7 @@ static REQUIRES(ShootTask) EXCLUDES(settings_sem)
 unsigned int raw_rec_polling_cbr(unsigned int unused)
 {
     extern int ml_started;
-    if (raw_video_enabled && lv && is_movie_mode() && ml_started)
+    if (raw_video_enabled && ml_started)
     {
         raw_rec_runtime_init();
     }
