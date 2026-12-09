@@ -26,6 +26,10 @@
 #include <propvalues.h>
 #include <config.h>
 #include <lens.h>
+#include <property.h>
+
+/* modules don't get the core's CONFIG_PROP_REQUEST_CHANGE define */
+extern int prop_write_available(void);
 
 static CONFIG_INT("ogprobe.runs", og_runs, 0);
 
@@ -1145,6 +1149,66 @@ static void og_dump_dual_iso_run(void *priv, int delta)
     NotifyBox(3000, "Dual ISO probe written to\nML/LOGS/OGPROBE.LOG");
 }
 
+/* Property write path test (decision: is CONFIG_PROP_REQUEST_CHANGE safe?).
+ *
+ * Writes ONE whitelisted property, reads it back through Canon, then restores
+ * the original value. Everything is logged so a single hardware run answers
+ * "did the write reach Canon, or is it still a no-op?".
+ */
+static void og_dump_prop_write_test(void)
+{
+    uint32_t prop = 0x800000D8u;      /* PROP_MOVIE_POWER_SAVE_STANDBY_SETTING */
+    void *data = NULL;
+    uint32_t len = 0;
+    int orig = -1, val, back = -1;
+
+    og("---- prop write test ----");
+    og("prop=0x%08X write_enabled=%d", (unsigned)prop, prop_write_available());
+
+    if (og_prop_get(prop, &data, &len) == 0 && data && len >= 4)
+        orig = *(int *)((uint32_t)data & ~0x40000000u);
+    og("read before: orig=%d len=%d", orig, (int)len);
+
+    if (!prop_write_available())
+    {
+        og("result: CONFIG_PROP_REQUEST_CHANGE is OFF in this build - writes are no-ops");
+        og("---- end ----");
+        return;
+    }
+
+    val = (orig == 0) ? 1 : 0;
+    prop_request_change(prop, &val, 4);
+    msleep(400);
+
+    data = NULL; len = 0;
+    if (og_prop_get(prop, &data, &len) == 0 && data && len >= 4)
+        back = *(int *)((uint32_t)data & ~0x40000000u);
+    og("wrote %d -> read back %d  (%s)", val, back,
+       (back == val) ? "ACCEPTED" : "IGNORED");
+
+    if (orig >= 0)
+    {
+        prop_request_change(prop, &orig, 4);
+        msleep(200);
+        data = NULL; len = 0;
+        if (og_prop_get(prop, &data, &len) == 0 && data && len >= 4)
+            og("restored %d -> read back %d", orig,
+               *(int *)((uint32_t)data & ~0x40000000u));
+    }
+    og("---- end ----");
+}
+
+static void og_dump_prop_write_test_run(void *priv, int delta)
+{
+    (void)priv;
+    (void)delta;
+    ogbuf[0] = '\0';
+    og("==== OGPROBE prop write run #%d  t=%d ms ====", og_runs + 1, (int)get_ms_clock());
+    og_dump_prop_write_test();
+    og_flush();
+    NotifyBox(3000, "Prop write test written to\nML/LOGS/OGPROBE.LOG");
+}
+
 static void og_menu_run(void *priv, int delta)
 {
     (void)priv;
@@ -1158,6 +1222,12 @@ static struct menu_entry og_menu[] = {
         .name   = "OG probe dump (read only)",
         .select = og_menu_run,
         .help   = "Dump SensorDriverState state to ML/LOGS/OGPROBE.LOG. Writes nothing.",
+    },
+    {
+        .name   = "Prop write test (standby)",
+        .select = og_dump_prop_write_test_run,
+        .help   = "Write PROP_MOVIE_POWER_SAVE_STANDBY_SETTING, read it back, restore.",
+        .help2  = "Proves whether CONFIG_PROP_REQUEST_CHANGE actually reaches Canon.",
     },
     {
         .name   = "Dual ISO probe (read only)",
@@ -1175,6 +1245,8 @@ static unsigned int og_init(void)
         og_probe();
     if (FIO_GetFileSize("ML/SETTINGS/DUALISO_PROBE.RUN", &sz) == 0)
         og_dump_dual_iso_run(0, 0);
+    if (FIO_GetFileSize("ML/SETTINGS/PROPPROBE.RUN", &sz) == 0)
+        og_dump_prop_write_test_run(0, 0);
     return 0;
 }
 
