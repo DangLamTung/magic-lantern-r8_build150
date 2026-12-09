@@ -1746,6 +1746,114 @@ static void og_dump_crx(void)
     og("---- end ----");
 }
 
+/* CRX encode DRY-RUN harness (lossless RAW video, plan step 2).
+ *
+ * Resolves and validates every pointer the real one-frame encode would use, and logs
+ * the exact call sequence + parameters, but calls NOTHING. This is the step before the
+ * first real encode: it proves from live RAM (not from static ROM) that
+ *   - the AlgsEnc entry points are plausible executable addresses,
+ *   - a usable codec id (mode 1/2) exists,
+ *   - the record geometry is sane for the target picture,
+ *   - the CRaw hardware block is powered and reports no error.
+ * Once a golden dump confirms these, flip ogate-style config `ogprobe.crxc` to 1 to
+ * enable the actual call (kept separate so a bad dump can never hang the camera).
+ */
+static int og_crx_ptr_ok(uint32_t v)
+{
+    if (v >= 0xE0000000u && v < 0xE2400000u) return 1;   /* ROM code */
+    if (v >= 0x00010000u && v < 0x00A00000u) return 1;   /* RAM code (loaded) */
+    return 0;
+}
+
+static void og_crx_dry_run(void)
+{
+    uint32_t g = RD32(0x0002BEC4u) & ~0x40000000u;
+    uint32_t table, ev;
+    int n, id, best = -1, best_mode = 0;
+
+    og("---- crx encode DRY-RUN ----");
+    og("state: lv=%d movie=%d recording=%d photo=%d",
+       lv, is_movie_mode(), RECORDING, !is_movie_mode());
+    og("EncIni @0x%08X  EncSet @0x%08X  EncSta @0x%08X",
+       0xE088F4BCu, 0xE088F66Cu, 0xE088F922u);
+    og("EncIni ok=%d  EncSet ok=%d  EncSta ok=%d",
+       og_crx_ptr_ok(0xE088F4BCu), og_crx_ptr_ok(0xE088F66Cu), og_crx_ptr_ok(0xE088F922u));
+
+    if (g < 0x4000u || g >= 0x3F000000u)
+    {
+        og("  ABORT: CRX global *(0x2BEC4)=0x%08X not initialised (enter still-photo LiveView)",
+           (unsigned)g);
+        og("---- end ----");
+        return;
+    }
+    table = RD32(g + 0x28) & ~0x40000000u;
+    n = (int)(*(volatile uint8_t *)(g + 26));
+    ev = RD32(0x0002BED0u);
+    og("  global=0x%08X table=0x%08X max_id=%d CRawEvent=0x%08X",
+       (unsigned)g, (unsigned)table, n, (unsigned)ev);
+
+    /* AlgsEnc function table pointers: the driver calls through *global and global+0x04
+     * (analysis section 7). Report them and whether they look executable. */
+    {
+        int w;
+        for (w = 0; w <= 0x10; w += 4)
+        {
+            uint32_t v = RD32(g + (uint32_t)w);
+            og("    *global+0x%02X = %08X  %s", w, (unsigned)v,
+               og_crx_ptr_ok(v) ? "code?" : "");
+        }
+    }
+
+    if (table < 0x4000u || table >= 0x3F000000u)
+    {
+        og("  ABORT: record table invalid (codec not allocated)");
+        og("---- end ----");
+        return;
+    }
+
+    /* Pick the best usable id: prefer mode 1 (codec A = lossless), then mode 2 (C-RAW). */
+    for (id = 0; id < n && id < 30; id++)
+    {
+        uint32_t rec = table + (uint32_t)id * 488u;
+        int mode = (int)(*(volatile uint8_t *)(rec + 0x1BF));
+        if (mode == 1) { best = id; best_mode = 1; break; }
+        if (mode == 2 && best < 0) { best = id; best_mode = 2; }
+    }
+    og("  chosen id=%d mode=%d (1=lossless codec A, 2=C-RAW codec B)", best, best_mode);
+    if (best < 0)
+    {
+        og("  ABORT: no record with mode 1/2 -> codec not set up in this mode");
+        og("---- end ----");
+        return;
+    }
+    {
+        uint32_t rec = table + (uint32_t)best * 488u;
+        og("  rec=0x%08X  tile_count=0x%02X tile_shift=0x%02X tile_w=0x%02X mode=0x%02X",
+           (unsigned)rec, (unsigned)RD32(rec + 0x1BA) & 0xFF, (unsigned)RD32(rec + 0x1BB) & 0xFF,
+           (unsigned)RD32(rec + 0x1BC) & 0xFF, (unsigned)RD32(rec + 0x1BF) & 0xFF);
+        og("  rec+0x1C4(size)=0x%08X rec+0x198(status)=0x%08X",
+           (unsigned)RD32(rec + 0x1C4), (unsigned)RD32(rec + 0x198));
+    }
+    og("  MMIO: 0xD2721000=%08X  0xD2721008=%08X  0xD272101C=%08X",
+       (unsigned)RD32(0xD2721000u), (unsigned)RD32(0xD2721008u), (unsigned)RD32(0xD272101Cu));
+    og("  PLAN: EncIni(%d, cfg) -> EncSet(%d, p) -> AlgsEncStart(%d) -> WaitEvent(0x%08X,500)",
+       best, best, best, (unsigned)ev);
+    og("  cfg : bit_depth=+0x10(8..14) tiles=+0x18(>=4) dwt=+0x2C prof=+0x34(19) +0x38(16) +0x50(1)");
+    og("  p   : w=+0x0A h=+0x0C stride[5]=+0x0E..0x16 addr64=+0x18 id=+0x1C");
+    og("  NOT CALLED (dry run only)");
+    og("---- end ----");
+}
+
+static void og_crx_dry_run_run(void *priv, int delta)
+{
+    (void)priv;
+    (void)delta;
+    og("==== OGPROBE crx dry-run #%d  t=%d ms ====", og_runs + 1, (int)get_ms_clock());
+    og_crx_dry_run();
+    og_flush();
+    NotifyBox(2500, "CRX dry-run written to\nML/LOGS/OGPROBE.LOG");
+}
+
 static void og_dump_crx_run(void *priv, int delta)
 {
     (void)priv;
@@ -1945,6 +2053,11 @@ static struct menu_entry og_menu[] = {
         .name   = "LVAE / AE probe (ETTR)",
         .select = og_dump_lvae_run,
         .help   = "Dump LVAE_STRUCT (0x117C00). Run at EV 0/ISO 100, then EV+1/ISO 400.",
+    },
+    {
+        .name   = "CRX encode dry-run",
+        .select = og_crx_dry_run_run,
+        .help   = "Resolve + validate the one-frame CRX encode path; calls nothing.",
     },
     {
         .name   = "CRX probe",
