@@ -1279,6 +1279,8 @@ static volatile int og_slot_pending;
 static volatile int og_apply_pending;
 static volatile int og_defer_revert;
 static int og_armed_valid;
+static int og_10bit_mode;
+static int og_allow_hfr;
 static int og_armed_crop;
 static int og_armed_res;
 static int og_armed_fps;
@@ -1566,7 +1568,7 @@ PROP_HANDLER(PROP_VIDEO_MODE)
         int crop = (int)buf[0];
         int res  = (int)buf[1];
         int fps  = ((int)buf[2] + 50) / 100;
-        if (og_armed_valid && (crop != 0 || res != 0 || fps > 30))
+        if (og_armed_valid && (crop != 0 || res != 0 || fps > (og_allow_hfr ? 60 : 30)))
             og_mode_changed = 1;
     }
 }
@@ -1586,7 +1588,7 @@ static unsigned int ogate_repatch_cbr(unsigned int ctx)
 {
     (void)ctx;
     if (og_armed_valid && is_movie_mode() &&
-        (video_mode_crop != 0 || video_mode_resolution != 0 || video_mode_fps > 30))
+        (video_mode_crop != 0 || video_mode_resolution != 0 || video_mode_fps > (og_allow_hfr ? 60 : 30)))
     {
         og_mode_changed = 1;
     }
@@ -4162,6 +4164,8 @@ static void ogate_revert_impl(int force_ram)
     og_live_armed = 0;
     og_armed_valid = 0;
     og_mode_changed = 0;
+    og_10bit_mode = 0;
+    og_allow_hfr = 0;
 
     if (!force_ram && (og_sblob_applied || og_mnav_applied) && !ogate_safe_point())
     {
@@ -4582,6 +4586,29 @@ static void ogate_apply_dci_video(void *priv, int delta)
 static void ogate_apply_og32_video(void *priv, int delta)
 {
     (void)priv; (void)delta;
+    og_10bit_mode = 0;
+    og_allow_hfr = 0;
+    ogate_log("preset: Open Gate 8-bit (24/25/30p)\n");
+    ogate_apply_preset(0);
+}
+
+static void ogate_apply_og32_10bit(void *priv, int delta)
+{
+    (void)priv; (void)delta;
+    og_10bit_mode = 1;
+    og_allow_hfr = 0;
+    if (og_lvl < 61) og_lvl = 61;
+    ogate_log("preset: Open Gate 10-bit (C-Log3/PQ, Case 1 R4 + R3 untouched)\n");
+    ogate_apply_preset(0);
+}
+
+static void ogate_apply_og32_hfr(void *priv, int delta)
+{
+    (void)priv; (void)delta;
+    og_10bit_mode = 0;
+    og_allow_hfr = 1;
+    if (og_lvl < 61) og_lvl = 61;
+    ogate_log("preset: Open Gate 50/60p (exp, fps guard <= 60)\n");
     ogate_apply_preset(0);
 }
 
@@ -4728,10 +4755,20 @@ static struct menu_entry ogate_top_menu[] = {
         .help   = "4K 3:2 Open Gate (3840x2560) + Live View 3:2 + Playback.",
         .children = (struct menu_entry[]) {
             {
-                .name   = "Enable Open Gate (4K 3:2)",
+                .name   = "Enable Open Gate 8-bit (24-30p)",
                 .select = ogate_apply_og32_video,
                 .update = ogate_status_upd,
-                .help   = "1-click 3840x2560 (3:2 Open Gate) with 3:2 LV & Playback.",
+                .help   = "1-click 3840x2560 8-bit (24/25/30p), proven Case 1 layout.",
+            },
+            {
+                .name   = "Enable Open Gate 10-bit (Log3/PQ)",
+                .select = ogate_apply_og32_10bit,
+                .help   = "1-click 3840x2560 10-bit (C-Log3 / HDR PQ), HEVC L6.1, R3 intact.",
+            },
+            {
+                .name   = "Enable Open Gate 50/60p (exp)",
+                .select = ogate_apply_og32_hfr,
+                .help   = "Experimental 3840x2560 with fps guard lifted to 50/60p.",
             },
             {
                 .name   = "Disable / Revert all",
