@@ -1613,6 +1613,32 @@ static void og_dump_raw_path(void)
            (unsigned)RD32(0x00017968u), (unsigned)RD32(0x0001796Cu));
     }
 
+    /* Movie/encoder context 0x0000AC44 — the flags that pick the YUV format.
+     *
+     *  0xE074D326 ->  *(ctx+0x44) || *(ctx+0x48)
+     *  0xE074D4B4 ->  *(ctx+0x74)
+     *  0xE074D4BA ->  *(ctx+0x78)
+     *  consumer 0xE0181D96..0xE0181DB0:
+     *      value = (any of the three) ? 18 (0x12) : 13 (0x0D)
+     *      *(cfg+0x18) = value ; *(*(0xE018206C)+0xC) = value
+     *  13 vs 18 is the YUV colour-format selector feeding OrcaDS, i.e. the
+     *  8-bit / 10-bit decision. Dumping the flags + the resolved value shows
+     *  exactly which switch flips when HDR PQ or Canon Log 3 is enabled.
+     */
+    {
+        uint32_t ectx = 0x0000AC44u;
+        int f44 = (int)RD32(ectx + 0x44);
+        int f48 = (int)RD32(ectx + 0x48);
+        int f74 = (int)RD32(ectx + 0x74);
+        int f78 = (int)RD32(ectx + 0x78);
+        int f7c = (int)RD32(ectx + 0x7C);
+        og("enc ctx 0x%08X: +44=%d +48=%d +74=%d +78=%d +7C=%d",
+           (unsigned)ectx, f44, f48, f74, f78, f7c);
+        og("  resolved YUV format = %d (%s)  [13=8-bit, 18=10-bit path]",
+           (f44 || f48 || f74 || f78) ? 18 : 13,
+           (f44 || f48 || f74) ? "flag44/48/74" : (f78 ? "flag78" : "none"));
+    }
+
     /* Mem1 buffer descriptor table (this is where Canon keeps the RAW geometry).
      *
      *   getter 0xE0BB1756(ctx):  index = (ctx && !(ctx&1) && *(ctx+0x844)==13) ? 1 : 0
