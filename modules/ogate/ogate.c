@@ -2792,7 +2792,7 @@ static const struct og_ae_cell og_r8_timing_cells[4] = {
 };
 static const struct og_ae_cell og_r8_hfr_col6_cells[4] = {
     /* Keep native video slot 6 (zero TBB hacks!), expand slot 6 via sblob (3496->4120, 1207 HD, ~17.83ms) */
-    { 0xE138D55Cu, 0x000001D2u, 0x000004D8u }, /* col6 T2 RO_HD 60p: 466 -> 1240 */
+    { 0xE138D55Cu, 0x000001D2u, 0x0000044Cu }, /* col6 T2 RO_HD 60p: 466 -> 1100 (< T0=1128) */
     { 0xE138D560u, 0x000001D2u, 0x000004D8u }, /* col6 T2 RO_HD 50p: 466 -> 1240 */
     { 0xE138DE6Cu, 0x0000192Cu, 0x000045ECu }, /* col6 T6 RO_US 60p: 6444 -> 17900 us */
     { 0xE138DE70u, 0x0000192Cu, 0x000045ECu }, /* col6 T6 RO_US 50p: 6444 -> 17900 us */
@@ -4692,9 +4692,10 @@ static void ogate_apply_dci_video(void *priv, int delta)
 static void ogate_apply_og32_video(void *priv, int delta)
 {
     (void)priv; (void)delta;
+    if (og_sblob_applied) { NotifyBox(3000, "OG: Disable / Revert first"); return; }
     og_10bit_mode = 0;
     og_allow_hfr = 0;
-    ogate_log("preset: Open Gate 8-bit (24/25/30p)\n");
+    ogate_log("preset: Open Gate 8/10-bit (24/25/30p)\n");
     ogate_apply_preset(0);
 }
 
@@ -4711,10 +4712,11 @@ static void ogate_apply_og32_10bit(void *priv, int delta)
 static void ogate_apply_og32_hfr(void *priv, int delta)
 {
     (void)priv; (void)delta;
+    if (og_slot_applied) { NotifyBox(3000, "OG: Disable / Revert first"); return; }
     og_10bit_mode = 0;
     og_allow_hfr = 1;
     if (og_lvl < 61) og_lvl = 61;
-    ogate_log("preset: Open Gate 50/60p (exp, fps guard <= 60)\n");
+    ogate_log("preset: Open Gate 50/60p (sblob, fps guard <= 60)\n");
     ogate_apply_preset(0);
 }
 
