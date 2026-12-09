@@ -317,6 +317,29 @@ static void prop_reset_ack(uint32_t property)
 CONFIG_INT("prop.mode", prop_write_mode, 1);
 CONFIG_INT("prop.extra", prop_extra_writes, 0);
 
+/* Dry-run accounting (prop.mode = 3): writes are refused but remembered, so a
+ * hardware run can show WHICH properties ML would touch and WHEN, with zero risk.
+ * This is how the safety question is answered without enabling anything. */
+#define PROP_DRY_MAX 12
+static volatile uint32_t prop_dry_ids[PROP_DRY_MAX];
+static volatile int prop_dry_hits[PROP_DRY_MAX];
+static volatile int prop_dry_count;
+static volatile int prop_dry_total;
+
+void prop_dry_note(uint32_t property)
+{
+    int i;
+    prop_dry_total++;
+    for (i = 0; i < prop_dry_count; i++)
+        if (prop_dry_ids[i] == property) { prop_dry_hits[i]++; return; }
+    if (prop_dry_count < PROP_DRY_MAX)
+    {
+        prop_dry_ids[prop_dry_count] = property;
+        prop_dry_hits[prop_dry_count] = 1;
+        prop_dry_count++;
+    }
+}
+
 static int is_prop_allowed(uint32_t property)
 {
     if (prop_write_mode <= 0)
@@ -377,13 +400,29 @@ static int is_prop_allowed(uint32_t property)
 int prop_write_available(void)
 {
 #ifdef CONFIG_PROP_REQUEST_CHANGE
-    return prop_write_mode > 0;
+    /* mode 3 is dry-run: writes are refused on purpose, so report "unavailable"
+     * to UI code that would otherwise claim the write succeeded. */
+    return prop_write_mode == 1 || prop_write_mode == 2;
 #else
     return 0;
 #endif
 }
 
-/* Current write mode (0 = off, 1 = base whitelist, 2 = base + extra). */
+/* Snapshot of the dry-run table: returns how many distinct ids were attempted. */
+int prop_dry_stats(uint32_t *ids, int *hits, int max, int *total)
+{
+    int i, n = 0;
+    for (i = 0; i < prop_dry_count && n < max; i++)
+    {
+        ids[n] = prop_dry_ids[i];
+        hits[n] = prop_dry_hits[i];
+        n++;
+    }
+    if (total) *total = prop_dry_total;
+    return n;
+}
+
+/* Current write mode (0 = off, 1 = base whitelist, 2 = base + extra, 3 = dry run). */
 int prop_write_mode_get(void)
 {
 #ifdef CONFIG_PROP_REQUEST_CHANGE
@@ -494,6 +533,11 @@ void prop_request_change(unsigned property, const void* addr, size_t len)
     /* Must gate BEFORE prop_get_prop_len() / ml_assert_handler(): any disallowed
      * property (e.g. powersave_prolong -> PROP_ICU_AUTO_POWEROFF) must be a
      * silent no-op, never an assert + LED blink. */
+    if (prop_write_mode == 3)
+    {
+        prop_dry_note(property);
+        return;
+    }
     if (!is_prop_allowed(property))
         return;
     #endif

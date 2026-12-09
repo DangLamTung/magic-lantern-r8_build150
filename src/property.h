@@ -720,8 +720,11 @@ int prop_len_of(unsigned property);
 int prop_read_int(unsigned property, int *out);
 /* 1 when CONFIG_PROP_REQUEST_CHANGE is compiled in AND prop.mode > 0. */
 int prop_write_available(void);
-/* prop.mode: 0 = all writes off, 1 = base whitelist, 2 = base + extra. */
+/* prop.mode: 0 = all writes off, 1 = base whitelist, 2 = base + extra,
+ * 3 = dry run (refuse everything, but record what would have been written). */
 int prop_write_mode_get(void);
+/* Dry-run snapshot; returns number of distinct ids recorded. */
+int prop_dry_stats(uint32_t *ids, int *hits, int max, int *total);
 
 extern void
 prop_deliver(
