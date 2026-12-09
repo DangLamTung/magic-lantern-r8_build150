@@ -592,6 +592,7 @@ static void _module_load_all(uint32_t list_only)
                 }
                 pos++;
             }
+            if (file.name[0] == '.') continue;
             strncpy(module_list[module_cnt].name, module_name, sizeof(module_list[module_cnt].name));
             
             /* check for a .en file that tells the module is enabled */
@@ -2174,6 +2175,11 @@ static void module_unload_offline_strings(int mod_number)
 static void module_load_task(void* unused) 
 {
     char *lockstr = "If you can read this, ML crashed last time. To save from faulty modules, autoload gets disabled.";
+#ifdef CONFIG_R8
+    /* Wait for Canon SensorDriverState + LiveView to finish cold boot before
+     * scanning 24+ .mo files and invoking TCC, preventing INT-10h (SensorDriverState.c:2858). */
+    msleep(2000);
+#endif
 
     if(!module_autoload_disabled)
     {
