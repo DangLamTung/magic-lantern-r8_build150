@@ -1571,6 +1571,7 @@ PROP_HANDLER(PROP_VIDEO_MODE)
     }
 }
 
+#define OG_BGMT_MENU 0x0Cu
 static int og_auto_return_lv;
 
 static void ogate_auto_cycle_lv(void)
@@ -1578,7 +1579,7 @@ static void ogate_auto_cycle_lv(void)
     extern void gui_stop_menu(void);
     gui_stop_menu();
     msleep(150);
-    fake_simple_button(BGMT_MENU);
+    fake_simple_button(OG_BGMT_MENU);
 }
 
 static unsigned int ogate_repatch_cbr(unsigned int ctx)
@@ -1604,7 +1605,7 @@ static unsigned int ogate_repatch_cbr(unsigned int ctx)
         og_apply_pending = 0;
         og_auto_return_lv = 0;
         ogate_enable_all(0, 0);
-        if (ret_lv) { msleep(150); fake_simple_button(BGMT_MENU); }
+        if (ret_lv) { msleep(150); fake_simple_button(OG_BGMT_MENU); }
         return 0;
     }
     if (og_sblob_pending && ogate_safe_point())
@@ -1617,7 +1618,7 @@ static unsigned int ogate_repatch_cbr(unsigned int ctx)
         og_defer_revert = 0;
         og_auto_return_lv = 0;
         ogate_revert_impl(1);
-        if (ret_lv) { msleep(150); fake_simple_button(BGMT_MENU); }
+        if (ret_lv) { msleep(150); fake_simple_button(OG_BGMT_MENU); }
         return 0;
     }
     if (og_mnav_applied && ogate_safe_point())
