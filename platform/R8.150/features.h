@@ -56,6 +56,10 @@
  * The power-on block came from the AFMA / PROP_REQUEST_CHANGE content
  * (see the #undef CONFIG_PROP_REQUEST_CHANGE above), not from file size.
  * Re-add overlays one at a time and watch for boot regressions. */
+/* ML intervalometer core (src/shoot.c: get_interval_count/time, set_interval_time).
+ * Required by the silent, lua, adv_int and ettr modules. */
+#define FEATURE_INTERVALOMETER
+
 #define FEATURE_SCREENSHOT
 
 /* Vectorscope + Histogram: histogram.c provides hist_build()/hist_draw()
