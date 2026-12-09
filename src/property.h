@@ -716,6 +716,8 @@ int prop_request_change_wait(unsigned property, const void* addr, size_t len, in
 int prop_write_int(unsigned property, int value);
 /* Canon's reported length for a property (0 = unknown/unpublished). */
 int prop_len_of(unsigned property);
+/* Read a property through Canon's getter (no PROP_HANDLER needed). 1 = ok. */
+int prop_read_int(unsigned property, int *out);
 /* 1 when CONFIG_PROP_REQUEST_CHANGE is compiled in, 0 when writes are no-ops. */
 int prop_write_available(void);
 

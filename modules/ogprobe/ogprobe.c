@@ -1157,7 +1157,23 @@ static void og_dump_dual_iso_run(void *priv, int delta)
  */
 static void og_dump_prop_write_test(void)
 {
+    /* Try the standby property first; if this body/QEMU does not publish it,
+     * fall back to movie sound record, which is 4 bytes and also whitelisted. */
     uint32_t prop = 0x800000D8u;      /* PROP_MOVIE_POWER_SAVE_STANDBY_SETTING */
+    og("candidate lens: standby(0x%08X)=%d movie_sound(0x%08X)=%d",
+       (unsigned)prop, prop_len_of(prop),
+       (unsigned)(uint32_t)PROP_MOVIE_SOUND_RECORD,
+       prop_len_of((uint32_t)PROP_MOVIE_SOUND_RECORD));
+    if (prop_len_of(prop) == 0)
+    {
+        og("standby prop unpublished, falling back to movie sound record");
+        prop = (uint32_t)PROP_MOVIE_SOUND_RECORD;   /* 0x205000E on DIGIC X, not 5D2's 0x2050015 */
+    }
+    if (prop_len_of(prop) == 0)
+    {
+        og("DIGIC X movie-sound id unpublished, falling back to 0x02050015 (test id)");
+        prop = 0x02050015u;
+    }
     void *data = NULL;
     uint32_t len = 0;
     int orig = -1, val, back = -1;
@@ -1216,6 +1232,57 @@ static void og_dump_prop_write_test_run(void *priv, int delta)
     NotifyBox(3000, "Prop write test written to\nML/LOGS/OGPROBE.LOG");
 }
 
+/* Property length/value table (READ ONLY).
+ *
+ * Answers the one question the property-write work depends on: what length does
+ * Canon report for each property ML wants to write? prop_write_int() writes
+ * exactly that many bytes, so a wrong guess can never assert again. One hardware
+ * run fills in the real numbers for ISO / SHUTTER / WB / DRIVE / movie audio.
+ */
+static void og_dump_prop_lengths(void)
+{
+    static const struct { uint32_t id; const char *what; } items[] = {
+        { 0x800000D8u, "Standby low res (base whitelist)" },
+        { 0x80000007u, "ISO" },
+        { 0x80000005u, "SHUTTER" },
+        { 0x80000006u, "APERTURE" },
+        { 0x80000008u, "AE comp" },
+        { 0x80050018u, "WB mode LV" },
+        { 0x8000000Du, "WB mode PH" },
+        { 0x80050019u, "WB kelvin LV" },
+        { 0x8000000Eu, "WB kelvin PH" },
+        { 0x02020000u, "Custom WB" },
+        { 0x80000003u, "Drive mode" },
+        { 0x02050015u, "Movie sound record" },
+    };
+    int i;
+    extern int prop_read_int(unsigned property, int *out);
+    extern int prop_len_of(unsigned property);
+
+    og("---- prop length table ----");
+    og("write_enabled=%d", prop_write_available());
+    for (i = 0; i < (int)(sizeof(items) / sizeof(items[0])); i++)
+    {
+        int val = 0, ok;
+        int len = prop_len_of(items[i].id);
+        ok = prop_read_int(items[i].id, &val);
+        /* no space-padded widths / %u: ML's printf subset does not support them */
+        og("   0x%08X len=%d value=%d read=%s %s",
+           (unsigned)items[i].id, len, val, ok ? "ok" : "no", items[i].what);
+    }
+}
+
+static void og_dump_prop_lengths_run(void *priv, int delta)
+{
+    (void)priv;
+    (void)delta;
+    ogbuf[0] = '\0';
+    og("==== OGPROBE prop length run #%d  t=%d ms ====", og_runs + 1, (int)get_ms_clock());
+    og_dump_prop_lengths();
+    og_flush();
+    NotifyBox(3000, "Prop length table written to\nML/LOGS/OGPROBE.LOG");
+}
+
 static void og_menu_run(void *priv, int delta)
 {
     (void)priv;
@@ -1229,6 +1296,11 @@ static struct menu_entry og_menu[] = {
         .name   = "OG probe dump (read only)",
         .select = og_menu_run,
         .help   = "Dump SensorDriverState state to ML/LOGS/OGPROBE.LOG. Writes nothing.",
+    },
+    {
+        .name   = "Prop length table (read only)",
+        .select = og_dump_prop_lengths_run,
+        .help   = "Dump Canon length + value for every property ML wants to write.",
     },
     {
         .name   = "Prop write test (standby)",
@@ -1254,6 +1326,8 @@ static unsigned int og_init(void)
         og_dump_dual_iso_run(0, 0);
     if (FIO_GetFileSize("ML/SETTINGS/PROPPROBE.RUN", &sz) == 0)
         og_dump_prop_write_test_run(0, 0);
+    if (FIO_GetFileSize("ML/SETTINGS/PROPLEN.RUN", &sz) == 0)
+        og_dump_prop_lengths_run(0, 0);
     return 0;
 }
 
