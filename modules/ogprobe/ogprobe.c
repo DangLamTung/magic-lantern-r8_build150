@@ -2114,16 +2114,39 @@ static void og_crx_ctx_snapshot(void)
         og("  ctx[0x14]=0x%08X ctx[0x1C]=0x%08X ctx[0x30..0x33]=%08X %08X",
            (unsigned)RD32(ctx + 0x14u), (unsigned)RD32(ctx + 0x1Cu),
            (unsigned)RD32(ctx + 0x30u), (unsigned)RD32(ctx + 0x34u));
+        /* Full ctx words: these are the values the one-frame encode would need to
+         * fill EncIni's cfg / EncSet's params (RE map sections 19, 20, 37). Dumped
+         * only when the ctx exists, so a hardware session yields everything at once. */
+        {
+            int w;
+            og("  ctx[0x00..0x5C]:");
+            for (w = 0; w < 0x60; w += 16)
+                og("    +0x%02X: %08X %08X %08X %08X", w,
+                   (unsigned)RD32(ctx + (uint32_t)w),
+                   (unsigned)RD32(ctx + (uint32_t)w + 4u),
+                   (unsigned)RD32(ctx + (uint32_t)w + 8u),
+                   (unsigned)RD32(ctx + (uint32_t)w + 12u));
+        }
         if (table >= 0x4000u && table < 0x3F000000u && cur >= 0 && cur < 30)
         {
             uint32_t rec = table + (uint32_t)cur * 488u;
             uint32_t cb = RD32(rec + 0x18Cu);
+            int w;
             og("  record(active id %d) @0x%08X  mode=0x%02X tiles=0x%02X tile_w=0x%02X count=0x%08X",
                cur, (unsigned)rec, (unsigned)RD8(rec + 0x1BFu),
                (unsigned)RD8(rec + 0x1BAu), (unsigned)RD8(rec + 0x1BCu),
                (unsigned)RD32(rec + 0x1C4u));
             og("  record+0x18C start cb = 0x%08X  %s",
                (unsigned)cb, og_crx_ptr_ok(cb) ? "executable" : "not a pointer");
+            /* Whole 488-byte record: tile geometry, sizes and callbacks all live
+             * here, and it is the only thing the hardware session cannot re-derive. */
+            og("  FULL ACTIVE RECORD:");
+            for (w = 0; w < 488; w += 16)
+                og("    +0x%03X: %08X %08X %08X %08X", w,
+                   (unsigned)RD32(rec + (uint32_t)w),
+                   (unsigned)RD32(rec + (uint32_t)w + 4u),
+                   (unsigned)RD32(rec + (uint32_t)w + 8u),
+                   (unsigned)RD32(rec + (uint32_t)w + 12u));
         }
     }
     og("---- end ----");
