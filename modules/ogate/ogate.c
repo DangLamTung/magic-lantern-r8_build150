@@ -2791,12 +2791,12 @@ static const struct og_ae_cell og_r8_timing_cells[4] = {
     { 0xE138DF1Cu, 0x2DA62DA6u, 0x32283228u }, /* T6 col13 fps3/4: 11686 -> 12840 us */
 };
 static const struct og_ae_cell og_r8_hfr_col6_cells[5] = {
-    /* Native slot 6 + sblob (4120 rows = 1207 HD): T0=1260 > T2=1240 > 1207 kills miss=0x12! */
-    { 0xE138D0D4u, 0x00000468u, 0x000004ECu }, /* col6 T0 VTOTAL fps0: 1128 -> 1260 (> T2=1240) */
-    { 0xE138D55Cu, 0x000001D2u, 0x000004D8u }, /* col6 T2 RO_HD  fps0: 466  -> 1240 (> sblob 1207!) */
-    { 0xE138D560u, 0x000001D2u, 0x000004D8u }, /* col6 T2 RO_HD  fps2: 466  -> 1240 */
-    { 0xE138DE6Cu, 0x0000192Cu, 0x000045ECu }, /* col6 T6 RO_US  fps0: 6444 -> 17900 us */
-    { 0xE138DE70u, 0x0000192Cu, 0x000045ECu }, /* col6 T6 RO_US  fps2: 6444 -> 17900 us */
+    /* Verified from live 50p RAM + OG_DIGIC.BIN: slot0 D2413064=1029 < row6 T0=1128, T3/T4 identical! */
+    { 0xE1393CB4u, 6u,          0u          }, /* col6 slot 6 -> proven factory slot 0 (6192x4120, 1029 HD!) */
+    { 0xE138D55Cu, 0x000001D2u, 0x00000424u }, /* col6 T2 RO_HD  fps0: 466  -> 1060 (1029 < 1060 < 1128!) */
+    { 0xE138D560u, 0x000001D2u, 0x00000424u }, /* col6 T2 RO_HD  fps2: 466  -> 1060 */
+    { 0xE138DE6Cu, 0x0000192Cu, 0x000038A4u }, /* col6 T6 RO_US  fps0: 6444 -> 14500 us (< 16.67ms 60p!) */
+    { 0xE138DE70u, 0x0000192Cu, 0x000038A4u }, /* col6 T6 RO_US  fps2: 6444 -> 14500 us */
 };
 static uint32_t og_timing_paddrs[40];
 static int og_timing_np;
@@ -2810,7 +2810,7 @@ static void ogate_timing_apply(void *priv, int delta)
     (void)priv;
     (void)delta;
     if (og_timing_applied) return;
-    if (og_slot_mode == 2 || og_allow_hfr)
+    if (og_slot_mode == 2)
     {
         cells = og_r8_timing_cells;
         n = 4;
@@ -4813,9 +4813,9 @@ static void ogate_enable_all(void *priv, int delta)
     if (og_th > 2160 && !og_encpool_applied) ogate_encpool_apply(0, 0);
     if (og_th > 2160 && !og_canvas_applied)  ogate_canvas_apply(0, 0);
     if (og_lvl >= 51 && !og_lvl_applied && !og_encpool_applied) ogate_enclevel_apply(0, 0);
-    if (og_th > 2160 && (og_slot_mode == 2 || og_allow_hfr) && !og_sblob_applied)
+    if (og_th > 2160 && og_slot_mode == 2 && !og_sblob_applied)
         ogate_sensor_blob_apply(0, 0);
-    if (og_th > 2160 && og_slot_mode != 2 && !og_allow_hfr && !og_slot_applied)
+    if (og_th > 2160 && og_slot_mode != 2 && !og_slot_applied)
         ogate_slot0_apply(0, 0);
     og_applied_th = og_th;
     ogate_arm_mode_snapshot();
@@ -4870,9 +4870,9 @@ static struct menu_entry ogate_top_menu[] = {
                 .help   = "1-click 3840x2560 8-bit H.264 & 10-bit 4:2:2 HEVC (C-Log3/PQ).",
             },
             {
-                .name   = "Enable Open Gate 50/60p (sblob)",
+                .name   = "Enable Open Gate 50/60p (slot0)",
                 .select = ogate_apply_og32_hfr,
-                .help   = "3840x2560 50/60p via native slot6 sblob (4120 rows, 17.8ms).",
+                .help   = "3840x2560 50/60p: col6->slot0 (1029 HD < 1128, 14.5ms).",
             },
             {
                 .name   = "Disable / Revert all",
