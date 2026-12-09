@@ -1083,6 +1083,14 @@ static void og_dump_dual_iso(void)
     int i;
 
     og("---- dual ISO probe ----");
+    {
+        uint32_t p550 = RD32(0x00107550u) & ~0x40000000u;
+        uint32_t iso_w = 0;
+        if (p550 >= 0x00004000u && p550 < 0x3F000000u && (p550 & 3u) == 0u)
+            iso_w = *(volatile uint16_t *)(p550 + 0x2Cu);
+        og("IMAGER_SetIsoValue: *(0x107550)=0x%08X +0x2C_u16=0x%04X (%d)",
+           (unsigned)p550, (int)iso_w, (int)iso_w);
+    }
     og("iso state: raw_iso=%d iso=%d raw_iso_auto=%d iso_auto=%d analog_raw=%d",
        lens_info.raw_iso, lens_info.iso, lens_info.raw_iso_auto,
        lens_info.iso_auto, lens_info.iso_analog_raw);
@@ -1155,15 +1163,15 @@ static void og_dump_dual_iso_run(void *priv, int delta)
  * the original value. Everything is logged so a single hardware run answers
  * "did the write reach Canon, or is it still a no-op?".
  */
-static void og_prop_write_one(uint32_t prop, const char *name)
+static void og_prop_write_one(uint32_t prop, const char *name, int alt_a, int alt_b)
 {
-    int orig = -1, val;
+    int orig = -1, val, back = -1;
     int len = prop_len_of(prop);
 
     og("  -- 0x%08X %s (canon_len=%d) --", (unsigned)prop, name, len);
     if (len <= 0)
     {
-        og("     unpublished on this body -> skipped");
+        og("     unpublished in current mode -> skipped");
         return;
     }
     if (!prop_read_int(prop, &orig))
@@ -1171,12 +1179,13 @@ static void og_prop_write_one(uint32_t prop, const char *name)
         og("     read failed -> skipped");
         return;
     }
-    og("     before=%d", orig);
+    og("     read before: orig=%d len=%d", orig, len);
 
-    val = (orig == 0) ? 1 : 0;
+    /* Always write a Canon-valid value (never blind 0/1 into ISO or WB Kelvin). */
+    val = (orig == alt_a) ? alt_b : alt_a;
     if (!prop_write_int(prop, val))
     {
-        og("     write refused by ML whitelist (needs prop.mode = 2)");
+        og("     write refused by ML whitelist (set prop.mode = 2 in MAGIC.CFG)");
         return;
     }
 
@@ -1188,20 +1197,15 @@ static void og_prop_write_one(uint32_t prop, const char *name)
 
             msleep(150);
             if (!prop_read_int(prop, &again)) continue;
+            back = again;
             if (again == val)
             {
-                og("     wrote %d -> %d ACCEPTED (poll %d)", val, again, i);
                 got = 1;
                 break;
             }
         }
-        if (!got)
-        {
-            int again = -1;
-
-            (void)prop_read_int(prop, &again);
-            og("     wrote %d -> read %d IGNORED", val, again);
-        }
+        og("     wrote %d -> read back %d  (%s)", val, back,
+           got ? "ACCEPTED" : "IGNORED");
     }
 
     if (orig >= 0)
@@ -1211,15 +1215,17 @@ static void og_prop_write_one(uint32_t prop, const char *name)
         prop_write_int(prop, orig);
         msleep(150);
         if (prop_read_int(prop, &restored))
-            og("     restored to %d", restored);
+            og("     restored %d -> read back %d", orig, restored);
     }
 }
 
-/* Decides whether ETTR / AutoExpo / adv_int can ever work on this port: all of
- * them end in prop_request_change() via lens_set_rawiso/rawshutter/rawaperture.
- * ISO/SHUTTER/APERTURE/AE are in prop_write_allow_extra[], so they are only
- * writable at prop.mode = 2 (at mode 1 the ML whitelist refuses them itself -
- * that refusal is reported separately and is not Canon's answer). */
+/* Tests Canon-valid writes for 4 safe 4-byte properties:
+ *   - Standby low res (0 <-> 1, base whitelist, prop.mode >= 1)
+ *   - WB kelvin PH    (5200 <-> 4800 K, extra whitelist, prop.mode = 2)
+ *   - ISO             (72=ISO100 <-> 80=ISO200, extra whitelist, prop.mode = 2)
+ *   - Drive mode      (0 <-> 1, extra whitelist, prop.mode = 2)
+ * SHUTTER/APERTURE/AE are 2-byte high-byte encoded on R8 and intentionally not
+ * poked here until 4-byte writes are confirmed ACCEPTED. */
 static void og_dump_prop_write_test(void)
 {
     extern int prop_write_mode_get(void);
@@ -1234,14 +1240,10 @@ static void og_dump_prop_write_test(void)
         return;
     }
 
-    og_prop_write_one(0x800000D8u, "Standby low res");
-    og_prop_write_one(0x80000007u, "ISO");
-    og_prop_write_one(0x80000005u, "SHUTTER");
-    og_prop_write_one(0x80000006u, "APERTURE");
-    og_prop_write_one(0x80000008u, "AE comp");
-    og_prop_write_one(0x80000003u, "Drive mode");
-    og_prop_write_one(0x8000000Eu, "WB kelvin PH");
-    og_prop_write_one(0x8000000Du, "WB mode PH");
+    og_prop_write_one(0x800000D8u, "Standby low res", 0, 1);
+    og_prop_write_one(0x8000000Eu, "WB kelvin PH", 5200, 4800);
+    og_prop_write_one(0x80000007u, "ISO (100/200)", 72, 80);
+    og_prop_write_one(0x80000003u, "Drive mode", 0, 1);
     og("---- end ----");
 }
 
@@ -1368,9 +1370,9 @@ static void og_dump_lvae(void)
     og("KEY fields (u32, widths taken from the ROM stores):");
     og("  +0x08 MOV_M_CTRL=0x%08X +0x20 AE_A=0x%08X +0x24 AE_B=0x%08X",
        (unsigned)RD32(0x00117C08u), (unsigned)RD32(0x00117C20u), (unsigned)RD32(0x00117C24u));
-    og("  +0x28 CONTROL_BV=0x%08X +0x40 BV_CMP=0x%04X +0x74 DISP_GAIN=0x%08X +0x78 AE_C=%u",
+    og("  +0x28 CONTROL_BV=0x%08X +0x40 BV_CMP=0x%04X +0x74 DISP_GAIN=0x%08X +0x78 AE_C=%d",
        (unsigned)RD32(0x00117C28u), (int)(*(volatile uint16_t *)(0x00117C40u)),
-       (unsigned)RD32(0x00117C74u), (unsigned)RD32(0x00117C78u));
+       (unsigned)RD32(0x00117C74u), (int)RD32(0x00117C78u));
 
     og("LVAE_STRUCT @0x00117C00 (256B, u16):");
     for (off = 0; off < 256; off += 16)
