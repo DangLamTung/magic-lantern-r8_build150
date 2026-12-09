@@ -2609,8 +2609,17 @@ static const struct og_ae_cell og_r8_enc_ring_cells[4] = {
     { 0xE0902D64u, 0xE0075787u, 0xE0076720u }, /* S10 ring height 4320 -> 2560 */
     { 0xE0902D7Cu, 0x2A072107u, 0x2A072105u }, /* R1 ring depth 7 -> 5 */
 };
+static const struct og_ae_cell og_r8_enc_ring_10b_cells[4] = {
+    { 0xE0902D1Cu, 0x1A16130Eu, 0x2116130Eu }, /* S8 ring TBB idx3 -> 8K slot */
+    { 0xE0902D60u, 0xF44F5600u, 0xF44F6670u }, /* S9 ring width 8192 -> 3840 */
+    { 0xE0902D64u, 0xE0075787u, 0xE0076720u }, /* S10 ring height 4320 -> 2560 */
+    { 0xE0902D7Cu, 0x2A072107u, 0x2A072103u }, /* R1 ring depth 7 -> 3 (10-bit: 3x25M=75M <= 85M M1) */
+};
 static const struct og_ae_cell og_r8_enc_r2_cells[1] = {
     { 0xE053BBB4u, 0xF8C42107u, 0xF8C42105u }, /* R2 MovRecState: enc ring 7 -> 5 (matches R1) */
+};
+static const struct og_ae_cell og_r8_enc_r2_10b_cells[1] = {
+    { 0xE053BBB4u, 0xF8C42107u, 0xF8C42103u }, /* R2 MovRecState: enc ring 7 -> 3 (10-bit matches R1) */
 };
 static const struct og_ae_cell og_r8_enc_b12_cells[2] = {
     { 0xE05AC300u, 0x900370AAu, 0x900370BCu }, /* B1: 0x1540000 -> 0x1780000 (+2.25 MB) */
@@ -2676,7 +2685,10 @@ static void ogate_encpool_apply(void *priv, int delta)
     og_encpool_np = 0;
     for (i = 0; i < 8; i++)
     {
-        rc = ogate_apply_cells(grps[i].cells, grps[i].count, grps[i].desc,
+        const struct og_ae_cell *cells = grps[i].cells;
+        if (og_10bit_mode && i == 1) cells = og_r8_enc_ring_10b_cells;
+        if (og_10bit_mode && i == 2) cells = og_r8_enc_r2_10b_cells;
+        rc = ogate_apply_cells(cells, grps[i].count, grps[i].desc,
                                &og_encpool_paddrs[og_encpool_np], &sub_n, &rc_res,
                                grps[i].is_insn);
         if (rc != E_PATCH_OK)
