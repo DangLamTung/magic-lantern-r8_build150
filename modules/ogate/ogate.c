@@ -1879,12 +1879,16 @@ static const struct og_digic_cell og_r8_digic_cells[7] = {
 #define OG_R8_CMOS_ROWS_NEW  0x04050001u
 
 struct og_cmos_cell { uint32_t off, stock, val; };
-static const struct og_cmos_cell og_r8_cmos_cells[5] = {
+static const struct og_cmos_cell og_r8_cmos_cells[9] = {
     { 0x4388u,              0x00181F00u,         0x00001F00u         }, /* ModeInit +0x0a8 */
     { 0x438Cu,              0x06813367u,         0x06800000u         }, /* ModeInit +0x0ac */
     { 0x4390u,              0x001B040Au,         0x001B02CBu         }, /* ModeInit +0x0b0 V_START (-319 rows) */
     { 0x4394u,              0x069B0040u,         0x069D0020u         }, /* ModeInit +0x0b4 */
     { OG_R8_CMOS_ROWS_OFF,  OG_R8_CMOS_ROWS_OLD, OG_R8_CMOS_ROWS_NEW }, /* ModeInit +0x0d0 3496 -> 4120 */
+    { 0x43B8u,              0x34452223u,         0x34453445u         }, /* ModeInit +0x0d8 (matches slot0/slot3) */
+    { 0x43C4u,              0x07750145u,         0x07710145u         }, /* ModeInit +0x0e4 (matches slot0/slot3) */
+    { 0x43E0u,              0xF2582581u,         0x02582580u         }, /* ModeInit +0x100 (matches slot0/slot3) */
+    { 0x43E4u,              0x07E0000Fu,         0x07E00000u         }, /* ModeInit +0x104 (matches slot0/slot3) */
 };
 
 static uint32_t og_sblob_cmos;
@@ -1920,7 +1924,7 @@ static void ogate_restore_blobs_ram(void)
     }
     if (ogate_ram_ptr_ok(og_sblob_cmos))
     {
-        for (i = 0; i < 5; i++)
+        for (i = 0; i < 9; i++)
         {
             uint32_t ca = og_sblob_cmos + og_r8_cmos_cells[i].off;
             *(volatile uint32_t *)(uintptr_t)ca = og_r8_cmos_cells[i].stock;
@@ -2104,7 +2108,7 @@ static void ogate_sensor_blob_apply(void *priv, int delta)
             return;
         }
     }
-    for (i = 0; i < 5; i++)
+    for (i = 0; i < 9; i++)
     {
         uint32_t cv = *(volatile uint32_t *)(uintptr_t)(cmos + og_r8_cmos_cells[i].off);
         if (cv != og_r8_cmos_cells[i].stock)
@@ -2125,7 +2129,7 @@ static void ogate_sensor_blob_apply(void *priv, int delta)
         *(volatile uint32_t *)(uintptr_t)da = og_r8_digic_cells[i].val;
         ogate_clean_ram_u32(da);
     }
-    for (i = 0; i < 5; i++)
+    for (i = 0; i < 9; i++)
     {
         uint32_t ca = cmos + og_r8_cmos_cells[i].off;
         *(volatile uint32_t *)(uintptr_t)ca = og_r8_cmos_cells[i].val;
@@ -2139,7 +2143,7 @@ static void ogate_sensor_blob_apply(void *priv, int delta)
     ogate_scaler_upgrade_inh();
     ogate_arm_mode_snapshot();
     snprintf(b, sizeof(b),
-             "sblob apply OK: cmos=0x%08X dig=0x%08X (7 DIGIC [0x4B7] + 5 CMOS -> 4120, rawpipe ON)\n",
+             "sblob apply OK: cmos=0x%08X dig=0x%08X (7 DIGIC [0x4B7] + 9 CMOS -> 4120, rawpipe ON)\n",
              (unsigned)cmos, (unsigned)dig);
     ogate_log(b);
     NotifyBox(4000, "OG Sensor 3:2 + RAW Pipe ON");
