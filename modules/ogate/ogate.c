@@ -2634,7 +2634,7 @@ static const struct og_ae_cell og_r8_enc_m14_cells[2] = {
     { 0xE09030D8u, 0x00015180u, 0x00019000u }, /* M4: 86400 -> 102400 */
 };
 static const struct og_ae_cell og_r8_enc_m14_10b_cells[2] = {
-    { 0xE09030D4u, 0x05940000u, 0x06400000u }, /* M1 10-bit (in Pool 6): 89.25 -> 100.00 MB (4 x 25 MB 4:2:2!) */
+    { 0xE09030D4u, 0x05940000u, 0x05500000u }, /* M1 10-bit: keep 85.00 MB (Pool 6 caps at ~89.25 MB!) */
     { 0xE09030D8u, 0x00015180u, 0x00019000u }, /* M4: 86400 -> 102400 */
 };
 static const struct og_ae_cell og_r8_enc_p6_10b_cells[1] = {
