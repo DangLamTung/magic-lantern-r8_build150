@@ -1717,6 +1717,32 @@ static void og_dump_crx(void)
     }
     if (!shown)
         og("  no id with mode 1/2 (codec not set up in this mode)");
+
+    /* PHASE 2: dump the AlgsEnc/CRaw runtime state that cannot be read statically:
+     *   - global struct at *(0x2BEC4): every word (code/data pointers + counts)
+     *   - CRawEvent handle at *(0x2BED0) (completion event, analysis section 13)
+     *   - CRaw hardware block MMIO 0xD2720000..0xD2721064 (power/clock/status)
+     * All read-only, safe in LiveView and after a still capture. */
+    og("  -- global struct *(0x2BEC4) = 0x%08X --", (unsigned)g);
+    {
+        int w;
+        for (w = 0; w <= 0x40; w += 4)
+        {
+            uint32_t v = RD32(g + (uint32_t)w);
+            og("    +0x%02X = %08X", w, (unsigned)v);
+        }
+    }
+    og("  CRawEvent *(0x2BED0) = 0x%08X   *(0x2BEC8) = 0x%08X",
+       (unsigned)RD32(0x0002BED0u), (unsigned)RD32(0x0002BEC8u));
+    og("  CRaw HW MMIO:");
+    og("    0xD2720000=%08X 0xD2720008=%08X 0xD272000C=%08X",
+       (unsigned)RD32(0xD2720000u), (unsigned)RD32(0xD2720008u), (unsigned)RD32(0xD272000Cu));
+    og("    0xD2721000=%08X 0xD2721004=%08X 0xD2721008=%08X",
+       (unsigned)RD32(0xD2721000u), (unsigned)RD32(0xD2721004u), (unsigned)RD32(0xD2721008u));
+    og("    0xD272100C=%08X 0xD2721010=%08X 0xD2721014=%08X",
+       (unsigned)RD32(0xD272100Cu), (unsigned)RD32(0xD2721010u), (unsigned)RD32(0xD2721014u));
+    og("    0xD2721018=%08X 0xD272101C=%08X 0xD2721064=%08X",
+       (unsigned)RD32(0xD2721018u), (unsigned)RD32(0xD272101Cu), (unsigned)RD32(0xD2721064u));
     og("---- end ----");
 }
 
