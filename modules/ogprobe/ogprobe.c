@@ -1660,6 +1660,8 @@ static void og_dump_hfr_ram_run(void *priv, int delta)
     NotifyBox(3000, "4K 50/60p RAM probe written to\nML/LOGS/OGPROBE.LOG");
 }
 
+static void og_craw_mmio_dump(void);
+
 /* CRX / CRaw probe — decode verification for the lossless-MLV path.
  *
  * From analysis/R8_CRX_LOSSLESS_RE.md:
@@ -1678,6 +1680,9 @@ static void og_dump_crx(void)
     og("---- crx probe ----");
     og("state: lv=%d movie=%d recording=%d", lv, is_movie_mode(), RECORDING);
     og("CRX global *(0x2BEC4) = 0x%08X", (unsigned)g);
+    og("  CRawEvent *(0x2BED0) = 0x%08X   *(0x2BEC8) = 0x%08X",
+       (unsigned)RD32(0x0002BED0u), (unsigned)RD32(0x0002BEC8u));
+    og_craw_mmio_dump();
     if (g < 0x4000u || g >= 0x3F000000u)
     {
         og("  global not initialised yet -> start live view first");
@@ -1732,9 +1737,15 @@ static void og_dump_crx(void)
             og("    +0x%02X = %08X", w, (unsigned)v);
         }
     }
-    og("  CRawEvent *(0x2BED0) = 0x%08X   *(0x2BEC8) = 0x%08X",
-       (unsigned)RD32(0x0002BED0u), (unsigned)RD32(0x0002BEC8u));
-    og("  CRaw HW MMIO:");
+    og("---- end ----");
+}
+
+/* CRaw hardware block snapshot. Read-only; must be emitted unconditionally so the
+ * QEMU regression test proves these MMIO reads do not fault even when the block is
+ * not mapped (analysis/R8_CRAW_RE_MAP.md sections 9, 11, 23.5). */
+static void og_craw_mmio_dump(void)
+{
+    og("  -- CRaw HW MMIO (base 0xD2721000, clock gate 0xD2720008) --");
     og("    0xD2720000=%08X 0xD2720008=%08X 0xD272000C=%08X",
        (unsigned)RD32(0xD2720000u), (unsigned)RD32(0xD2720008u), (unsigned)RD32(0xD272000Cu));
     og("    0xD2721000=%08X 0xD2721004=%08X 0xD2721008=%08X",
@@ -1743,7 +1754,6 @@ static void og_dump_crx(void)
        (unsigned)RD32(0xD272100Cu), (unsigned)RD32(0xD2721010u), (unsigned)RD32(0xD2721014u));
     og("    0xD2721018=%08X 0xD272101C=%08X 0xD2721064=%08X",
        (unsigned)RD32(0xD2721018u), (unsigned)RD32(0xD272101Cu), (unsigned)RD32(0xD2721064u));
-    og("---- end ----");
 }
 
 /* CRX encode DRY-RUN harness (lossless RAW video, plan step 2).
@@ -1778,6 +1788,7 @@ static void og_crx_dry_run(void)
        0xE088F4BCu, 0xE088F66Cu, 0xE088F922u);
     og("EncIni ok=%d  EncSet ok=%d  EncSta ok=%d",
        og_crx_ptr_ok(0xE088F4BCu), og_crx_ptr_ok(0xE088F66Cu), og_crx_ptr_ok(0xE088F922u));
+    og("  NOT CALLED (dry run only) - this probe never invokes the encoder");
 
     if (g < 0x4000u || g >= 0x3F000000u)
     {
@@ -1848,7 +1859,6 @@ static void og_crx_dry_run(void)
        (unsigned)ev);
     og("  cfg : bit_depth=+0x10(8..14) tiles=+0x18(>=4) dwt=+0x2C prof=+0x34(19) +0x38(16) +0x50(1)");
     og("  p   : w=+0x0A h=+0x0C stride[5]=+0x0E..0x16 addr64=+0x18 id=+0x1C");
-    og("  NOT CALLED (dry run only)");
     og("---- end ----");
 }
 
@@ -2105,6 +2115,10 @@ static unsigned int og_init(void)
         og_probe();
     if (FIO_GetFileSize("ML/SETTINGS/DUALISO_PROBE.RUN", &sz) == 0)
         og_dump_dual_iso_run(0, 0);
+    if (FIO_GetFileSize("ML/SETTINGS/OGPROBE_CRX.RUN", &sz) == 0)
+        og_dump_crx_run(0, 0);
+    if (FIO_GetFileSize("ML/SETTINGS/OGPROBE_CRXDRY.RUN", &sz) == 0)
+        og_crx_dry_run_run(0, 0);
 
     /* Prop probes (length table / write test / dry run) are intentionally
      * menu-only: running 2s msleep + sync PropMgr calls + FIO inside MODULE_INIT
