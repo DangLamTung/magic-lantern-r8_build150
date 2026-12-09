@@ -2755,14 +2755,10 @@ static const struct og_ae_cell og_r8_timing_cells[4] = {
     { 0xE138DF18u, 0x2DA60000u, 0x32280000u }, /* T6 col13 fps2: 11686 -> 12840 us */
     { 0xE138DF1Cu, 0x2DA62DA6u, 0x32283228u }, /* T6 col13 fps3/4: 11686 -> 12840 us */
 };
-static const struct og_ae_cell og_r8_hfr_col6_cells[6] = {
-    /* TRUE row 6 (stride = 34 B, verified from gang100.bin!) -> factory slot 0 (6192x4120 @18.28ms < 20ms 50p!) */
-    { 0xE1393CB4u, 6u,          0u          }, /* row6 slot 6 -> slot 0 */
-    { 0xE138D090u, 0x05470467u, 0x05490468u }, /* row6 T0 VTOTAL 60p/50p: 1127/1351 -> 1128/1353 */
-    { 0xE138D518u, 0x04240424u, 0x053C0460u }, /* row6 T2 RO_HD  60p/50p: 1120(<1128) / 1340(>1238 & <1353!) */
-    { 0xE138D75Cu, 0x00A800A8u, 0x00A900A9u }, /* row6 T3 START  60p/50p: 168  -> 169  (slot0 exact!) */
-    { 0xE138D9A0u, 0x031F031Fu, 0x031E031Eu }, /* row6 T4 HTOTAL 60p/50p: 799  -> 798  (slot0 exact!) */
-    { 0xE138DE28u, 0x2A5B2A5Bu, 0x47694769u }, /* row6 T6 RO_US  60p/50p: 10843 -> 18281 us (slot0 exact!) */
+static const struct og_ae_cell og_r8_hfr_col6_cells[2] = {
+    /* NATIVE row 6 + slot 6 + sblob (4120 rows = 1207 HD = 12.78ms!) with TRUE stride-34 row 6 addresses: */
+    { 0xE138D518u, 0x04240424u, 0x04D80460u }, /* row6 T2 60p/50p: 1060 -> 1120(<1128) / 1240(>1207 & <1351!) */
+    { 0xE138DE28u, 0x2A5B2A5Bu, 0x32C832C8u }, /* row6 T6 60p/50p: 10843 -> 13000 us (13.0ms < 16.67ms & 20ms!) */
 };
 static uint32_t og_timing_paddrs[16];
 static int og_timing_np;
@@ -2776,7 +2772,7 @@ static void ogate_timing_apply(void *priv, int delta)
     (void)priv;
     (void)delta;
     if (og_timing_applied) return;
-    if (og_slot_mode == 2)
+    if (og_slot_mode == 2 || og_allow_hfr)
     {
         cells = og_r8_timing_cells;
         n = 4;
@@ -2800,7 +2796,7 @@ static void ogate_timing_apply(void *priv, int delta)
         if (og_allow_hfr)
         {
             int hfr_n = 0, hfr_res = 0;
-            int hrc = ogate_apply_cells(og_r8_hfr_col6_cells, 6, "ogate col6->slot0 50/60p timing",
+            int hrc = ogate_apply_cells(og_r8_hfr_col6_cells, 2, "ogate row6 slot6 sblob 50/60p timing",
                                         &og_timing_paddrs[og_timing_np], &hfr_n, &hfr_res, 0);
             if (hrc == E_PATCH_OK) og_timing_np += hfr_n;
             snprintf(b, sizeof(b), "timing: col6->slot0 50/60p rc=%d(res=%d,n=%d)\n",
@@ -4604,7 +4600,7 @@ static void ogate_apply_dci_video(void *priv, int delta)
 static void ogate_apply_og32_video(void *priv, int delta)
 {
     (void)priv; (void)delta;
-    if (og_slot_applied && og_allow_hfr) { NotifyBox(3000, "OG: Disable / Revert first"); return; }
+    if (og_sblob_applied) { NotifyBox(3000, "OG: Disable / Revert first"); return; }
     og_allow_hfr = 0;
     ogate_log("preset: Open Gate 8/10-bit (24/25/30p)\n");
     ogate_apply_preset(0);
@@ -4613,7 +4609,7 @@ static void ogate_apply_og32_video(void *priv, int delta)
 static void ogate_apply_og32_hfr(void *priv, int delta)
 {
     (void)priv; (void)delta;
-    if (og_slot_applied && !og_allow_hfr) { NotifyBox(3000, "OG: Disable / Revert first"); return; }
+    if (og_slot_applied) { NotifyBox(3000, "OG: Disable / Revert first"); return; }
     og_allow_hfr = 1;
     if (og_lvl < 61) og_lvl = 61;
     ogate_log("preset: Open Gate 50/60p (sblob, fps guard <= 60)\n");
@@ -4712,9 +4708,9 @@ static void ogate_enable_all(void *priv, int delta)
     if (og_th > 2160 && !og_encpool_applied) ogate_encpool_apply(0, 0);
     if (og_th > 2160 && !og_canvas_applied)  ogate_canvas_apply(0, 0);
     if (og_lvl >= 51 && !og_lvl_applied && !og_encpool_applied) ogate_enclevel_apply(0, 0);
-    if (og_th > 2160 && og_slot_mode == 2 && !og_sblob_applied)
+    if (og_th > 2160 && (og_slot_mode == 2 || og_allow_hfr) && !og_sblob_applied)
         ogate_sensor_blob_apply(0, 0);
-    if (og_th > 2160 && og_slot_mode != 2 && !og_slot_applied)
+    if (og_th > 2160 && og_slot_mode != 2 && !og_allow_hfr && !og_slot_applied)
         ogate_slot0_apply(0, 0);
     og_applied_th = og_th;
     ogate_arm_mode_snapshot();
@@ -4769,9 +4765,9 @@ static struct menu_entry ogate_top_menu[] = {
                 .help   = "1-click 3840x2560 8-bit H.264 & 10-bit 4:2:2 HEVC (C-Log3/PQ).",
             },
             {
-                .name   = "Enable Open Gate 50/60p (slot0)",
+                .name   = "Enable Open Gate 50/60p (slot6)",
                 .select = ogate_apply_og32_hfr,
-                .help   = "3840x2560 50/60p: col6->slot0 (1029 HD < 1128, 14.5ms).",
+                .help   = "3840x2560 50/60p: native slot6 sblob + true row6 T2=1240/T6=13ms.",
             },
             {
                 .name   = "Disable / Revert all",
