@@ -48,14 +48,33 @@
 #define GMT_FUNCTABLE               0xE0DF31FC           //from gui_main_task
 #define GMT_NFUNCS                  0x8                  //size of table above
 
-#define LVAE_STRUCT                 0x117c00           // verified on R8 1.5.0: lvae_setcontrolbv @ 0xe07d2f86 (*(0xe07d3360)) & lvae_setmoviemanualcontrol @ 0xe07d363a (*(0xe07d378c))
-#define CONTROL_BV      (*(uint16_t*)(LVAE_STRUCT+0x28)) // via "lvae_setcontrolbv", maybe 0x40?
-#define CONTROL_BV_TV   (*(uint16_t*)(LVAE_STRUCT+0x42)) // via "lvae_setcontrolaeparam"
-#define CONTROL_BV_AV   (*(uint16_t*)(LVAE_STRUCT+0x44)) // via "lvae_setcontrolaeparam"
-#define CONTROL_BV_ISO  (*(uint16_t*)(LVAE_STRUCT+0x46)) // via "lvae_setcontrolaeparam"
-#define CONTROL_BV_ZERO (*(uint16_t*)(LVAE_STRUCT+0x48)) // via "lvae_setcontrolaccumh"
-#define LVAE_DISP_GAIN  (*(uint16_t*)(LVAE_STRUCT+0x74)) // via "lvae_setdispgain"
-#define LVAE_MOV_M_CTRL (*(uint8_t* )(LVAE_STRUCT+0x24)) // via "lvae_setmoviemanualcontrol"
+/* LVAE_STRUCT = 0x00117C00 is CONFIRMED on R8 1.5.0: every lvae_set* function
+ * loads this exact base from a literal pool (0xE07D3360 / 0xE07D3378 /
+ * 0xE07D378C all contain 0x00117C00). Offsets/widths below come from the
+ * original stores in ROM, not from guesses:
+ *
+ *   lvae_setcontrolbv      @0xE07D2F82..0xE07D2F8E
+ *       str  r1, [r2, #40]   -> +0x28  CONTROL_BV         **32-bit**
+ *       strh r0, [r2, #64]   -> +0x40  (u16, companion value)
+ *   lvae_setcontrolaeparam @0xE07D3602..0xE07D366C
+ *       str  r0, [r1, #116]  -> +0x74  LVAE_DISP_GAIN      **32-bit**
+ *       str  r0, [r1, #32]   -> +0x20
+ *       str  r0, [r1, #36]   -> +0x24
+ *       str  r0, [r1, #120]  -> +0x78  (constant 3)
+ *   lvae_setmoviemanualcontrol @0xE07D3772
+ *       str  r0, [r1, #8]    -> +0x08  LVAE_MOV_M_CTRL     (32-bit store)
+ *
+ * The old 0x42/0x44/0x46/0x48 guesses for TV/AV/ISO/ZERO are NOT what Canon
+ * writes; they stay at 0 on hardware (measured 2026-12-09 with ogprobe LVAE dump).
+ * Do not use them until a real store is found. */
+#define LVAE_STRUCT                 0x117c00
+#define CONTROL_BV      (*(uint32_t*)(LVAE_STRUCT+0x28)) // ROM: str r1,[r2,#40]
+#define CONTROL_BV_CMP  (*(uint16_t*)(LVAE_STRUCT+0x40)) // ROM: strh r0,[r2,#64]
+#define LVAE_DISP_GAIN  (*(uint32_t*)(LVAE_STRUCT+0x74)) // ROM: str r0,[r1,#116]
+#define LVAE_AE_PARAM_A (*(uint32_t*)(LVAE_STRUCT+0x20)) // ROM: str r0,[r1,#32]
+#define LVAE_AE_PARAM_B (*(uint32_t*)(LVAE_STRUCT+0x24)) // ROM: str r0,[r1,#36]
+#define LVAE_AE_PARAM_C (*(uint32_t*)(LVAE_STRUCT+0x78)) // ROM: str r0,[r1,#120] (=3)
+#define LVAE_MOV_M_CTRL (*(uint32_t*)(LVAE_STRUCT+0x08)) // ROM: str r0,[r1,#8]
 
 /*
  * kitor: DIGIC 8+ has no PROP_LV_OUTPUT_TYPE (PROP_HOUTPUT_TYPE in ML source)
@@ -190,7 +209,7 @@
  * Measured on R8 1.4.0, movie mode, RAW LV on: all 13 free,
  * 1549 MB in 19 ranges (largest 4 x 220 MB).
  */
-#define DRAM3_WORKMEM_AREAS       { 0x4128, 0x4129, 0x412a, 0x412b, 0xe2, 0xe3, 0xe4, 0xe5, 0xe6, \
+#define DRAM3_WORKMEM_AREAS       { 0x4128, 0x4129, 0x412a, 0x412b, 0xe3, 0xe4, 0xe5, 0xe6, \
                                     0x37, 0x3a, 0x38, 0x1c }
 
 /* WRONG! */
