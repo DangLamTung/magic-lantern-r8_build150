@@ -41,6 +41,14 @@ static CONFIG_INT("craw_rec.fps",    craw_fps,    25);
 static CONFIG_INT("craw_rec.w",      craw_w,      3840);
 static CONFIG_INT("craw_rec.h",      craw_h,      2560);
 static CONFIG_INT("craw_rec.bits",   craw_bits,   14);
+/* --- CRaw encoder bring-up (analysis/R8_CRAW_RE_MAP.md section 37) ---------
+ * arm=0 by default: the module never calls Canon code unless explicitly armed.
+ * Everything below follows the decoded contract exactly; the only value that is
+ * NOT yet known from static RE is the 20-byte config at obj+0x100, which comes
+ * from a RAM dump taken while Canon encodes a still photo. */
+static CONFIG_INT("craw_rec.arm",    craw_arm,    0);
+static CONFIG_INT("craw_rec.maxid",  craw_maxid,  3);
+static CONFIG_INT("craw_rec.ctxkb",  craw_ctxkb,  32);
 
 #define CRAWL_PATH      "ML/LOGS/CRAW_TEST.MLV"
 #define CRAW_LOG        "ML/LOGS/CRAWREC.LOG"
@@ -66,13 +74,30 @@ static void cr_le32(uint8_t *p, uint32_t v) { p[0]=v; p[1]=v>>8; p[2]=v>>16; p[3
 static void cr_le64(uint8_t *p, uint64_t v) { cr_le32(p,(uint32_t)v); cr_le32(p+4,(uint32_t)(v>>32)); }
 static void cr_le16(uint8_t *p, uint16_t v) { p[0]=v; p[1]=v>>8; }
 
+/* Same design as ogprobe: accumulate in RAM and always rewrite the WHOLE buffer.
+ * Repeated open/append on this FAT driver silently drops everything after the first
+ * write (verified in QEMU), so there is exactly one write per flush and the file
+ * content is idempotent. Call cr_log_flush() before any risky ROM call so a hang
+ * still leaves the trace on the card. */
+static char cr_buf[4096];
+static int  cr_len;
+
 static void cr_log(const char *msg)
 {
+    int n = (int)strlen(msg);
+    if (cr_len + n >= (int)sizeof(cr_buf)) return;
+    memcpy(cr_buf + cr_len, msg, n);
+    cr_len += n;
+    cr_buf[cr_len] = 0;
+}
+
+static void cr_log_flush(void)
+{
     FILE *f;
-    if (RECORDING) return;                 /* never do FIO while Canon records */
+    if (RECORDING || cr_len <= 0) return;  /* never do FIO while Canon records */
     f = FIO_CreateFile(CRAW_LOG);
     if (!f) return;
-    FIO_WriteFile(f, msg, (int)strlen(msg));
+    FIO_WriteFile(f, cr_buf, cr_len);
     FIO_CloseFile(f);
 }
 
@@ -177,6 +202,136 @@ static int craw_frame_source(void *ctx, uint8_t *unit, int unit_max, int idx)
     return CRAW_UNIT;
 }
 
+/* ---- CRaw encoder bring-up (section 37.2 of the RE map) ------------------ */
+/* ROM entry points (Thumb code, so function pointers carry the low bit). */
+#define CRAW_FN_CREATE_WRAPPER  0xE088279Eu   /* 0xE088279E(obj, mode) -> CRawCreate */
+#define CRAW_FN_RES_INIT        0xE0890828u   /* CRawResourceInit: event/sem/mutex  */
+#define CRAW_CTX_PTR_ADDR       0x0002BEC4u   /* *(u32*) = CRaw ctx base (CPU addr) */
+#define CRAW_OBJ_SIZE           1024u         /* needs >= 0x3B4 per section 37.1   */
+#define CRAW_OBJ_PARAM          0xF0u         /* param block lives at obj+0xF0     */
+#define CRAW_OBJ_SEL            0x30u         /* 0 = force a fresh CRawCreate      */
+
+/* 20-byte encoder config (obj+0x100..0x113). Zero means "unknown": the bring-up
+ * still runs and logs the resulting ctx so a hardware session can fill these in. */
+static const uint8_t craw_cfg20[20] = { 0 };
+
+static uint32_t craw_ctx_base;   /* what CRawCreate produced */
+
+static int craw_call2(uint32_t fn, uint32_t a1, uint32_t a2)
+{
+    int (*f)(uint32_t, uint32_t) = (int (*)(uint32_t, uint32_t))(uintptr_t)(fn | 1u);
+    return f(a1, a2);
+}
+
+static void craw_call0(uint32_t fn)
+{
+    void (*f)(void) = (void (*)(void))(uintptr_t)(fn | 1u);
+    f();
+}
+
+/* Returns 0 on success. Never runs unless craw_arm == 1. */
+static int craw_enc_bringup(char *why, int why_len)
+{
+    uint8_t *obj;
+    uint8_t *raw;
+    uint32_t ctxbuf;
+    int need;
+
+    craw_ctx_base = 0;
+    if (craw_arm == 0) { snprintf(why, why_len, "disarmed (craw_rec.arm=0)"); return -1; }
+    if (RECORDING)     { snprintf(why, why_len, "refused: Canon is recording"); return -1; }
+
+    /* MODE 2 (safe, default for testing): do NOT synthesize the object. Reuse the ctx
+     * Canon already built. A zeroed synthetic object is NOT acceptable: calling
+     * CRawCreate wrapper 0xE088279E with one hits
+     *     ASSERT: line=256 msg='0' file='CRaw/AHD/CRaw.c'
+     * measured in QEMU on 2026-12-10. So mode 1 below is kept only to reproduce that
+     * finding; the real bring-up must let Canon create the ctx (e.g. after one still
+     * capture) and then reuse it. */
+    if (craw_arm == 2)
+    {
+        uint32_t ctx = *(volatile uint32_t *)(uintptr_t)CRAW_CTX_PTR_ADDR;
+        if (!ctx) { snprintf(why, why_len, "mode2: no ctx (Canon has not built it yet)"); return -4; }
+        craw_ctx_base = ctx;
+        snprintf(why, why_len, "mode2 reuse: ctx=%#x table=%#x maxid=%d ev=%#x",
+                 ctx,
+                 *(volatile uint32_t *)(uintptr_t)(ctx + 0x28),
+                 (int)*(volatile uint8_t *)(uintptr_t)(ctx + 26),
+                 *(volatile uint32_t *)(uintptr_t)0x0002BED0u);
+        return 0;
+    }
+    if (craw_arm != 1) { snprintf(why, why_len, "bad craw_rec.arm=%d (0=off 2=reuse 1=synth)", craw_arm); return -1; }
+
+    need = 99 + (craw_maxid + 1) * 488 + 32;
+    if (craw_ctxkb < 8) craw_ctxkb = 8;
+    if (need > craw_ctxkb * 1024) craw_ctxkb = (need + 1023) / 1024;
+
+    obj = malloc(CRAW_OBJ_SIZE);
+    raw = malloc((uint32_t)(craw_ctxkb * 1024 + 32));
+    if (!obj || !raw)
+    {
+        if (obj) free(obj);
+        if (raw) free(raw);
+        snprintf(why, why_len, "malloc failed (obj 1K + ctx %dK)", craw_ctxkb);
+        return -2;
+    }
+    memset(obj, 0, CRAW_OBJ_SIZE);
+    memset(raw, 0, (uint32_t)(craw_ctxkb * 1024 + 32));
+    ctxbuf = ((uint32_t)(uintptr_t)raw + 31u) & ~31u;
+
+    /* param block at obj+0xF0 (section 37) */
+    *(uint32_t *)(obj + CRAW_OBJ_PARAM + 0x00) = 0;        /* +0x00 init word      */
+    *(uint32_t *)(obj + CRAW_OBJ_PARAM + 0x04) = ctxbuf;   /* +0x04 buf ptr (lo)   */
+    *(uint32_t *)(obj + CRAW_OBJ_PARAM + 0x08) = 0;        /* +0x08 buf ptr (hi)   */
+    *(uint8_t  *)(obj + CRAW_OBJ_PARAM + 0x0C) = (uint8_t)craw_maxid;
+    memcpy(obj + CRAW_OBJ_PARAM + 0x10, craw_cfg20, sizeof(craw_cfg20));
+    *(uint32_t *)(obj + CRAW_OBJ_SEL) = 0;                 /* force CRawCreate     */
+
+    {
+        char l[120];
+        snprintf(l, sizeof(l), "bringup: obj=%p ctxbuf=%#x maxid=%d -> calling wrapper\n",
+                 obj, ctxbuf, craw_maxid);
+        cr_log(l);
+    }
+    cr_log_flush();                       /* pinpoint a hang in the ROM call */
+    craw_call2(CRAW_FN_CREATE_WRAPPER, (uint32_t)(uintptr_t)obj, 0);
+    craw_ctx_base = *(volatile uint32_t *)(uintptr_t)CRAW_CTX_PTR_ADDR;
+    {
+        char l[120];
+        snprintf(l, sizeof(l), "bringup: wrapper returned, ctx=%#x -> ResourceInit\n",
+                 craw_ctx_base);
+        cr_log(l);
+    }
+    cr_log_flush();
+
+    craw_call0(CRAW_FN_RES_INIT);
+    cr_log("bringup: ResourceInit returned\n");
+    cr_log_flush();
+
+    snprintf(why, why_len, "obj=%p ctxbuf=%#x ctx=%#x maxid=%d sel=%#x",
+             obj, ctxbuf, craw_ctx_base, craw_maxid,
+             *(uint32_t *)(obj + CRAW_OBJ_SEL));
+
+    /* obj/raw are intentionally leaked on success: Canon keeps pointing at the
+     * ctx buffer for the lifetime of the run. */
+    return craw_ctx_base ? 0 : -3;
+}
+
+static void craw_enc_bringup_menu(void *priv, int delta)
+{
+    char msg[160];
+    int rc;
+    (void)priv; (void)delta;
+    rc = craw_enc_bringup(msg, sizeof(msg));
+    {
+        char line[220];
+        snprintf(line, sizeof(line), "bringup rc=%d %s\n", rc, msg);
+        cr_log(line);
+        cr_log_flush();
+    }
+    NotifyBox(4000, "CRaw bring-up rc=%d", rc);
+}
+
 /* ---- record cycle ------------------------------------------------------- */
 static int craw_run_cycle(int frames, char *why, int why_len)
 {
@@ -210,6 +365,7 @@ static void craw_run_menu(void *priv, int delta)
     (void)priv; (void)delta;
     rc = craw_run_cycle(craw_frames, msg, sizeof(msg));
     cr_log(msg);
+    cr_log_flush();
     NotifyBox(3000, "CRAW rc=%d %s", rc, msg);
 }
 
@@ -223,6 +379,11 @@ static struct menu_entry craw_menu[] = {
                 .name   = "Run synthetic record cycle",
                 .select = craw_run_menu,
                 .help   = "Write ML/LOGS/CRAW_TEST.MLV through the real streaming path.",
+            },
+            {
+                .name   = "CRaw bring-up (arm first!)",
+                .select = craw_enc_bringup_menu,
+                .help   = "Call CRawCreate wrapper + CRawResourceInit (needs craw_rec.arm=1).",
             },
             {
                 .name   = "Frames per cycle",
@@ -245,6 +406,17 @@ static unsigned int craw_init(void)
 {
     uint32_t sz = 0;
     menu_add("Movie", craw_menu, COUNT(craw_menu));
+    cr_log("craw_rec v3 init: begin\n");
+    if (FIO_GetFileSize("ML/SETTINGS/CRAWBR.RUN", &sz) == 0)
+    {
+        char msg[160], line[230];
+        int rc;
+        cr_log("bringup hook: entered\n");
+        cr_log_flush();                 /* survive a hang inside the ROM call */
+        rc = craw_enc_bringup(msg, sizeof(msg));
+        snprintf(line, sizeof(line), "bringup hook rc=%d %s\n", rc, msg);
+        cr_log(line);
+    }
     if (FIO_GetFileSize("ML/SETTINGS/CRAWREC.RUN", &sz) == 0)
     {
         char msg[96];
@@ -253,6 +425,7 @@ static unsigned int craw_init(void)
         else
             cr_log(msg);
     }
+    cr_log_flush();
     return 0;
 }
 
@@ -268,4 +441,12 @@ MODULE_INFO_START()
 MODULE_INFO_END()
 
 MODULE_CONFIGS_START()
+    MODULE_CONFIG(craw_frames)
+    MODULE_CONFIG(craw_fps)
+    MODULE_CONFIG(craw_w)
+    MODULE_CONFIG(craw_h)
+    MODULE_CONFIG(craw_bits)
+    MODULE_CONFIG(craw_arm)
+    MODULE_CONFIG(craw_maxid)
+    MODULE_CONFIG(craw_ctxkb)
 MODULE_CONFIGS_END()
