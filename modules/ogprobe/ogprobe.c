@@ -1515,6 +1515,48 @@ static void og_dump_og10_ram(void)
             }
         }
     }
+    /* Dump MemoryNavigator sub-map entries {reg, ofs, sz, cnt} for e01 (YUV) and
+     * e12 (RAW), plus any entry using Region 3 (reg==3) in m7, so we can safely
+     * relocate one ring to Region 3 (127.31 MB) for Open Gate 10-bit. */
+    {
+        static const struct { const char *name; uint32_t ofs; } subs[10] = {
+            { "m5",  0x02A8u }, { "m10", 0x0578u }, { "m4",  0x0848u },
+            { "m1",  0x0B18u }, { "mM3", 0x0DE8u }, { "m2",  0x10B8u },
+            { "m7",  0x1388u }, { "m8",  0x1658u }, { "m6",  0x1928u },
+            { "m9",  0x1BF8u },
+        };
+        uint32_t m = RD32(0x000088BCu) & ~0x40000000u;
+        uint32_t act = RD32(0x000088BCu + 8u);
+        og("MemoryNavigator sub-maps (m=0x%08X active=%d):", (unsigned)m, (int)act);
+        if (m >= 0x4000u && m < 0x3F000000u && (m & 3u) == 0u)
+        {
+            int s, idx, r3_cnt = 0;
+            for (s = 0; s < 10; s++)
+            {
+                uint32_t e01 = m + subs[s].ofs + 0x01u * 16u;
+                uint32_t e12 = m + subs[s].ofs + 0x12u * 16u;
+                og("  %s e01=(r%d,0x%08X,0x%08X,x%d) e12=(r%d,0x%08X,0x%08X,x%d)",
+                   subs[s].name,
+                   (int)RD32(e01 + 0), (unsigned)RD32(e01 + 4),
+                   (unsigned)RD32(e01 + 8), (int)RD32(e01 + 12),
+                   (int)RD32(e12 + 0), (unsigned)RD32(e12 + 4),
+                   (unsigned)RD32(e12 + 8), (int)RD32(e12 + 12));
+            }
+            og("  m7 entries using reg==3 or reg==4 (idx 0..44):");
+            for (idx = 0; idx < 45; idx++)
+            {
+                uint32_t e = m + 0x1388u + (uint32_t)idx * 16u;
+                uint32_t reg = RD32(e + 0), ofs = RD32(e + 4), sz = RD32(e + 8), cnt = RD32(e + 12);
+                if (sz == 0u || cnt == 0u) continue;
+                if (reg == 3u) r3_cnt++;
+                if (reg == 3u || reg == 4u)
+                    og("    m7[0x%02X] reg=%d ofs=0x%08X sz=0x%08X cnt=%d",
+                       idx, (int)reg, (unsigned)ofs, (unsigned)sz, (int)cnt);
+            }
+            og("  m7 total entries using reg==3: %d", r3_cnt);
+        }
+    }
+
     og("---- end ----");
 }
 
