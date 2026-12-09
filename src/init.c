@@ -654,18 +654,27 @@ static void r8_diag_block(char *buf, size_t size)
     if (row < 17u)
         slot = (int)*(volatile uint32_t *)(uintptr_t)(0xE1393C9Cu + row * 4u);
 
+    uint32_t sdp = *(volatile uint32_t *)(uintptr_t)0x00016030u;
+    int sdrs_st = -1, sdrs_in = -1;
+    if (sdp >= 0x00004000u && sdp < 0x3F000000u && (sdp & 3u) == 0u)
+    {
+        sdrs_st = (int)*(volatile uint32_t *)(uintptr_t)(sdp + 0x08u);
+        sdrs_in = (int)*(volatile uint32_t *)(uintptr_t)(sdp + 0x1Cu);
+    }
     snprintf(buf, size,
         "r8diag: row=%d slot=%d mv=%d res=%d fps=%d crop=%d pch=%d/%d\n"
-        "r8diag: sd=%x %x %x %x t550=%x t554=%x\n",
+        "r8diag: sd=%x %x %x %x sdrs=(st=%d last=%d) r6=(%x/%x/%x)\n",
         (int)row, slot, is_movie_mode() ? 1 : 0,
         video_mode_resolution, video_mode_fps, video_mode_crop,
         num_patches, MAX_PATCHES,
-        (unsigned)*(volatile uint32_t *)(uintptr_t)0x00016030u,
+        (unsigned)sdp,
         (unsigned)*(volatile uint32_t *)(uintptr_t)0x00016034u,
         (unsigned)*(volatile uint32_t *)(uintptr_t)0x00016038u,
         (unsigned)*(volatile uint32_t *)(uintptr_t)0x0001603Cu,
-        (unsigned)*(volatile uint32_t *)(uintptr_t)0x00107550u,
-        (unsigned)*(volatile uint32_t *)(uintptr_t)0x00107554u);
+        sdrs_st, sdrs_in,
+        (unsigned)*(volatile uint32_t *)(uintptr_t)0xE138D090u,
+        (unsigned)*(volatile uint32_t *)(uintptr_t)0xE138D518u,
+        (unsigned)*(volatile uint32_t *)(uintptr_t)0xE138DE28u);
 }
 
 /* Delayed marker: a tiny task writes the steady-state block a few seconds in,
