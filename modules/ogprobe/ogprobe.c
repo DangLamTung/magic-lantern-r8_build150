@@ -1862,120 +1862,172 @@ static void og_crx_dry_run(void)
     og("---- end ----");
 }
 
-/* CRX -> MLV writer selftest (step 3 of analysis/R8_CRAW_VIDEO_PLAN.md).
+/* CRX -> MLV streaming writer (step 3 of analysis/R8_CRAW_VIDEO_PLAN.md).
  *
- * Writes a real, structurally correct MLV file carrying CRX-class frames:
- *   videoClass = MLV_VIDEO_CLASS_RAW(1) | MLV_VIDEO_CLASS_FLAG_CRX(0x10)
- *   each VIDF payload = one self-contained CRX unit:
- *       MainHeader 0x80 B + SubHeader 0x600 B + tile payload
- * The layout is byte-identical to mlv.h (16-byte block hdr, 60-byte file hdr,
- * 32-byte VIDF hdr) and is cross-checked on the host by tools/crx_pack.py dump.
- * This proves the on-camera writer half of the CRX path without needing the
- * hardware encoder to run.
+ * This is the real on-camera write path, not a blob dump: the file header is written
+ * once, then one VIDF block is appended per CRX frame as it becomes available. That is
+ * exactly what the recorder will do once the encoder produces frames, so exercising it
+ * here validates FIO sequential writes and the block accounting.
+ *
+ * Layout (byte-identical to mlv.h; verified on the host by tools/crx_pack.py dump):
+ *   block hdr         16 B : type[4] + u32 blockSize + u64 timestamp
+ *   MLVI file hdr     60 B : block hdr + version[8] + guid + counts + fps
+ *   VIDF frame   32+len B : block hdr + frameNumber/crop/pan/frameSpace + payload
+ *   payload               : one self-contained CRX unit,
+ *                           MainHeader 0x80 + SubHeader 0x600 + tile bytes
+ *   videoClass            = MLV_VIDEO_CLASS_RAW(1) | CRX flag(0x10)
+ *   blockSize is the TOTAL block size, header included (same convention as MLVI=60).
  */
 #define OG_MLV_CLASS_RAW 0x01   /* mlv.h MLV_VIDEO_CLASS_RAW */
-#define OG_MLV_CLASS_CRX 0x10   /* our documented CRX extension flag */
+#define OG_MLV_CLASS_CRX 0x10   /* documented CRX extension flag */
 #define OG_MLV_BLK_HDR   16
 #define OG_MLV_FILE_HDR  60
 #define OG_MLV_VIDF_HDR  32
 #define OG_CRX_MAIN      0x80
 #define OG_CRX_SUB       0x600
-#define OG_MLV_FRAMES    3
 #define OG_MLV_TILE      1024
-#define OG_MLV_FRAME_SZ  (OG_MLV_VIDF_HDR + OG_CRX_MAIN + OG_CRX_SUB + OG_MLV_TILE)
-#define OG_MLV_TOTAL     (OG_MLV_FILE_HDR + OG_MLV_FRAMES * OG_MLV_FRAME_SZ)
-
-static uint8_t og_mlv_buf[OG_MLV_TOTAL];
+#define OG_MLV_PAYLOAD   (OG_CRX_MAIN + OG_CRX_SUB + OG_MLV_TILE)
+#define OG_MLV_FRAME_SZ  (OG_MLV_VIDF_HDR + OG_MLV_PAYLOAD)
+#define OG_MLV_SELFTEST_FRAMES 5
+#define OG_MLV_SELFTEST_TOTAL  (OG_MLV_FILE_HDR + OG_MLV_SELFTEST_FRAMES * OG_MLV_FRAME_SZ)
 
 static void og_mput_le32(uint8_t *p, uint32_t v) { p[0]=v; p[1]=v>>8; p[2]=v>>16; p[3]=v>>24; }
 static void og_mput_le64(uint8_t *p, uint64_t v)
 { og_mput_le32(p, (uint32_t)v); og_mput_le32(p+4, (uint32_t)(v>>32)); }
 static void og_mput_le16(uint8_t *p, uint16_t v) { p[0]=v; p[1]=v>>8; }
 
+static FILE *og_mlv_f;
+static int   og_mlv_frames_written;
+static uint32_t og_mlv_fps_num;
+static uint8_t og_mlv_hdr[OG_MLV_FILE_HDR];
+
+static int og_mlv_write(const void *buf, int len)
+{
+    if (!og_mlv_f) return 0;
+    return FIO_WriteFile(og_mlv_f, buf, len);
+}
+
+/* Returns 0 on success. Writes the MLVI file header and leaves the file open. */
+static int og_mlv_begin(const char *path, uint32_t fps_num)
+{
+    uint8_t h[OG_MLV_FILE_HDR];
+
+    memset(h, 0, sizeof(h));
+    memcpy(h, "MLVI", 4);
+    og_mput_le32(h + 4, OG_MLV_FILE_HDR);
+    og_mput_le64(h + 8, 0);
+    memcpy(h + 16, "v2.0\0\0\0\0", 8);
+    og_mput_le64(h + 24, 0x4352583030313031ULL);        /* fileGuid */
+    og_mput_le16(h + 32, 0);                            /* fileNum */
+    og_mput_le16(h + 34, 1);                            /* fileCount */
+    og_mput_le32(h + 36, 0);                            /* fileFlags */
+    og_mput_le16(h + 40, OG_MLV_CLASS_RAW | OG_MLV_CLASS_CRX);
+    og_mput_le16(h + 42, 0);                            /* audioClass */
+    og_mput_le32(h + 44, 0);                            /* videoFrameCount (patched at end) */
+    og_mput_le32(h + 48, 0);                            /* audioFrameCount */
+    og_mput_le32(h + 52, fps_num);
+    og_mput_le32(h + 56, 1);
+
+    memcpy(og_mlv_hdr, h, OG_MLV_FILE_HDR);
+    og_mlv_f = FIO_CreateFile(path);
+    og_mlv_frames_written = 0;
+    og_mlv_fps_num = fps_num ? fps_num : 25;
+    if (!og_mlv_f) return -1;
+    if (og_mlv_write(h, OG_MLV_FILE_HDR) != OG_MLV_FILE_HDR) { FIO_CloseFile(og_mlv_f); og_mlv_f = 0; return -2; }
+    return 0;
+}
+
+/* Append one CRX unit (MainHeader + SubHeader + tile bytes) as a VIDF frame. */
+static int og_mlv_add_frame(const uint8_t *payload, int payload_len)
+{
+    uint8_t h[OG_MLV_VIDF_HDR];
+    uint32_t total = (uint32_t)(OG_MLV_VIDF_HDR + payload_len);
+
+    if (!og_mlv_f || payload_len <= 0) return -1;
+    memset(h, 0, sizeof(h));
+    memcpy(h, "VIDF", 4);
+    og_mput_le32(h + 4, total);                          /* blockSize = TOTAL block size */
+    og_mput_le64(h + 8, (uint64_t)og_mlv_frames_written * 1000000ULL / og_mlv_fps_num);
+    og_mput_le32(h + 16, (uint32_t)og_mlv_frames_written);
+    og_mput_le16(h + 20, 0);                             /* cropPosX */
+    og_mput_le16(h + 22, 0);                             /* cropPosY */
+    og_mput_le16(h + 24, 0);                             /* panPosX */
+    og_mput_le16(h + 26, 0);                             /* panPosY */
+    og_mput_le32(h + 28, 0);                             /* frameSpace */
+    if (og_mlv_write(h, OG_MLV_VIDF_HDR) != OG_MLV_VIDF_HDR) return -2;
+    if (og_mlv_write(payload, payload_len) != payload_len) return -3;
+    og_mlv_frames_written++;
+    return 0;
+}
+
+/* Close the file, patching videoFrameCount in the already-written header first
+ * (same trick ML's mlv_rec uses: FIO_SeekSkipFile(f,0,SEEK_SET) then rewrite). */
+static void og_mlv_end(void)
+{
+    if (!og_mlv_f) return;
+    og_mput_le32(og_mlv_hdr + 44, (uint32_t)og_mlv_frames_written);
+    if (FIO_SeekSkipFile(og_mlv_f, 0, SEEK_SET) == 0)
+        FIO_WriteFile(og_mlv_f, og_mlv_hdr, OG_MLV_FILE_HDR);
+    FIO_CloseFile(og_mlv_f);
+    og_mlv_f = 0;
+}
+
+/* Build one synthetic but structurally correct CRX unit (header layout per
+ * analysis/R8_CRAW_RE_MAP.md section 15). */
+static void og_crx_build_unit(uint8_t *unit, int idx, uint16_t w, uint16_t h, uint8_t bits)
+{
+    uint8_t *main_h = unit;
+    uint8_t *sub_h  = unit + OG_CRX_MAIN;
+    uint8_t *tile   = sub_h + OG_CRX_SUB;
+    int k;
+
+    memset(unit, 0, OG_MLV_PAYLOAD);
+    og_mput_le16(main_h + 0x00, w);
+    og_mput_le16(main_h + 0x02, h);
+    og_mput_le16(main_h + 0x04, 64);
+    og_mput_le16(main_h + 0x06, 64);
+    og_mput_le16(main_h + 0x38, 9);
+    og_mput_le16(main_h + 0x3A, 0x10);
+    og_mput_le16(main_h + 0x3C, 9);
+    og_mput_le16(main_h + 0x3E, 0x80);
+    main_h[8] = bits;
+
+    og_mput_le16(sub_h + 0x1C8, 2);
+    og_mput_le32(sub_h + 0x1CC, w);
+    og_mput_le32(sub_h + 0x1D0, h);
+
+    for (k = 0; k < OG_MLV_TILE; k++)
+        tile[k] = (uint8_t)((idx * 37 + k) & 0xFF);
+}
+
 static void og_crx_mlv_selftest(void)
 {
-    uint8_t *w = og_mlv_buf;
-    int i;
+    static uint8_t unit[OG_MLV_PAYLOAD];
+    const char *path = "ML/LOGS/CRX_MLV_T.MLV";
+    int i, rc = 0, first_bad = 0;
 
-    memset(og_mlv_buf, 0, sizeof(og_mlv_buf));
+    og("---- crx mlv streaming writer selftest ----");
+    og("  payload/frame = %d (main %d + sub %d + tile %d), frame block = %d",
+       OG_MLV_PAYLOAD, OG_CRX_MAIN, OG_CRX_SUB, OG_MLV_TILE, OG_MLV_FRAME_SZ);
+    og("  expected total = %d (file %d + %d x %d)",
+       OG_MLV_SELFTEST_TOTAL, OG_MLV_FILE_HDR, OG_MLV_SELFTEST_FRAMES, OG_MLV_FRAME_SZ);
 
-    /* ---- MLVI file header (block hdr 16 + body 44) ---- */
-    memcpy(w, "MLVI", 4);
-    og_mput_le32(w + 4, OG_MLV_FILE_HDR);
-    og_mput_le64(w + 8, 0);
-    memcpy(w + 16, "v2.0\0\0\0\0", 8);
-    og_mput_le64(w + 24, 0x4352583030313031ULL);   /* fileGuid */
-    og_mput_le16(w + 32, 0);                       /* fileNum */
-    og_mput_le16(w + 34, 1);                       /* fileCount */
-    og_mput_le32(w + 36, 0);                       /* fileFlags */
-    og_mput_le16(w + 40, OG_MLV_CLASS_RAW | OG_MLV_CLASS_CRX); /* videoClass (+CRX flag) */
-    og_mput_le16(w + 42, 0);                       /* audioClass */
-    og_mput_le32(w + 44, OG_MLV_FRAMES);           /* videoFrameCount */
-    og_mput_le32(w + 48, 0);                       /* audioFrameCount */
-    og_mput_le32(w + 52, 25);                      /* sourceFpsNom */
-    og_mput_le32(w + 56, 1);                       /* sourceFpsDenom */
-    w += OG_MLV_FILE_HDR;
+    rc = og_mlv_begin(path, 25);
+    if (rc) { og("  FAIL begin rc=%d", rc); og("---- end ----"); return; }
 
-    /* ---- VIDF frames ---- */
-    for (i = 0; i < OG_MLV_FRAMES; i++)
+    for (i = 0; i < OG_MLV_SELFTEST_FRAMES; i++)
     {
-        uint8_t *main_h, *sub_h, *tile;
-        int k;
-        uint32_t ts = (uint32_t)i * 40000u;
-
-        memcpy(w, "VIDF", 4);
-        /* mlv.h: blockSize is the TOTAL block size, header included (same convention
-         * as the MLVI file header: 60 = 16-byte block hdr + 44-byte body). */
-        og_mput_le32(w + 4, OG_MLV_FRAME_SZ);
-        og_mput_le64(w + 8, ts);
-        og_mput_le32(w + 16, (uint32_t)i);   /* frameNumber */
-        og_mput_le16(w + 20, 0);             /* cropPosX */
-        og_mput_le16(w + 22, 0);             /* cropPosY */
-        og_mput_le16(w + 24, 0);             /* panPosX */
-        og_mput_le16(w + 26, 0);             /* panPosY */
-        og_mput_le32(w + 28, 0);             /* frameSpace */
-        main_h = w + OG_MLV_VIDF_HDR;
-        sub_h  = main_h + OG_CRX_MAIN;
-        tile   = sub_h + OG_CRX_SUB;
-
-        /* MainHeader 0x80: W,H,TileW,TileH at +0; +0x38=9,+0x3A=0x10,+0x3C=9,+0x3E=0x80 */
-        og_mput_le16(main_h + 0x00, 3840);
-        og_mput_le16(main_h + 0x02, 2560);
-        og_mput_le16(main_h + 0x04, 64);
-        og_mput_le16(main_h + 0x06, 64);
-        og_mput_le16(main_h + 0x38, 9);
-        og_mput_le16(main_h + 0x3A, 0x10);
-        og_mput_le16(main_h + 0x3C, 9);
-        og_mput_le16(main_h + 0x3E, 0x80);
-        main_h[8] = 10;                       /* bit depth */
-
-        /* SubHeader 0x600: +0x1C8=2, +0x1CC imageW, +0x1CE imageH */
-        og_mput_le16(sub_h + 0x1C8, 2);
-        og_mput_le32(sub_h + 0x1CC, 3840);
-        og_mput_le32(sub_h + 0x1D0, 2560);
-
-        for (k = 0; k < OG_MLV_TILE; k++)
-            tile[k] = (uint8_t)((i * 37 + k) & 0xFF);
-
-        w += OG_MLV_FRAME_SZ;
+        og_crx_build_unit(unit, i, 3840, 2560, 10);
+        rc = og_mlv_add_frame(unit, OG_MLV_PAYLOAD);
+        if (rc) { first_bad = i + 1; break; }
     }
+    og_mlv_end();
 
-    {
-        FILE *f = FIO_CreateFile("ML/LOGS/CRX_MLV_T.MLV");
-        int wrote = 0;
-        if (f)
-        {
-            wrote = (int)FIO_WriteFile(f, og_mlv_buf, (int)sizeof(og_mlv_buf));
-            FIO_CloseFile(f);
-        }
-        og("---- crx mlv writer selftest ----");
-        og("  total bytes expected = %d (file %d + %d x frame %d)",
-           OG_MLV_TOTAL, OG_MLV_FILE_HDR, OG_MLV_FRAMES, OG_MLV_FRAME_SZ);
-        og("  FIO wrote = %d  videoClass = 0x%04X (RAW|CRX)",
-           wrote, (unsigned)(OG_MLV_CLASS_RAW | OG_MLV_CLASS_CRX));
-        og("  file: ML/LOGS/CRX_MLV_T.MLV");
-        og("---- end ----");
-    }
+    og("  frames written = %d of %d (first failure at frame %d)",
+       og_mlv_frames_written, OG_MLV_SELFTEST_FRAMES, first_bad);
+    og("  videoClass = 0x%04X (RAW|CRX)", (unsigned)(OG_MLV_CLASS_RAW | OG_MLV_CLASS_CRX));
+    og("  file: %s", path);
+    og("---- end ----");
 }
 
 static void og_crx_mlv_selftest_run(void *priv, int delta)
@@ -1985,7 +2037,7 @@ static void og_crx_mlv_selftest_run(void *priv, int delta)
     og("==== OGPROBE crx mlv writer #%d  t=%d ms ====", og_runs + 1, (int)get_ms_clock());
     og_crx_mlv_selftest();
     og_flush();
-    NotifyBox(2500, "CRX MLV writer selftest written to\nML/LOGS/CRX_MLV_T.MLV");
+    NotifyBox(2500, "CRX MLV streaming selftest done\nML/LOGS/CRX_MLV_T.MLV");
 }
 
 static void og_crx_dry_run_run(void *priv, int delta)
