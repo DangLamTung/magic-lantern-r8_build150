@@ -1763,9 +1763,22 @@ static void og_dump_crx(void)
  * not mapped (analysis/R8_CRAW_RE_MAP.md sections 9, 11, 23.5). */
 static void og_craw_mmio_dump(void)
 {
+    uint32_t gate = RD32(0xD2720008u);
+
     og("  -- CRaw HW MMIO (base 0xD2721000, clock gate 0xD2720008) --");
-    og("    0xD2720000=%08X 0xD2720008=%08X 0xD272000C=%08X",
-       (unsigned)RD32(0xD2720000u), (unsigned)RD32(0xD2720008u), (unsigned)RD32(0xD272000Cu));
+    og("    gate 0xD2720008 = %08X  (bit31/30/28 = block powered)", (unsigned)gate);
+    og("    0xD2720000 = %08X   0xD272000C = %08X",
+       (unsigned)RD32(0xD2720000u), (unsigned)RD32(0xD272000Cu));
+
+    /* Reading the 0xD2721xxx register file while its clock gate is closed can
+     * hang the peripheral bus on real DIGIC X silicon (QEMU just returns 0, so a
+     * QEMU-only test cannot catch this). Only touch it when the block reports
+     * powered. */
+    if ((gate & 0xD0000000u) == 0)
+    {
+        og("    block NOT powered (gate bit31/30/28 clear) -> 0xD2721xxx reads skipped");
+        return;
+    }
     og("    0xD2721000=%08X 0xD2721004=%08X 0xD2721008=%08X",
        (unsigned)RD32(0xD2721000u), (unsigned)RD32(0xD2721004u), (unsigned)RD32(0xD2721008u));
     og("    0xD272100C=%08X 0xD2721010=%08X 0xD2721014=%08X",
@@ -1859,8 +1872,8 @@ static void og_crx_dry_run(void)
         uint32_t rec = table + (uint32_t)best * 488u;
         uint32_t start_cb = RD32(rec + 0x18Cu);
         og("  rec=0x%08X  tile_count=0x%02X tile_shift=0x%02X tile_w=0x%02X mode=0x%02X",
-           (unsigned)rec, (unsigned)RD32(rec + 0x1BA) & 0xFF, (unsigned)RD32(rec + 0x1BB) & 0xFF,
-           (unsigned)RD32(rec + 0x1BC) & 0xFF, (unsigned)RD32(rec + 0x1BF) & 0xFF);
+           (unsigned)rec, (unsigned)RD8(rec + 0x1BA), (unsigned)RD8(rec + 0x1BB),
+           (unsigned)RD8(rec + 0x1BC), (unsigned)RD8(rec + 0x1BF));
         og("  rec+0x1C4(size)=0x%08X rec+0x198(status)=0x%08X rec+0x190(flag)=0x%08X",
            (unsigned)RD32(rec + 0x1C4), (unsigned)RD32(rec + 0x198), (unsigned)RD32(rec + 0x190));
         og("  rec+0x19C(stride)=0x%08X rec+0x148=0x%02X rec+0x15C=0x%02X",
@@ -1873,16 +1886,13 @@ static void og_crx_dry_run(void)
             uint32_t err_cb = RD32(rec + 0x184u);
             og("  rec+0x184 = per-id ERROR CALLBACK 0x%08X  %s",
                (unsigned)err_cb, og_crx_ptr_ok(err_cb) ? "executable" : "not a pointer");
-            og("  rec+0x190=%08X rec+0x1BD=%02X rec+0x1C0=%02X",
-               (unsigned)RD32(rec + 0x190),
-               (unsigned)(RD32(rec + 0x1BD) & 0xFF),
-               (unsigned)(RD32(rec + 0x1C0) & 0xFF));
-            og("  rec+0x1B8=%08X rec+0x1B9=%02X rec+0x1BA=%02X rec+0x1BB=%02X rec+0x1BC=%02X",
-               (unsigned)RD32(rec + 0x1B8),
-               (unsigned)(RD32(rec + 0x1B9) & 0xFF),
-               (unsigned)(RD32(rec + 0x1BA) & 0xFF),
-               (unsigned)(RD32(rec + 0x1BB) & 0xFF),
-               (unsigned)(RD32(rec + 0x1BC) & 0xFF));
+            /* 1-byte fields: read as u8, never as a misaligned RD32 */
+            og("  rec+0x190=%08X rec+0x1B8=%08X",
+               (unsigned)RD32(rec + 0x190), (unsigned)RD32(rec + 0x1B8));
+            og("  bytes: 0x1B9=%02X 0x1BA=%02X 0x1BB=%02X 0x1BC=%02X 0x1BD=%02X 0x1C0=%02X",
+               (unsigned)RD8(rec + 0x1B9), (unsigned)RD8(rec + 0x1BA),
+               (unsigned)RD8(rec + 0x1BB), (unsigned)RD8(rec + 0x1BC),
+               (unsigned)RD8(rec + 0x1BD), (unsigned)RD8(rec + 0x1C0));
         }
     }
     og("  MMIO: 0xD2721000=%08X  0xD2721008=%08X  0xD272101C=%08X",
