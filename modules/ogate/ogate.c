@@ -1575,12 +1575,14 @@ PROP_HANDLER(PROP_VIDEO_MODE)
 
 #define OG_BGMT_MENU 0x0Cu
 static int og_auto_return_lv;
+static int og_safe_ticks;
 
 static void ogate_auto_cycle_lv(void)
 {
     extern void gui_stop_menu(void);
+    og_safe_ticks = 0;
     gui_stop_menu();
-    msleep(150);
+    msleep(400);
     fake_simple_button(OG_BGMT_MENU);
 }
 
@@ -1601,26 +1603,33 @@ static unsigned int ogate_repatch_cbr(unsigned int ctx)
         NotifyBox(4000, "OG auto-reverted: mode changed");
         return 0;
     }
-    if (og_apply_pending && ogate_safe_point())
+    if (og_apply_pending || og_defer_revert)
+    {
+        if (ogate_safe_point()) og_safe_ticks++;
+        else og_safe_ticks = 0;
+    }
+    if (og_apply_pending && og_safe_ticks >= 2)
     {
         int ret_lv = og_auto_return_lv;
         og_apply_pending = 0;
         og_auto_return_lv = 0;
+        og_safe_ticks = 0;
         ogate_enable_all(0, 0);
-        if (ret_lv) { msleep(150); fake_simple_button(OG_BGMT_MENU); }
+        if (ret_lv) { msleep(400); fake_simple_button(OG_BGMT_MENU); }
         return 0;
     }
     if (og_sblob_pending && ogate_safe_point())
         ogate_sensor_blob_apply(0, 0);
     if (og_slot_pending && ogate_safe_point())
         ogate_slot0_apply(0, 0);
-    if (og_defer_revert && ogate_safe_point())
+    if (og_defer_revert && og_safe_ticks >= 2)
     {
         int ret_lv = og_auto_return_lv;
         og_defer_revert = 0;
         og_auto_return_lv = 0;
+        og_safe_ticks = 0;
         ogate_revert_impl(1);
-        if (ret_lv) { msleep(150); fake_simple_button(OG_BGMT_MENU); }
+        if (ret_lv) { msleep(400); fake_simple_button(OG_BGMT_MENU); }
         return 0;
     }
     if (og_mnav_applied && ogate_safe_point())
