@@ -1585,14 +1585,14 @@ static void og_dump_hfr_ram(void)
     int i;
 
     og("---- 4K 50/60p RAM probe ----");
-    og("state: lv=%d movie=%d res=%d fps=%d crop=%d row=%u slot=%u",
+    og("state: lv=%d movie=%d res=%d fps=%d crop=%d row=%d slot=%d",
        lv, is_movie_mode(), video_mode_resolution, video_mode_fps, video_mode_crop,
        (unsigned)row, (unsigned)slot);
     og("sd: %08X %08X %08X %08X  t550=%08X t554=%08X",
        (unsigned)RD32(0x00016030u), (unsigned)RD32(0x00016034u),
        (unsigned)RD32(0x00016038u), (unsigned)RD32(0x0001603Cu),
        (unsigned)RD32(0x00107550u), (unsigned)RD32(0x00107554u));
-    og("orbitram: v0=%08X v1=%08X  mnav=%08X active=%u",
+    og("orbitram: v0=%08X v1=%08X  mnav=%08X active=%d",
        (unsigned)RD32(0x000226A0u), (unsigned)RD32(0x000226B0u),
        (unsigned)m, (unsigned)act);
     if (row < 17u)
@@ -1602,7 +1602,7 @@ static void og_dump_hfr_ram(void)
         uint32_t t3b = 0xE138D848u - 13u * 24u + row * 24u;
         uint32_t t4b = 0xE138DA8Cu - 13u * 24u + row * 24u;
         uint32_t t6b = 0xE138DF14u - 13u * 24u + row * 24u;
-        og("timing row=%u:", (unsigned)row);
+        og("timing row=%d:", (unsigned)row);
         og("  T0: %08X %08X %08X", (unsigned)RD32(t0b), (unsigned)RD32(t0b+4), (unsigned)RD32(t0b+8));
         og("  T2: %08X %08X %08X", (unsigned)RD32(t2b), (unsigned)RD32(t2b+4), (unsigned)RD32(t2b+8));
         og("  T3: %08X %08X %08X", (unsigned)RD32(t3b), (unsigned)RD32(t3b+4), (unsigned)RD32(t3b+8));
