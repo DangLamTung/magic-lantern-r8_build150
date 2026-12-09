@@ -296,19 +296,26 @@ static int craw_enc_bringup(char *why, int why_len)
                  obj, ctxbuf, craw_maxid);
         cr_log(l);
     }
-    cr_log_flush();                       /* pinpoint a hang in the ROM call */
+    /* ORDER MATTERS. CRawResourceInit creates the three OS objects at 0x2BED0,
+     * 0x2BED4 and 0x2BED8. The third one (0x2BED8) is the KERNEL LOCK handle that
+     * the Dengen helpers (0xE089B4B0 / 0xE089B522) pass to KerRLock_lock:
+     *     ldr r4, =0x2BED8 ; ldr r0,[r4] ; bl KerRLock_lock   (0xE089B4BE, 0xE089B530)
+     * With it still 0 the lock call hits ASSERT 'SystemIF::KerRLock.c:205'. So
+     * resources must exist BEFORE the create wrapper runs. */
+    craw_call0(CRAW_FN_RES_INIT);
+    cr_log("bringup: ResourceInit returned\n");
+    cr_log_flush();
+
     craw_call2(CRAW_FN_CREATE_WRAPPER, (uint32_t)(uintptr_t)obj, 0);
     craw_ctx_base = *(volatile uint32_t *)(uintptr_t)CRAW_CTX_PTR_ADDR;
     {
         char l[120];
-        snprintf(l, sizeof(l), "bringup: wrapper returned, ctx=%#x -> ResourceInit\n",
-                 craw_ctx_base);
+        snprintf(l, sizeof(l), "bringup: wrapper returned, ctx=%#x ev=%#x lock=%#x\n",
+                 craw_ctx_base,
+                 *(volatile uint32_t *)(uintptr_t)0x0002BED0u,
+                 *(volatile uint32_t *)(uintptr_t)0x0002BED8u);
         cr_log(l);
     }
-    cr_log_flush();
-
-    craw_call0(CRAW_FN_RES_INIT);
-    cr_log("bringup: ResourceInit returned\n");
     cr_log_flush();
 
     snprintf(why, why_len, "obj=%p ctxbuf=%#x ctx=%#x maxid=%d sel=%#x",
