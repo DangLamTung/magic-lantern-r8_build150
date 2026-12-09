@@ -1862,6 +1862,132 @@ static void og_crx_dry_run(void)
     og("---- end ----");
 }
 
+/* CRX -> MLV writer selftest (step 3 of analysis/R8_CRAW_VIDEO_PLAN.md).
+ *
+ * Writes a real, structurally correct MLV file carrying CRX-class frames:
+ *   videoClass = MLV_VIDEO_CLASS_RAW(1) | MLV_VIDEO_CLASS_FLAG_CRX(0x10)
+ *   each VIDF payload = one self-contained CRX unit:
+ *       MainHeader 0x80 B + SubHeader 0x600 B + tile payload
+ * The layout is byte-identical to mlv.h (16-byte block hdr, 60-byte file hdr,
+ * 32-byte VIDF hdr) and is cross-checked on the host by tools/crx_pack.py dump.
+ * This proves the on-camera writer half of the CRX path without needing the
+ * hardware encoder to run.
+ */
+#define OG_MLV_CLASS_RAW 0x01   /* mlv.h MLV_VIDEO_CLASS_RAW */
+#define OG_MLV_CLASS_CRX 0x10   /* our documented CRX extension flag */
+#define OG_MLV_BLK_HDR   16
+#define OG_MLV_FILE_HDR  60
+#define OG_MLV_VIDF_HDR  32
+#define OG_CRX_MAIN      0x80
+#define OG_CRX_SUB       0x600
+#define OG_MLV_FRAMES    3
+#define OG_MLV_TILE      1024
+#define OG_MLV_FRAME_SZ  (OG_MLV_VIDF_HDR + OG_CRX_MAIN + OG_CRX_SUB + OG_MLV_TILE)
+#define OG_MLV_TOTAL     (OG_MLV_FILE_HDR + OG_MLV_FRAMES * OG_MLV_FRAME_SZ)
+
+static uint8_t og_mlv_buf[OG_MLV_TOTAL];
+
+static void og_mput_le32(uint8_t *p, uint32_t v) { p[0]=v; p[1]=v>>8; p[2]=v>>16; p[3]=v>>24; }
+static void og_mput_le64(uint8_t *p, uint64_t v)
+{ og_mput_le32(p, (uint32_t)v); og_mput_le32(p+4, (uint32_t)(v>>32)); }
+static void og_mput_le16(uint8_t *p, uint16_t v) { p[0]=v; p[1]=v>>8; }
+
+static void og_crx_mlv_selftest(void)
+{
+    uint8_t *w = og_mlv_buf;
+    int i;
+
+    memset(og_mlv_buf, 0, sizeof(og_mlv_buf));
+
+    /* ---- MLVI file header (block hdr 16 + body 44) ---- */
+    memcpy(w, "MLVI", 4);
+    og_mput_le32(w + 4, OG_MLV_FILE_HDR);
+    og_mput_le64(w + 8, 0);
+    memcpy(w + 16, "v2.0\0\0\0\0", 8);
+    og_mput_le64(w + 24, 0x4352583030313031ULL);   /* fileGuid */
+    og_mput_le16(w + 32, 0);                       /* fileNum */
+    og_mput_le16(w + 34, 1);                       /* fileCount */
+    og_mput_le32(w + 36, 0);                       /* fileFlags */
+    og_mput_le16(w + 40, OG_MLV_CLASS_RAW | OG_MLV_CLASS_CRX); /* videoClass (+CRX flag) */
+    og_mput_le16(w + 42, 0);                       /* audioClass */
+    og_mput_le32(w + 44, OG_MLV_FRAMES);           /* videoFrameCount */
+    og_mput_le32(w + 48, 0);                       /* audioFrameCount */
+    og_mput_le32(w + 52, 25);                      /* sourceFpsNom */
+    og_mput_le32(w + 56, 1);                       /* sourceFpsDenom */
+    w += OG_MLV_FILE_HDR;
+
+    /* ---- VIDF frames ---- */
+    for (i = 0; i < OG_MLV_FRAMES; i++)
+    {
+        uint8_t *main_h, *sub_h, *tile;
+        int k;
+        uint32_t ts = (uint32_t)i * 40000u;
+
+        memcpy(w, "VIDF", 4);
+        /* mlv.h: blockSize is the TOTAL block size, header included (same convention
+         * as the MLVI file header: 60 = 16-byte block hdr + 44-byte body). */
+        og_mput_le32(w + 4, OG_MLV_FRAME_SZ);
+        og_mput_le64(w + 8, ts);
+        og_mput_le32(w + 16, (uint32_t)i);   /* frameNumber */
+        og_mput_le16(w + 20, 0);             /* cropPosX */
+        og_mput_le16(w + 22, 0);             /* cropPosY */
+        og_mput_le16(w + 24, 0);             /* panPosX */
+        og_mput_le16(w + 26, 0);             /* panPosY */
+        og_mput_le32(w + 28, 0);             /* frameSpace */
+        main_h = w + OG_MLV_VIDF_HDR;
+        sub_h  = main_h + OG_CRX_MAIN;
+        tile   = sub_h + OG_CRX_SUB;
+
+        /* MainHeader 0x80: W,H,TileW,TileH at +0; +0x38=9,+0x3A=0x10,+0x3C=9,+0x3E=0x80 */
+        og_mput_le16(main_h + 0x00, 3840);
+        og_mput_le16(main_h + 0x02, 2560);
+        og_mput_le16(main_h + 0x04, 64);
+        og_mput_le16(main_h + 0x06, 64);
+        og_mput_le16(main_h + 0x38, 9);
+        og_mput_le16(main_h + 0x3A, 0x10);
+        og_mput_le16(main_h + 0x3C, 9);
+        og_mput_le16(main_h + 0x3E, 0x80);
+        main_h[8] = 10;                       /* bit depth */
+
+        /* SubHeader 0x600: +0x1C8=2, +0x1CC imageW, +0x1CE imageH */
+        og_mput_le16(sub_h + 0x1C8, 2);
+        og_mput_le32(sub_h + 0x1CC, 3840);
+        og_mput_le32(sub_h + 0x1D0, 2560);
+
+        for (k = 0; k < OG_MLV_TILE; k++)
+            tile[k] = (uint8_t)((i * 37 + k) & 0xFF);
+
+        w += OG_MLV_FRAME_SZ;
+    }
+
+    {
+        FILE *f = FIO_CreateFile("ML/LOGS/CRX_MLV_T.MLV");
+        int wrote = 0;
+        if (f)
+        {
+            wrote = (int)FIO_WriteFile(f, og_mlv_buf, (int)sizeof(og_mlv_buf));
+            FIO_CloseFile(f);
+        }
+        og("---- crx mlv writer selftest ----");
+        og("  total bytes expected = %d (file %d + %d x frame %d)",
+           OG_MLV_TOTAL, OG_MLV_FILE_HDR, OG_MLV_FRAMES, OG_MLV_FRAME_SZ);
+        og("  FIO wrote = %d  videoClass = 0x%04X (RAW|CRX)",
+           wrote, (unsigned)(OG_MLV_CLASS_RAW | OG_MLV_CLASS_CRX));
+        og("  file: ML/LOGS/CRX_MLV_T.MLV");
+        og("---- end ----");
+    }
+}
+
+static void og_crx_mlv_selftest_run(void *priv, int delta)
+{
+    (void)priv;
+    (void)delta;
+    og("==== OGPROBE crx mlv writer #%d  t=%d ms ====", og_runs + 1, (int)get_ms_clock());
+    og_crx_mlv_selftest();
+    og_flush();
+    NotifyBox(2500, "CRX MLV writer selftest written to\nML/LOGS/CRX_MLV_T.MLV");
+}
+
 static void og_crx_dry_run_run(void *priv, int delta)
 {
     (void)priv;
@@ -2073,6 +2199,11 @@ static struct menu_entry og_menu[] = {
         .help   = "Dump LVAE_STRUCT (0x117C00). Run at EV 0/ISO 100, then EV+1/ISO 400.",
     },
     {
+        .name   = "CRX MLV writer selftest",
+        .select = og_crx_mlv_selftest_run,
+        .help   = "Write a real MLV with CRX-class frames; verify with tools/crx_pack.py dump.",
+    },
+    {
         .name   = "CRX encode dry-run",
         .select = og_crx_dry_run_run,
         .help   = "Resolve + validate the one-frame CRX encode path; calls nothing.",
@@ -2119,6 +2250,8 @@ static unsigned int og_init(void)
         og_dump_crx_run(0, 0);
     if (FIO_GetFileSize("ML/SETTINGS/OGPROBE_CRXDRY.RUN", &sz) == 0)
         og_crx_dry_run_run(0, 0);
+    if (FIO_GetFileSize("ML/SETTINGS/OGPROBE_MLV.RUN", &sz) == 0)
+        og_crx_mlv_selftest_run(0, 0);
 
     /* Prop probes (length table / write test / dry run) are intentionally
      * menu-only: running 2s msleep + sync PropMgr calls + FIO inside MODULE_INIT
