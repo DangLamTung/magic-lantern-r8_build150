@@ -49,10 +49,13 @@
 #undef CONFIG_PROP_REQUEST_CHANGE
 #undef CONFIG_AUTOBACKUP_ROM
 
-/* Keep autoexec.bin under 256 KB (0x40000): enabling all 10 overlay features
- * pushed autoexec.bin to 268-278 KB and blocked real R8 hardware on power-on
- * before R8DIAG.LOG was even written. Add features back one at a time while
- * monitoring autoexec.bin size. */
+/* Overlay pack stays OFF for now, but NOT because of any autoexec.bin size
+ * limit: the R8 1.5.0 bootloader was disassembled (0xE0005EB4) and it loads
+ * /AUTOEXEC.bin at 0x40800000 with a max size of 0x0F800000 (248 MiB), then
+ * jumps to the cached alias 0x00800000 - there is no 256 KB cap.
+ * The power-on block came from the AFMA / PROP_REQUEST_CHANGE content
+ * (see the #undef CONFIG_PROP_REQUEST_CHANGE above), not from file size.
+ * Re-add overlays one at a time and watch for boot regressions. */
 #define FEATURE_SCREENSHOT
 
 // RAW LiveView (T4 port): mlv_lite links against raw_lv_*; the frame tick is
