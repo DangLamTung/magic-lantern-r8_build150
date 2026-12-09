@@ -90,7 +90,9 @@ void prop_add_handler (uint32_t property, void *handler)
 {
     // SJE TODO investigate and fix all currently denied
     // properties (those known to cause problems on D678 cams)
-    #ifdef CONFIG_DIGIC_678X
+    #if defined(CONFIG_DIGIC_678X) || defined(CONFIG_DIGIC_X)
+    /* DIGIC X must honour the deny list too: prop_handler_deny[] holds the ids
+     * that crash the newer PropMgr (e.g. PROP_LV_AFFRAME on Digic 8/9). */
     const uint32_t deny_count = sizeof(prop_handler_deny) / sizeof(*prop_handler_deny);
     for(uint32_t i = 0;
         deny_count > 0 && i < deny_count;
