@@ -1528,6 +1528,76 @@ static void og_dump_og10_ram_run(void *priv, int delta)
     NotifyBox(3000, "OG 10-bit RAM probe written to\nML/LOGS/OGPROBE.LOG");
 }
 
+/* CRX / CRaw probe — decode verification for the lossless-MLV path.
+ *
+ * From analysis/R8_CRX_LOSSLESS_RE.md:
+ *   CRX global = *(0x0002BEC4) ; table = *(global+0x28) ; record(id) = table + id*488
+ *     mode(rec+0x1BF): 1 = codec A, 2 = codec B          (0 = not usable)
+ *   EncSet(Id, params) @0xE088F66C, params+0x18 = frame address (u64)
+ * This probe is READ-ONLY: it reports which ids are usable, their mode, and the
+ * geometry/format bytes inside each record, so we can pick the id for 10-bit raw.
+ */
+static void og_dump_crx(void)
+{
+    uint32_t g = RD32(0x0002BEC4u) & ~0x40000000u;
+    uint32_t table;
+    int n, id, shown = 0;
+
+    og("---- crx probe ----");
+    og("state: lv=%d movie=%d recording=%d", lv, is_movie_mode(), RECORDING);
+    og("CRX global *(0x2BEC4) = 0x%08X", (unsigned)g);
+    if (g < 0x4000u || g >= 0x3F000000u)
+    {
+        og("  global not initialised yet -> start live view first");
+        og("---- end ----");
+        return;
+    }
+    table = RD32(g + 0x28) & ~0x40000000u;
+    n = (int)(*(volatile uint8_t *)(g + 26));
+    og("  table = *(global+0x28) = 0x%08X   max_id = %d", (unsigned)table, n);
+    if (table < 0x4000u || table >= 0x3F000000u)
+    {
+        og("  table pointer invalid -> codec not allocated in this mode");
+        og("---- end ----");
+        return;
+    }
+
+    for (id = 0; id < n && id < 24; id++)
+    {
+        uint32_t rec = table + (uint32_t)id * 488u;
+        int mode = (int)(*(volatile uint8_t *)(rec + 0x1BF));
+        int b4   = (int)(*(volatile uint8_t *)(rec + 0x04));
+        int b148 = (int)(*(volatile uint8_t *)(rec + 0x148));
+        int b160 = (int)(*(volatile uint8_t *)(rec + 0x160));
+
+        if (mode != 1 && mode != 2)
+            continue;
+
+        og("  id=%d mode=%d rec+0x04=%d +0x148=%d +0x160=%d", id, mode, b4, b148, b160);
+        og("    +0x130: %08X %08X %08X %08X",
+           (unsigned)RD32(rec + 0x130), (unsigned)RD32(rec + 0x134),
+           (unsigned)RD32(rec + 0x138), (unsigned)RD32(rec + 0x13C));
+        og("    +0x140: %08X %08X %08X %08X",
+           (unsigned)RD32(rec + 0x140), (unsigned)RD32(rec + 0x144),
+           (unsigned)RD32(rec + 0x148), (unsigned)RD32(rec + 0x14C));
+        if (++shown >= 8)
+            break;
+    }
+    if (!shown)
+        og("  no id with mode 1/2 (codec not set up in this mode)");
+    og("---- end ----");
+}
+
+static void og_dump_crx_run(void *priv, int delta)
+{
+    (void)priv;
+    (void)delta;
+    og("==== OGPROBE crx run #%d  t=%d ms ====", og_runs + 1, (int)get_ms_clock());
+    og_dump_crx();
+    og_flush();
+    NotifyBox(2500, "CRX probe written to\nML/LOGS/OGPROBE.LOG");
+}
+
 /* RAW path probe — verifies the decoded RAW pipeline (analysis/R8_RAW_PATH.md).
  *
  * Firmware facts this exercises:
@@ -1719,6 +1789,12 @@ static struct menu_entry og_menu[] = {
         .help   = "Dump LVAE_STRUCT (0x117C00). Run at EV 0/ISO 100, then EV+1/ISO 400.",
     },
     {
+        .name   = "CRX probe",
+        .select = og_dump_crx_run,
+        .help   = "Read-only: which CRX ids are usable (mode 1/2) and their geometry.",
+        .help2  = "EncSet @0xE088F66C takes the frame address at params+0x18.",
+    },
+    {
         .name   = "RAW path probe",
         .select = og_dump_raw_path_run,
         .help   = "Read-only dump: IMAGER Mem1, Mem1 desc, enc cfg, 8/10-bit flags.",
@@ -1736,15 +1812,41 @@ static struct menu_entry og_menu[] = {
     },
 };
 
+/* Auto-run the read-only probes once, from a property context (never from
+ * MODULE_INIT), because the CRX / IMAGER / OrcaDS contexts only exist after
+ * live view has been started. Used by the QEMU harness via ML/SETTINGS/XXX.RUN.
+ * PROP_LV_ACTION fires on LV start/stop on DIGIC X (PROP_LV_VIEWTYPE does not
+ * exist on this body). */
+static int og_late_ran = 0;
+
+static void og_late_probe(void)
+{
+    uint32_t sz = 0;
+
+    if (og_late_ran || !lv)
+        return;
+
+    og_late_ran = 1;
+    if (FIO_GetFileSize("ML/SETTINGS/CRX.RUN", &sz) == 0)
+        og_dump_crx_run(0, 0);
+    if (FIO_GetFileSize("ML/SETTINGS/RAWPATH.RUN", &sz) == 0)
+        og_dump_raw_path_run(0, 0);
+}
+
+PROP_HANDLER(PROP_LV_ACTION) { og_late_probe(); }
+PROP_HANDLER(PROP_LV_LENS)   { og_late_probe(); }
+
 static unsigned int og_init(void)
 {
     uint32_t sz = 0;
     /* ZERO task_create() in MODULE_INIT. */
+    og("ogprobe init\n");
     menu_add("Debug", og_menu, COUNT(og_menu));
     if (FIO_GetFileSize("ML/SETTINGS/OGPROBE.RUN", &sz) == 0)
         og_probe();
     if (FIO_GetFileSize("ML/SETTINGS/DUALISO_PROBE.RUN", &sz) == 0)
         og_dump_dual_iso_run(0, 0);
+
     /* Prop probes (length table / write test / dry run) are intentionally
      * menu-only: running 2s msleep + sync PropMgr calls + FIO inside MODULE_INIT
      * while lv == 1 risks R8 INT-10h (Prima::SensorDriverState.c:2858). */
