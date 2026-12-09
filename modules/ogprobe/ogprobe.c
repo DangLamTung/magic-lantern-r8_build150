@@ -1613,6 +1613,41 @@ static void og_dump_raw_path(void)
            (unsigned)RD32(0x00017968u), (unsigned)RD32(0x0001796Cu));
     }
 
+    /* Mem1 buffer descriptor table (this is where Canon keeps the RAW geometry).
+     *
+     *   getter 0xE0BB1756(ctx):  index = (ctx && !(ctx&1) && *(ctx+0x844)==13) ? 1 : 0
+     *                            return *(*(0x7488)+4) + index*32 + 8
+     *   consumer 0xE015FDD2 computes the frame size as:
+     *       size = (width(0xE0BB11CE(0)) * desc[+0x08] / 8) * desc[+0x18]
+     *   and logs it as "Mem1Addr(0x%llx) BW/W(%d/%d) H(%d)".
+     * Dumping both 32-byte records reveals bpp/W/H/X/Y as Canon sees them right now.
+     */
+    {
+        uint32_t g = RD32(0x00007488u) & ~0x40000000u;
+        og("Mem1 desc global 0x00007488 -> 0x%08X", (unsigned)g);
+        if (g >= 0x4000u && g < 0x3F000000u)
+        {
+            uint32_t tbl = RD32(g + 4) & ~0x40000000u;
+            og("  descriptor table = *(global+4) = 0x%08X", (unsigned)tbl);
+            if (tbl >= 0x4000u && tbl < 0x3F000000u)
+            {
+                int k;
+                for (k = 0; k < 2; k++)
+                {
+                    uint32_t rec = tbl + (uint32_t)(k * 32);
+                    int j;
+                    og("  rec[%d] @0x%08X:", k, (unsigned)rec);
+                    for (j = 0; j < 32; j += 16)
+                        og("    +0x%02X: %08X %08X %08X %08X", j,
+                           (unsigned)RD32(rec + (uint32_t)j + 0),
+                           (unsigned)RD32(rec + (uint32_t)j + 4),
+                           (unsigned)RD32(rec + (uint32_t)j + 8),
+                           (unsigned)RD32(rec + (uint32_t)j + 12));
+                }
+            }
+        }
+    }
+
     /* MEM1 as Canon itself reports it (getter used by Isp RawProCBR). */
     {
         typedef int (*mem1_get_t)(int);
