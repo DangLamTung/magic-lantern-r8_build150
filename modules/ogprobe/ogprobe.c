@@ -1141,7 +1141,7 @@ static void og_dump_dual_iso_run(void *priv, int delta)
 {
     (void)priv;
     (void)delta;
-    ogbuf[0] = '\0';
+    /* append: og_flush() rewrites the whole buffer, so never clear it here */
     og("==== OGPROBE dual ISO run #%d  t=%d ms ====", og_runs + 1, (int)get_ms_clock());
     og_dump_dual_iso();
     og("==== end ====\n");
@@ -1201,7 +1201,31 @@ static void og_dump_prop_write_test(void)
         og("---- end ----");
         return;
     }
-    msleep(400);
+    /* PropMgr applies changes asynchronously, so poll instead of one fixed wait. */
+    {
+        int i, got = 0;
+        for (i = 0; i < 10; i++)
+        {
+            int again = -1;
+            msleep(200);
+            if (!prop_read_int(prop, &again))
+                continue;
+            if (i == 0)
+                og("poll0: %d", again);
+            if (again == val)
+            {
+                og("poll%d: %d (ACCEPTED)", i, again);
+                got = 1;
+                break;
+            }
+        }
+        if (!got)
+        {
+            int again = -1;
+            (void)prop_read_int(prop, &again);
+            og("poll: no change after 2s (last=%d)", again);
+        }
+    }
 
     data = NULL; len = 0;
     if (og_prop_get(prop, &data, &len) == 0 && data && len >= 4)
@@ -1225,7 +1249,7 @@ static void og_dump_prop_write_test_run(void *priv, int delta)
 {
     (void)priv;
     (void)delta;
-    ogbuf[0] = '\0';
+    /* append: og_flush() rewrites the whole buffer, so never clear it here */
     og("==== OGPROBE prop write run #%d  t=%d ms ====", og_runs + 1, (int)get_ms_clock());
     og_dump_prop_write_test();
     og_flush();
@@ -1270,13 +1294,14 @@ static void og_dump_prop_lengths(void)
         og("   0x%08X len=%d value=%d read=%s %s",
            (unsigned)items[i].id, len, val, ok ? "ok" : "no", items[i].what);
     }
+    og("---- end ----");
 }
 
 static void og_dump_prop_lengths_run(void *priv, int delta)
 {
     (void)priv;
     (void)delta;
-    ogbuf[0] = '\0';
+    /* append: og_flush() rewrites the whole buffer, so never clear it here */
     og("==== OGPROBE prop length run #%d  t=%d ms ====", og_runs + 1, (int)get_ms_clock());
     og_dump_prop_lengths();
     og_flush();
