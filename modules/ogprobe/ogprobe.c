@@ -1828,16 +1828,24 @@ static void og_crx_dry_run(void)
     }
     {
         uint32_t rec = table + (uint32_t)best * 488u;
+        uint32_t start_cb = RD32(rec + 0x18Cu);
         og("  rec=0x%08X  tile_count=0x%02X tile_shift=0x%02X tile_w=0x%02X mode=0x%02X",
            (unsigned)rec, (unsigned)RD32(rec + 0x1BA) & 0xFF, (unsigned)RD32(rec + 0x1BB) & 0xFF,
            (unsigned)RD32(rec + 0x1BC) & 0xFF, (unsigned)RD32(rec + 0x1BF) & 0xFF);
-        og("  rec+0x1C4(size)=0x%08X rec+0x198(status)=0x%08X",
-           (unsigned)RD32(rec + 0x1C4), (unsigned)RD32(rec + 0x198));
+        og("  rec+0x1C4(size)=0x%08X rec+0x198(status)=0x%08X rec+0x190(flag)=0x%08X",
+           (unsigned)RD32(rec + 0x1C4), (unsigned)RD32(rec + 0x198), (unsigned)RD32(rec + 0x190));
+        og("  rec+0x19C(stride)=0x%08X rec+0x148=0x%02X rec+0x15C=0x%02X",
+           (unsigned)RD32(rec + 0x19C) & 0xFFFF, (unsigned)(RD32(rec + 0x148) & 0xFF),
+           (unsigned)(RD32(rec + 0x15C) & 0xFF));
+        og("  rec+0x18C = START CALLBACK 0x%08X  %s",
+           (unsigned)start_cb, og_crx_ptr_ok(start_cb) ? "executable -> usable" : "NOT executable");
     }
     og("  MMIO: 0xD2721000=%08X  0xD2721008=%08X  0xD272101C=%08X",
        (unsigned)RD32(0xD2721000u), (unsigned)RD32(0xD2721008u), (unsigned)RD32(0xD272101Cu));
-    og("  PLAN: EncIni(%d, cfg) -> EncSet(%d, p) -> AlgsEncStart(%d) -> WaitEvent(0x%08X,500)",
-       best, best, best, (unsigned)ev);
+    og("  PLAN: EncIni(%d,cfg) -> EncSet(%d,p) -> [rec+0x18C start cb] -> CRaw_WaitEvent(0x400)",
+       best, best);
+    og("  completion event: CRawEvent=0x%08X  WaitEvent id=0x400  timeout=500 ms (assert on timeout)",
+       (unsigned)ev);
     og("  cfg : bit_depth=+0x10(8..14) tiles=+0x18(>=4) dwt=+0x2C prof=+0x34(19) +0x38(16) +0x50(1)");
     og("  p   : w=+0x0A h=+0x0C stride[5]=+0x0E..0x16 addr64=+0x18 id=+0x1C");
     og("  NOT CALLED (dry run only)");
