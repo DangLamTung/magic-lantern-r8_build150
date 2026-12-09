@@ -58,6 +58,15 @@
  * Re-add overlays one at a time and watch for boot regressions. */
 #define FEATURE_SCREENSHOT
 
+/* Vectorscope + Histogram: histogram.c provides hist_build()/hist_draw()
+ * which vectorscope.c and zebra.c use, so the two flags must be enabled
+ * together (FEATURE_HISTOGRAM alone needs vectorscope_draw()).
+ * Both are read-only LiveView analysis: no property writes, no new tasks. */
+#define FEATURE_HISTOGRAM
+#define FEATURE_RAW_HISTOGRAM
+#define FEATURE_VECTORSCOPE
+#define FEATURE_WAVEFORM
+
 // RAW LiveView (T4 port): mlv_lite links against raw_lv_*; the frame tick is
 // still missing (T5), so recording is not expected to work until then.
 #define CONFIG_RAW_LIVEVIEW
