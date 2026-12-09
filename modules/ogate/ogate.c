@@ -2790,12 +2790,20 @@ static const struct og_ae_cell og_r8_timing_cells[4] = {
     { 0xE138DF18u, 0x2DA60000u, 0x32280000u }, /* T6 col13 fps2: 11686 -> 12840 us */
     { 0xE138DF1Cu, 0x2DA62DA6u, 0x32283228u }, /* T6 col13 fps3/4: 11686 -> 12840 us */
 };
-static const struct og_ae_cell og_r8_hfr_col6_cells[20] = {
+static const struct og_ae_cell og_r8_hfr_col6_cells[27] = {
     { 0xE1393CB4u, 6u,          3u          }, /* col6 slot 6 (3496) -> factory slot 3 (6192x4120 @10.84ms) */
     { 0xE138D55Cu, 0x000001D2u, 0x00000424u }, /* col6 T2 RO_HD 60p: 466 -> 1060 */
     { 0xE138D560u, 0x000001D2u, 0x00000424u }, /* col6 T2 RO_HD 50p/30p: 466 -> 1060 */
+    { 0xE138D7A0u, 0x000000A9u, 0x000000A8u }, /* col6 T3 START 60p: 169 -> 168 (slot3 exact) */
+    { 0xE138D7A4u, 0x000000A9u, 0x000000A8u }, /* col6 T3 START 50p: 169 -> 168 (slot3 exact) */
+    { 0xE138D9E4u, 0x0000031Eu, 0x0000031Fu }, /* col6 T4 HTOTAL 60p: 798 -> 799 (slot3 exact) */
+    { 0xE138D9E8u, 0x0000031Eu, 0x0000031Fu }, /* col6 T4 HTOTAL 50p: 798 -> 799 (slot3 exact) */
     { 0xE138DE6Cu, 0x0000192Cu, 0x00002A5Bu }, /* col6 T6 RO_US 60p: 6444 -> 10843 us */
     { 0xE138DE70u, 0x0000192Cu, 0x00002A5Bu }, /* col6 T6 RO_US 50p/30p: 6444 -> 10843 us */
+    /* Remaining 3 Prima slot-3 TBBs (RawPro/ShadingItg/ObInteg -> fixes miss=0x16): */
+    { 0xE0C45F60u, 0x04040404u, 0x04042804u }, /* slot3 @0xE0C45F61 (tbb 0xE0C45F5A) */
+    { 0xE0CC7E24u, 0x3A3A3A20u, 0x203A3A20u }, /* slot3 @0xE0CC7E27 (tbb 0xE0CC7E20) */
+    { 0xE0CD614Cu, 0x0B0B0B0Du, 0x0D0B0B0Du }, /* slot3 @0xE0CD614F (tbb 0xE0CD6148) */
     /* All 15 ImageSequenceLv.c TBB [pc, slot] tables (3 MMU pages 0xE0CAB..0xE0CAD): allow slot 3 == slot 0/6 */
     { 0xE0CABC60u, 0x0C0C0C06u, 0x060C0C06u }, /* slot3 @0xE0CABC63 */
     { 0xE0CABCC0u, 0x16161610u, 0x10161610u }, /* slot3 @0xE0CABCC3 */
@@ -2813,7 +2821,7 @@ static const struct og_ae_cell og_r8_hfr_col6_cells[20] = {
     { 0xE0CADC70u, 0x16161616u, 0x16161016u }, /* slot3 @0xE0CADC71 */
     { 0xE0CADEA4u, 0x0C0C0C0Cu, 0x0C0C060Cu }, /* slot3 @0xE0CADEA5 */
 };
-static uint32_t og_timing_paddrs[32];
+static uint32_t og_timing_paddrs[40];
 static int og_timing_np;
 
 static void ogate_timing_apply(void *priv, int delta)
@@ -2849,7 +2857,7 @@ static void ogate_timing_apply(void *priv, int delta)
         if (og_allow_hfr)
         {
             int hfr_n = 0, hfr_res = 0;
-            int hrc = ogate_apply_cells(og_r8_hfr_col6_cells, 20, "ogate col6->slot3 50/60p timing",
+            int hrc = ogate_apply_cells(og_r8_hfr_col6_cells, 27, "ogate col6->slot3 50/60p timing",
                                         &og_timing_paddrs[og_timing_np], &hfr_n, &hfr_res, 0);
             if (hrc == E_PATCH_OK)
             {
