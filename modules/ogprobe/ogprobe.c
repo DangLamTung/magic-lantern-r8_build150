@@ -1179,8 +1179,12 @@ static void og_dump_prop_write_test(void)
     int orig = -1, val, back = -1;
 
     og("---- prop write test ----");
-    og("prop=0x%08X write_enabled=%d canon_len=%d",
-       (unsigned)prop, prop_write_available(), prop_len_of(prop));
+    {
+        extern int prop_write_mode_get(void);
+        og("prop=0x%08X write_enabled=%d prop_mode=%d canon_len=%d",
+           (unsigned)prop, prop_write_available(), prop_write_mode_get(),
+           prop_len_of(prop));
+    }
 
     if (og_prop_get(prop, &data, &len) == 0 && data && len >= 4)
         orig = *(int *)((uint32_t)data & ~0x40000000u);
@@ -1188,7 +1192,7 @@ static void og_dump_prop_write_test(void)
 
     if (!prop_write_available())
     {
-        og("result: CONFIG_PROP_REQUEST_CHANGE is OFF in this build - writes are no-ops");
+        og("result: writes disabled (prop.mode=0 or CONFIG_PROP_REQUEST_CHANGE off) - no-op");
         og("---- end ----");
         return;
     }
@@ -1283,8 +1287,11 @@ static void og_dump_prop_lengths(void)
     extern int prop_read_int(unsigned property, int *out);
     extern int prop_len_of(unsigned property);
 
-    og("---- prop length table ----");
-    og("write_enabled=%d", prop_write_available());
+    {
+        extern int prop_write_mode_get(void);
+        og("---- prop length table ----");
+        og("write_enabled=%d prop_mode=%d", prop_write_available(), prop_write_mode_get());
+    }
     for (i = 0; i < (int)(sizeof(items) / sizeof(items[0])); i++)
     {
         int val = 0, ok;
