@@ -2759,7 +2759,7 @@ static const struct og_ae_cell og_r8_hfr_col6_cells[6] = {
     /* TRUE row 6 (stride = 34 B, verified from gang100.bin!) -> factory slot 0 (6192x4120 @18.28ms < 20ms 50p!) */
     { 0xE1393CB4u, 6u,          0u          }, /* row6 slot 6 -> slot 0 */
     { 0xE138D090u, 0x05470467u, 0x05490468u }, /* row6 T0 VTOTAL 60p/50p: 1127/1351 -> 1128/1353 */
-    { 0xE138D518u, 0x04240424u, 0x08140814u }, /* row6 T2 RO_HD  60p/50p: 1060 -> 2068 (slot0 exact!) */
+    { 0xE138D518u, 0x04240424u, 0x053C0460u }, /* row6 T2 RO_HD  60p/50p: 1120(<1128) / 1340(>1238 & <1353!) */
     { 0xE138D75Cu, 0x00A800A8u, 0x00A900A9u }, /* row6 T3 START  60p/50p: 168  -> 169  (slot0 exact!) */
     { 0xE138D9A0u, 0x031F031Fu, 0x031E031Eu }, /* row6 T4 HTOTAL 60p/50p: 799  -> 798  (slot0 exact!) */
     { 0xE138DE28u, 0x2A5B2A5Bu, 0x47694769u }, /* row6 T6 RO_US  60p/50p: 10843 -> 18281 us (slot0 exact!) */
