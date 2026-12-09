@@ -1576,6 +1576,7 @@ PROP_HANDLER(PROP_VIDEO_MODE)
 #define OG_BGMT_MENU 0x0Cu
 static int og_auto_return_lv;
 static int og_safe_ticks;
+static volatile int og_rec_log_pending;
 
 static void ogate_auto_cycle_lv(void)
 {
@@ -1634,6 +1635,20 @@ static unsigned int ogate_repatch_cbr(unsigned int ctx)
     }
     if (og_mnav_applied && ogate_safe_point())
         ogate_mnav_recheck();
+    if (og_rec_log_pending)
+    {
+        char rb[180];
+        og_rec_log_pending = 0;
+        snprintf(rb, sizeof(rb),
+                 "REC-1Hz: rec=%d 10b=%d hfr=%d M1=0x%08X sl=0x%08X p11=0x%08X R1=0x%08X R2=0x%08X\n",
+                 (int)RECORDING, og_10bit_mode, og_allow_hfr,
+                 (unsigned)*(volatile uint32_t *)(uintptr_t)0xE09030D4u,
+                 (unsigned)*(volatile uint32_t *)(uintptr_t)0xE05AC4A0u,
+                 (unsigned)*(volatile uint32_t *)(uintptr_t)0xE0902CB8u,
+                 (unsigned)*(volatile uint32_t *)(uintptr_t)0xE0902D7Cu,
+                 (unsigned)*(volatile uint32_t *)(uintptr_t)0xE053BBB4u);
+        ogate_log(rb);
+    }
     ogate_live_repatch();
     return 0;
 }
@@ -1647,7 +1662,10 @@ static unsigned int ogate_keypress_cbr(unsigned int ctx)
 {
     struct event *ev = (struct event *)ctx;
     if (ev && ev->param == OG_BGMT_REC)
+    {
         ogate_live_repatch();
+        if (og_encpool_applied) og_rec_log_pending = 1;
+    }
     return 1;
 }
 
@@ -4015,6 +4033,15 @@ static void ogate_verify(void *priv, int delta)
               *(volatile uint32_t *)(uintptr_t)0xE05AC4A0u == 0x1B0BC8C0u &&
               *(volatile uint32_t *)(uintptr_t)0xE222ACECu == 61u) ? "PATCHED" : "stock");
     ogate_log(b);
+        snprintf(b, sizeof(b),
+                 "  10bit-diag: mode=%d p6nop=0x%08X pool11=0x%08X R1=0x%08X sl2=0x%08X Orca28=0x%08X\n",
+                 og_10bit_mode,
+                 (unsigned)*(volatile uint32_t *)(uintptr_t)0xE0902CACu,
+                 (unsigned)*(volatile uint32_t *)(uintptr_t)0xE0902CB8u,
+                 (unsigned)*(volatile uint32_t *)(uintptr_t)0xE0902D7Cu,
+                 (unsigned)*(volatile uint32_t *)(uintptr_t)0xE05AC4C0u,
+                 (unsigned)*(volatile uint32_t *)(uintptr_t)0x00023A20u);
+        ogate_log(b);
 
     snprintf(b, sizeof(b), "  canvas: @0xE066BF48=0x%08X @+4=0x%08X  %s\n",
              (unsigned)*(volatile uint32_t *)(uintptr_t)0xE066BF48u,
