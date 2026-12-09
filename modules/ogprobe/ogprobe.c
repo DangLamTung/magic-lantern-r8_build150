@@ -1868,6 +1868,22 @@ static void og_crx_dry_run(void)
            (unsigned)(RD32(rec + 0x15C) & 0xFF));
         og("  rec+0x18C = START CALLBACK 0x%08X  %s",
            (unsigned)start_cb, og_crx_ptr_ok(start_cb) ? "executable -> usable" : "NOT executable");
+        /* Remaining per-id words the one-frame encode needs (sections 30, 32.3). */
+        {
+            uint32_t err_cb = RD32(rec + 0x184u);
+            og("  rec+0x184 = per-id ERROR CALLBACK 0x%08X  %s",
+               (unsigned)err_cb, og_crx_ptr_ok(err_cb) ? "executable" : "not a pointer");
+            og("  rec+0x190=%08X rec+0x1BD=%02X rec+0x1C0=%02X",
+               (unsigned)RD32(rec + 0x190),
+               (unsigned)(RD32(rec + 0x1BD) & 0xFF),
+               (unsigned)(RD32(rec + 0x1C0) & 0xFF));
+            og("  rec+0x1B8=%08X rec+0x1B9=%02X rec+0x1BA=%02X rec+0x1BB=%02X rec+0x1BC=%02X",
+               (unsigned)RD32(rec + 0x1B8),
+               (unsigned)(RD32(rec + 0x1B9) & 0xFF),
+               (unsigned)(RD32(rec + 0x1BA) & 0xFF),
+               (unsigned)(RD32(rec + 0x1BB) & 0xFF),
+               (unsigned)(RD32(rec + 0x1BC) & 0xFF));
+        }
     }
     og("  MMIO: 0xD2721000=%08X  0xD2721008=%08X  0xD272101C=%08X",
        (unsigned)RD32(0xD2721000u), (unsigned)RD32(0xD2721008u), (unsigned)RD32(0xD272101Cu));
