@@ -44,9 +44,23 @@
 #define CONFIG_SGI_HANDLERS
 #define CONFIG_MMU_REMAP
 
-/* Property writes: kept disabled until boot stability is re-confirmed on
- * real R8 1.5.0 hardware (isolating against CRASH87 / PROP_AFMA). */
-#undef CONFIG_PROP_REQUEST_CHANGE
+/* Property writes ENABLED again, now that the boot blocker is gone.
+ *
+ * History: the power-on block appeared only in builds that ALSO registered
+ * PROP_HANDLER(PROP_AFMA) for 0x80040027 (an id outside Canon's normal property
+ * set for this body). AFMA no longer touches the property system at all - it
+ * calls GUI_SetAFMicroAdjustment() @0xE0826776 directly - so property_list[]
+ * is back to stock and the registration hazard is removed.
+ *
+ * Safety rules for this port (keep them):
+ *  - is_prop_allowed() is checked FIRST in prop_request_change(), before any
+ *    prop_get_prop_len()/assert, so non-whitelisted writes are silent no-ops
+ *    and can never stall Canon at boot.
+ *  - prop_request_change_wait() returns immediately for non-whitelisted props,
+ *    so no boot-time timeouts.
+ *  - prop_write_allow[] stays minimal; add ONE property at a time and verify
+ *    the read-back on hardware (ogprobe -> "Prop write test"). */
+#define CONFIG_PROP_REQUEST_CHANGE
 #undef CONFIG_AUTOBACKUP_ROM
 
 /* Overlay pack stays OFF for now, but NOT because of any autoexec.bin size
