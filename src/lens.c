@@ -2502,7 +2502,9 @@ static int prop_set_rawaperture(unsigned aperture)
     aperture = COERCE(aperture, lens_info.raw_aperture_min, lens_info.raw_aperture_max);
 #if defined(CONFIG_R8)
     /* DIGIC X: APERTURE is 2 bytes of dx units (zero_stops = 1). */
-    (void)prop_write_int(PROP_APERTURE, lens_raw_to_dx(aperture, 1));
+    if (prop_write_int(PROP_APERTURE, lens_raw_to_dx(aperture, 1)))
+        for (int i = 0; i < 15 && lens_info.raw_aperture != aperture; i++)
+            msleep(10);
 #else
     prop_request_change_wait(PROP_APERTURE, &aperture, 4, 200);
 #endif
@@ -2556,7 +2558,9 @@ static int prop_set_rawshutter(unsigned shutter)
         int dx = lens_raw_to_dx(shutter, 7);
         if (dx <= 0)
             return 0;
-        (void)prop_write_int(PROP_SHUTTER, dx);
+        if (prop_write_int(PROP_SHUTTER, dx))
+            for (int i = 0; i < 15 && lens_info.raw_shutter != s0; i++)
+                msleep(10);
     }
 #else
     prop_request_change_wait( PROP_SHUTTER, &shutter, 4, 100);
@@ -2618,9 +2622,12 @@ static int prop_set_rawiso(unsigned iso)
     lens_wait_readytotakepic(64);
     if (iso) iso = COERCE(iso, MIN_ISO, MAX_ISO); // ISO 100-25600
 #if defined(CONFIG_R8)
-    /* DIGIC X: Canon wants the dx unit (0x300 per stop) and its own length. */
+    /* DIGIC X: Canon wants the dx unit (0x300 per stop) and its own length.
+     * prop_write_int() is async, so wait briefly for PropMgr to update lens_info. */
     if (!prop_write_int(PROP_ISO, lens_raw_to_dx((int)iso, 4)))
         return 0;
+    for (int i = 0; i < 15 && lens_info.raw_iso != iso; i++)
+        msleep(10);
 #else
     prop_request_change_wait( PROP_ISO, &iso, 4, 100);
 #endif
