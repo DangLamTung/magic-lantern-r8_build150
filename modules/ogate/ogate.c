@@ -3284,7 +3284,9 @@ static int ogate_mnav_patch_sub(uint32_t m, int s)
     uint32_t s12 = *(volatile uint32_t *)(uintptr_t)(e12 + 8u);
     uint32_t c12 = *(volatile uint32_t *)(uintptr_t)(e12 + 12u);
 
-    if (r00 == 3u && o00 == 0u && s00 == OG_MNAV_E00_SZ_OLD && c00 == OG_MNAV_E00_CNT_OLD &&
+    /* Case 3 (Region 3 split) disabled by default after CRASH97 (miss=0x52) until
+     * m7[0x00] owner and 10-bit Viton-HEAD table are verified; keep Case 1 for 8-bit. */
+    if (0 && r00 == 3u && o00 == 0u && s00 == OG_MNAV_E00_SZ_OLD && c00 == OG_MNAV_E00_CNT_OLD &&
         r01 == 4u && o01 == 0u && s01 == OG_MNAV_E01_SZ_OLD && c01 == OG_MNAV_E01_CNT_OLD &&
         r12 == 4u && o12 == OG_MNAV_E12_OFS_OLD && s12 == OG_MNAV_E12_SZ_OLD && c12 == 2u)
     {
@@ -3462,7 +3464,7 @@ static void ogate_devpath_apply(void *priv, int delta)
                 if (r[0x10u / 4u] < th_al) r[0x10u / 4u] = th_al;
                 if (r[0x98u / 4u] == 2176u) r[0x98u / 4u] = th_al;
                 r[0x130u / 4u] = 6048u * 4020u;
-                if (r[0x170u / 4u] == 0x00CC0000u) r[0x170u / 4u] = 8192u * th_al;
+                if (r[0x170u / 4u] == 0x00CC0000u) r[0x170u / 4u] = 6144u * th_al;
             }
             hits++;
         }
