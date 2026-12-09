@@ -1315,6 +1315,37 @@ static void og_dump_prop_lengths_run(void *priv, int delta)
     NotifyBox(3000, "Prop length table written to\nML/LOGS/OGPROBE.LOG");
 }
 
+/* Dry-run report: which properties would ML write, and how often (prop.mode = 3).
+ * Answers "is enabling writes dangerous?" without writing anything. */
+static void og_dump_prop_dryrun(void)
+{
+    extern int prop_dry_stats(uint32_t *ids, int *hits, int max, int *total);
+    extern int prop_write_mode_get(void);
+    uint32_t ids[12];
+    int hits[12];
+    int total = 0;
+    int n = prop_dry_stats(ids, hits, 12, &total);
+    int i;
+
+    og("---- prop dry run ----");
+    og("prop_mode=%d distinct=%d total_attempts=%d", prop_write_mode_get(), n, total);
+    if (prop_write_mode_get() != 3)
+        og("note: prop.mode is not 3, so nothing was recorded as dry-run");
+    for (i = 0; i < n; i++)
+        og("   0x%08X x%d", (unsigned)ids[i], hits[i]);
+    og("---- end ----");
+}
+
+static void og_dump_prop_dryrun_run(void *priv, int delta)
+{
+    (void)priv;
+    (void)delta;
+    og("==== OGPROBE prop dry run #%d ====", og_runs + 1);
+    og_dump_prop_dryrun();
+    og_flush();
+    NotifyBox(3000, "Prop dry run written to\nML/LOGS/OGPROBE.LOG");
+}
+
 static void og_menu_run(void *priv, int delta)
 {
     (void)priv;
@@ -1328,6 +1359,11 @@ static struct menu_entry og_menu[] = {
         .name   = "OG probe dump (read only)",
         .select = og_menu_run,
         .help   = "Dump SensorDriverState state to ML/LOGS/OGPROBE.LOG. Writes nothing.",
+    },
+    {
+        .name   = "Prop dry run (mode 3)",
+        .select = og_dump_prop_dryrun_run,
+        .help   = "List properties ML would write while prop.mode = 3 (nothing is written).",
     },
     {
         .name   = "Prop length table (read only)",
@@ -1360,6 +1396,11 @@ static unsigned int og_init(void)
         og_dump_prop_write_test_run(0, 0);
     if (FIO_GetFileSize("ML/SETTINGS/PROPLEN.RUN", &sz) == 0)
         og_dump_prop_lengths_run(0, 0);
+    if (FIO_GetFileSize("ML/SETTINGS/PROPDRY.RUN", &sz) == 0)
+    {
+        og_dry_armed = 1;
+        og_dump_prop_dryrun_run(0, 0);
+    }
     return 0;
 }
 
