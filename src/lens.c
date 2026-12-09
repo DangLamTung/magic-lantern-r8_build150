@@ -3062,6 +3062,61 @@ int get_bv() {
 int get_ae_state() { return AE_STATE; }
 #endif
 
+#if defined(CONFIG_R8) && !defined(AE_VALUE)
+/* R8 has no LVAE AE_VALUE / AE_STATE (measured on hardware 2026-12-09: the LVAE
+ * dump at 0x00117C00 is identical for ISO 100 and ISO 1600, and the old
+ * CONTROL_BV_TV/AV/ISO guesses are permanently 0). So derive BV from the
+ * exposure triangle ML already tracks; in M mode (where autoexpo runs) that is
+ * the meter-consistent value Canon itself drove the exposure to. */
+int get_bv()
+{
+    if (!lens_info.raw_shutter || !lens_info.raw_aperture || !lens_info.iso_equiv_raw)
+        return 0;   /* exposure triangle not known yet */
+
+    return APEX10_RAW2TV(lens_info.raw_shutter)
+         + APEX10_RAW2AV(lens_info.raw_aperture)
+         - APEX10_RAW2SV(lens_info.iso_equiv_raw)
+         + APEX10_RAW2EC(lens_info.ae);
+}
+#endif
+
+#if defined(CONFIG_R8) && !defined(AE_STATE)
+int get_ae_state()
+{
+    /* Report "AE usable" when live view runs and the exposure triangle is known;
+     * this is exactly the gate autoexpo uses before it sets a program exposure. */
+    return (lv && lens_info.raw_shutter && lens_info.raw_aperture) ? 1 : 0;
+}
+#endif
+
+#if defined(CONFIG_R8) && !defined(FEATURE_EXPO_OVERRIDE)
+/* ---- R8 exposure shims (BV/ISO override path is unavailable on DIGIC X) ----
+ * expo_override_active() == 0 makes ettr take the safe route: lens_set_raw* plus
+ * hdr_set_raw* confirmation, and it clamps movie shutter to 1/30 - all correct
+ * for R8, where the real exposure path is prop_write_int() + lens_raw_to_dx(). */
+int expo_override_active()
+{
+    return 0;
+}
+
+int bv_auto = 0;
+
+void bv_toggle(void *priv, int delta)
+{
+    (void)priv;
+    (void)delta;
+    bv_auto = 0;
+    NotifyBox(2000, "BV override is not available on R8;\nETTR uses property writes.");
+}
+
+#if !defined(FEATURE_EXPO_LOCK)
+void expo_lock_update_value()
+{
+    /* No exposure lock on R8, nothing to remember. */
+}
+#endif
+#endif
+
 #include "lvinfo.h"
 
 static LVINFO_UPDATE_FUNC(clock_update)
