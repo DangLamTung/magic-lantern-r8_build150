@@ -27,15 +27,40 @@ static void afma_wait_ack()
     }
 }
 
+#if defined(CONFIG_R8)
+/* R8: read the 17-byte block straight out of Canon's context. No PROP_HANDLER
+ * is registered at all, so property_list[] stays identical to stock and the
+ * boot-time property table is untouched. */
+static int afma_loaded = 0;
+
+static void afma_sync_from_canon()
+{
+    if (afma_loaded) return;
+    R8_GUI_GetAfMicroAdjustment(afma_buf);
+    afma_loaded = 1;
+}
+
+/* Push our 17-byte mirror back to Canon through its own setter. Canon copies
+ * the block and raises its pending flag; no property write involved. */
+static void afma_push_to_canon()
+{
+    R8_GUI_SetAFMicroAdjustment(afma_buf);
+    afma_ack = 1;
+}
+#else
 PROP_HANDLER(PROP_AFMA)
 {
     if (len != sizeof(afma_buf)) return;
     memcpy(afma_buf, buf, sizeof(afma_buf));
     afma_ack = 1;
 }
+#endif
 
 int get_afma(int mode)
 {
+    #if defined(CONFIG_R8)
+    afma_sync_from_canon();
+    #endif
     if (mode == AFMA_MODE_AUTODETECT) mode = AFMA_MODE;
     
 #ifdef CONFIG_AFMA_WIDE_TELE
@@ -61,6 +86,10 @@ int get_afma(int mode)
 void set_afma(int value, int mode)
 {
     if (ml_shutdown_requested) return;
+
+    #if defined(CONFIG_R8)
+    afma_sync_from_canon();
+    #endif
 
     value = COERCE(value, -AFMA_MAX, AFMA_MAX);
 
@@ -89,21 +118,35 @@ void set_afma(int value, int mode)
     AFMA_MODE = mode & 0xFF;
     
     afma_ack = 0;
+    #if defined(CONFIG_R8)
+    afma_push_to_canon();
+    #else
     prop_request_change(PROP_AFMA, afma_buf, sizeof(afma_buf));
+    #endif
     afma_wait_ack();
 }
 
 void set_afma_mode(int mode)
 {
+    #if defined(CONFIG_R8)
+    afma_sync_from_canon();
+    #endif
     AFMA_MODE = COERCE(mode, 0, 2);
-    
+
     afma_ack = 0;
+    #if defined(CONFIG_R8)
+    afma_push_to_canon();
+    #else
     prop_request_change(PROP_AFMA, afma_buf, sizeof(afma_buf));
+    #endif
     afma_wait_ack();
 }
 
 int get_afma_mode()
 {
+    #if defined(CONFIG_R8)
+    afma_sync_from_canon();
+    #endif
     return AFMA_MODE;
 }
 

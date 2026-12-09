@@ -45,9 +45,9 @@ const uint32_t prop_write_allow[] =
     // PROP_HANDLER(PROP_MOVIE_POWER_SAVE_STANDBY_SETTING) in propvalues.c keeps
     // video_mode_standby_low_res in sync, so a read-back verifies the write.
     PROP_MOVIE_POWER_SAVE_STANDBY_SETTING,
-    // AF micro-adjustment block (17 bytes). Verified: R8's GUI_SetAFMicro-
-    // Adjustment() pushes exactly this property (0x80040027) to Canon.
-    PROP_AFMA,
+    // NOTE: AFMA (0x80040027) is deliberately NOT here. src/afma.c calls
+    // GUI_SetAFMicroAdjustment() @0xE0826776 directly on R8, so no property
+    // write and no PROP_HANDLER registration is needed at all.
 };
 
 // anything not listed above will allow reads but not writes

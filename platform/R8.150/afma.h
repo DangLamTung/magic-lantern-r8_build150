@@ -44,6 +44,19 @@
  * refreshed by PROP_HANDLER(PROP_AFMA) in src/afma.c. */
 extern uint8_t afma_buf[17];
 
+/* --- Direct Canon entry points (verified by disassembly of gang100.bin) -------
+ * GUI_SetAFMicroAdjustment(buf17) @0xE0826776:
+ *     memcpy(ctx+0x98, buf, 17); *(u8*)(ctx+0xA8) = 2; GUI_PushAfmParam(...)
+ * GUI_GetAfMicroAdjustment(buf17)  @0xE08267AE:
+ *     memcpy(buf, ctx+0x98, 17)
+ * with ctx = *(u32*)(*(u32*)0x00015130 + 4).
+ *
+ * Calling these directly means AFMA needs NO property registration and NO
+ * prop_request_change(), so it does not depend on CONFIG_PROP_REQUEST_CHANGE
+ * and cannot disturb Canon's property table at boot. */
+#define R8_GUI_SetAFMicroAdjustment  ((void (*)(const void *))0xE0826776)
+#define R8_GUI_GetAfMicroAdjustment  ((void (*)(void *))0xE08267AE)
+
 #define AFMA_MODE           (afma_buf[1])
 #define AFMA_PER_LENS_WIDE  (afma_buf[2])
 #define AFMA_PER_LENS_TELE  (afma_buf[3])

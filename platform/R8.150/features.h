@@ -56,6 +56,19 @@
  * The power-on block came from the AFMA / PROP_REQUEST_CHANGE content
  * (see the #undef CONFIG_PROP_REQUEST_CHANGE above), not from file size.
  * Re-add overlays one at a time and watch for boot regressions. */
+/* Exposure override: ISO/shutter/aperture via Canon's own LVAE control words
+ * (lens.c: bv_apply_iso -> CONTROL_BV_ISO, bv_apply_tv -> CONTROL_BV_TV,
+ * bv_apply_av -> CONTROL_BV_AV). These are plain RAM writes into Canon's
+ * metering struct, so exposure control works WITHOUT prop_request_change()
+ * and therefore without CONFIG_PROP_REQUEST_CHANGE. */
+/* Exposure override needs the display-gain machinery for its preview shift
+ * (lens.c bv_expsim_shift_try_iso -> #error without it). Display gain is again
+ * a plain RAM write: LVAE_DISP_GAIN (LVAE+0x74). */
+#define FEATURE_LV_DISPLAY_GAIN
+
+#define FEATURE_EXPO_OVERRIDE
+#define FEATURE_EXPO_LOCK
+
 /* ML intervalometer core (src/shoot.c: get_interval_count/time, set_interval_time).
  * Required by the silent, lua, adv_int and ettr modules. */
 #define FEATURE_INTERVALOMETER
