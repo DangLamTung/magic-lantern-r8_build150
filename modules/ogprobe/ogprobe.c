@@ -1155,63 +1155,42 @@ static void og_dump_dual_iso_run(void *priv, int delta)
  * the original value. Everything is logged so a single hardware run answers
  * "did the write reach Canon, or is it still a no-op?".
  */
-static void og_dump_prop_write_test(void)
+static void og_prop_write_one(uint32_t prop, const char *name)
 {
-    /* Try the standby property first; if this body/QEMU does not publish it,
-     * fall back to movie sound record, which is 4 bytes and also whitelisted. */
-    uint32_t prop = 0x800000D8u;      /* PROP_MOVIE_POWER_SAVE_STANDBY_SETTING */
-    og("candidate lens: standby(0x%08X)=%d movie_sound(0x%08X)=%d",
-       (unsigned)prop, prop_len_of(prop),
-       (unsigned)(uint32_t)PROP_MOVIE_SOUND_RECORD,
-       prop_len_of((uint32_t)PROP_MOVIE_SOUND_RECORD));
-    if (prop_len_of(prop) == 0)
-    {
-        og("standby prop unpublished, falling back to movie sound record");
-        prop = (uint32_t)PROP_MOVIE_SOUND_RECORD;   /* 0x205000E on DIGIC X, not 5D2's 0x2050015 */
-    }
-    int orig = -1, val, back = -1;
-    int clen = prop_len_of(prop);
+    int orig = -1, val;
+    int len = prop_len_of(prop);
 
-    og("---- prop write test ----");
+    og("  -- 0x%08X %s (canon_len=%d) --", (unsigned)prop, name, len);
+    if (len <= 0)
     {
-        extern int prop_write_mode_get(void);
-        og("prop=0x%08X write_enabled=%d prop_mode=%d canon_len=%d",
-           (unsigned)prop, prop_write_available(), prop_write_mode_get(),
-           clen);
-    }
-
-    (void)prop_read_int(prop, &orig);
-    og("read before: orig=%d len=%d", orig, clen);
-
-    if (!prop_write_available())
-    {
-        og("result: writes disabled (prop.mode=0 or CONFIG_PROP_REQUEST_CHANGE off) - no-op");
-        og("---- end ----");
+        og("     unpublished on this body -> skipped");
         return;
     }
+    if (!prop_read_int(prop, &orig))
+    {
+        og("     read failed -> skipped");
+        return;
+    }
+    og("     before=%d", orig);
 
     val = (orig == 0) ? 1 : 0;
     if (!prop_write_int(prop, val))
     {
-        og("result: prop_write_int refused (canon_len=%d) - property unpublished here",
-           prop_len_of(prop));
-        og("---- end ----");
+        og("     write refused by ML whitelist (needs prop.mode = 2)");
         return;
     }
-    /* PropMgr applies changes asynchronously, so poll instead of one fixed wait. */
+
     {
         int i, got = 0;
-        for (i = 0; i < 10; i++)
+        for (i = 0; i < 6; i++)
         {
             int again = -1;
-            msleep(200);
-            if (!prop_read_int(prop, &again))
-                continue;
-            if (i == 0)
-                og("poll0: %d", again);
+
+            msleep(150);
+            if (!prop_read_int(prop, &again)) continue;
             if (again == val)
             {
-                og("poll%d: %d (ACCEPTED)", i, again);
+                og("     wrote %d -> %d ACCEPTED (poll %d)", val, again, i);
                 got = 1;
                 break;
             }
@@ -1219,23 +1198,50 @@ static void og_dump_prop_write_test(void)
         if (!got)
         {
             int again = -1;
+
             (void)prop_read_int(prop, &again);
-            og("poll: no change after 2s (last=%d)", again);
+            og("     wrote %d -> read %d IGNORED", val, again);
         }
     }
-
-    (void)prop_read_int(prop, &back);
-    og("wrote %d -> read back %d  (%s)", val, back,
-       (back == val) ? "ACCEPTED" : "IGNORED");
 
     if (orig >= 0)
     {
         int restored = -1;
+
         prop_write_int(prop, orig);
-        msleep(200);
+        msleep(150);
         if (prop_read_int(prop, &restored))
-            og("restored %d -> read back %d", orig, restored);
+            og("     restored to %d", restored);
     }
+}
+
+/* Decides whether ETTR / AutoExpo / adv_int can ever work on this port: all of
+ * them end in prop_request_change() via lens_set_rawiso/rawshutter/rawaperture.
+ * ISO/SHUTTER/APERTURE/AE are in prop_write_allow_extra[], so they are only
+ * writable at prop.mode = 2 (at mode 1 the ML whitelist refuses them itself -
+ * that refusal is reported separately and is not Canon's answer). */
+static void og_dump_prop_write_test(void)
+{
+    extern int prop_write_mode_get(void);
+
+    og("---- prop write test ----");
+    og("write_enabled=%d prop_mode=%d", prop_write_available(), prop_write_mode_get());
+
+    if (!prop_write_available())
+    {
+        og("writes disabled (prop.mode 0 or 3) - nothing tested");
+        og("---- end ----");
+        return;
+    }
+
+    og_prop_write_one(0x800000D8u, "Standby low res");
+    og_prop_write_one(0x80000007u, "ISO");
+    og_prop_write_one(0x80000005u, "SHUTTER");
+    og_prop_write_one(0x80000006u, "APERTURE");
+    og_prop_write_one(0x80000008u, "AE comp");
+    og_prop_write_one(0x80000003u, "Drive mode");
+    og_prop_write_one(0x8000000Eu, "WB kelvin PH");
+    og_prop_write_one(0x8000000Du, "WB mode PH");
     og("---- end ----");
 }
 
@@ -1358,6 +1364,13 @@ static void og_dump_lvae(void)
        lens_info.shutter, lens_info.raw_shutter,
        lens_info.aperture, lens_info.raw_aperture,
        lens_info.ae);
+
+    og("KEY fields (u32, widths taken from the ROM stores):");
+    og("  +0x08 MOV_M_CTRL=0x%08X +0x20 AE_A=0x%08X +0x24 AE_B=0x%08X",
+       (unsigned)RD32(0x00117C08u), (unsigned)RD32(0x00117C20u), (unsigned)RD32(0x00117C24u));
+    og("  +0x28 CONTROL_BV=0x%08X +0x40 BV_CMP=0x%04X +0x74 DISP_GAIN=0x%08X +0x78 AE_C=%u",
+       (unsigned)RD32(0x00117C28u), (int)(*(volatile uint16_t *)(0x00117C40u)),
+       (unsigned)RD32(0x00117C74u), (unsigned)RD32(0x00117C78u));
 
     og("LVAE_STRUCT @0x00117C00 (256B, u16):");
     for (off = 0; off < 256; off += 16)
@@ -1493,7 +1506,7 @@ static struct menu_entry og_menu[] = {
         .help   = "Dump Canon length + value for every property ML wants to write.",
     },
     {
-        .name   = "Prop write test (standby)",
+        .name   = "Prop write test (all)",
         .select = og_dump_prop_write_test_run,
         .help   = "Write PROP_MOVIE_POWER_SAVE_STANDBY_SETTING, read it back, restore.",
         .help2  = "Proves whether CONFIG_PROP_REQUEST_CHANGE actually reaches Canon.",
