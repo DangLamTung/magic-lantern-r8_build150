@@ -50,6 +50,36 @@ const uint32_t prop_write_allow[] =
     // write and no PROP_HANDLER registration is needed at all.
 };
 
+/* Optional write set - OFF at boot, opt-in at runtime with MAGIC.CFG:
+ *     prop.extra = 1
+ *
+ * Rationale: the boot hang was caused by registering handlers for unknown ids,
+ * not by writing, and prop_write_int()/prop_len_of() now take the length from
+ * Canon so a wrong length can no longer assert. Keeping the boot-time write set
+ * to one property and letting the user opt into the rest AFTER boot removes the
+ * remaining risk without giving up ML's controls.
+ *
+ * Every entry below is used by an existing ML feature:
+ *   ISO/SHUTTER/APERTURE/AE   - lens_set_raw*, expo lock, ETTR/AutoExpo
+ *   WB modes/kelvin/custom    - White Balance menu
+ *   DRIVE                     - drive mode menu
+ *   MOVIE_SOUND_RECORD        - mlv_lite H.264 proxy audio toggle
+ */
+const uint32_t prop_write_allow_extra[] =
+{
+    PROP_ISO,
+    PROP_SHUTTER,
+    PROP_APERTURE,
+    PROP_AE,
+    PROP_WB_MODE_LV,
+    PROP_WB_MODE_PH,
+    PROP_WB_KELVIN_LV,
+    PROP_WB_KELVIN_PH,
+    PROP_CUSTOM_WB,
+    PROP_DRIVE,
+    PROP_MOVIE_SOUND_RECORD,
+};
+
 // anything not listed above will allow reads but not writes
 
 #endif

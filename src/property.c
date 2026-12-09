@@ -20,9 +20,10 @@
 #include "property.h"
 #include "bmp.h"
 
-#ifdef CONFIG_DIGIC_678X
+#if defined(CONFIG_DIGIC_678X) || defined(CONFIG_DIGIC_X)
 #include "property_whitelist.h"
 #endif
+#include "config.h"   /* CONFIG_INT("prop.extra", ...) */
 
 extern struct prop_handler _prop_handlers_start[];
 extern struct prop_handler _prop_handlers_end[];
@@ -306,8 +307,22 @@ static void prop_reset_ack(uint32_t property)
 // can limit properties for older cams too, sometimes they special
 // case behaviour, where banning an individual property might be cleaner.
 #if defined(CONFIG_DIGIC_678X) || defined(CONFIG_DIGIC_X)
+/* Runtime opt-in for the wider write set (MAGIC.CFG: prop.extra = 1).
+ * Boot always starts with only prop_write_allow[], so nothing new can run
+ * before the user asks for it. */
+CONFIG_INT("prop.extra", prop_extra_writes, 0);
+
 static int is_prop_allowed(uint32_t property)
 {
+    if (prop_extra_writes)
+    {
+        const uint32_t extra_count =
+            sizeof(prop_write_allow_extra) / sizeof(*prop_write_allow_extra);
+        for (uint32_t i = 0; i < extra_count; i++)
+            if (prop_write_allow_extra[i] == property)
+                return 1;
+    }
+
     for(int32_t i = 0;
         i < (int32_t)(sizeof(prop_write_allow) / sizeof(*prop_write_allow));
         i++)
