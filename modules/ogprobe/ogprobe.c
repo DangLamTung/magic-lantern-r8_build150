@@ -2084,6 +2084,61 @@ static void og_crx_mlv_selftest_run(void *priv, int delta)
     NotifyBox(2500, "CRX MLV streaming selftest done\nML/LOGS/CRX_MLV_T.MLV");
 }
 
+/* CRX ctx snapshot — the 3-point measurement that closes step 2 of
+ * analysis/R8_CRAW_VIDEO_PLAN.md (see R8_CRAW_RE_MAP.md section 42.3).
+ * Press it (a) in Movie LiveView before any still photo, (b) right after one still
+ * photo, (c) back in Movie LiveView. The three blocks answer whether Canon's CRaw
+ * context survives a mode switch, i.e. whether the "reuse" bring-up can work.
+ * Completely read-only. */
+static void og_crx_ctx_snapshot(void)
+{
+    uint32_t ctx = RD32(0x0002BEC4u) & ~0x40000000u;
+
+    og("---- crx ctx snapshot ----");
+    og("state: lv=%d movie=%d recording=%d res=%d fps=%d",
+       lv, is_movie_mode(), RECORDING, video_mode_resolution, video_mode_fps);
+    og("*(0x2BEC4) ctx = 0x%08X   *(0x2BED0) ev = 0x%08X   *(0x2BED8) lock = 0x%08X",
+       (unsigned)ctx, (unsigned)RD32(0x0002BED0u), (unsigned)RD32(0x0002BED8u));
+    if (ctx < 0x4000u || ctx >= 0x3F000000u)
+    {
+        og("  ctx ABSENT -> Canon has not built the CRaw context in this state");
+        og("---- end ----");
+        return;
+    }
+    {
+        uint32_t table = RD32(ctx + 0x28u) & ~0x40000000u;
+        int cur = (int)RD8(ctx + 24u);
+        int maxid = (int)RD8(ctx + 26u);
+        og("  ctx[0x28] table = 0x%08X   ctx[24] active_id = %d   ctx[26] max_id = %d",
+           (unsigned)table, cur, maxid);
+        og("  ctx[0x14]=0x%08X ctx[0x1C]=0x%08X ctx[0x30..0x33]=%08X %08X",
+           (unsigned)RD32(ctx + 0x14u), (unsigned)RD32(ctx + 0x1Cu),
+           (unsigned)RD32(ctx + 0x30u), (unsigned)RD32(ctx + 0x34u));
+        if (table >= 0x4000u && table < 0x3F000000u && cur >= 0 && cur < 30)
+        {
+            uint32_t rec = table + (uint32_t)cur * 488u;
+            uint32_t cb = RD32(rec + 0x18Cu);
+            og("  record(active id %d) @0x%08X  mode=0x%02X tiles=0x%02X tile_w=0x%02X count=0x%08X",
+               cur, (unsigned)rec, (unsigned)RD8(rec + 0x1BFu),
+               (unsigned)RD8(rec + 0x1BAu), (unsigned)RD8(rec + 0x1BCu),
+               (unsigned)RD32(rec + 0x1C4u));
+            og("  record+0x18C start cb = 0x%08X  %s",
+               (unsigned)cb, og_crx_ptr_ok(cb) ? "executable" : "not a pointer");
+        }
+    }
+    og("---- end ----");
+}
+
+static void og_crx_ctx_snapshot_run(void *priv, int delta)
+{
+    (void)priv;
+    (void)delta;
+    og("==== OGPROBE crx ctx snapshot #%d  t=%d ms ====", og_runs + 1, (int)get_ms_clock());
+    og_crx_ctx_snapshot();
+    og_flush();
+    NotifyBox(2500, "CRX ctx snapshot written to\nML/LOGS/OGPROBE.LOG");
+}
+
 static void og_crx_dry_run_run(void *priv, int delta)
 {
     (void)priv;
@@ -2300,6 +2355,11 @@ static struct menu_entry og_menu[] = {
         .help   = "Write a real MLV with CRX-class frames; verify with tools/crx_pack.py dump.",
     },
     {
+        .name   = "CRX ctx snapshot",
+        .select = og_crx_ctx_snapshot_run,
+        .help   = "3-point test: movie LV / after 1 still photo / back in movie LV.",
+    },
+    {
         .name   = "CRX encode dry-run",
         .select = og_crx_dry_run_run,
         .help   = "Resolve + validate the one-frame CRX encode path; calls nothing.",
@@ -2344,6 +2404,8 @@ static unsigned int og_init(void)
         og_dump_dual_iso_run(0, 0);
     if (FIO_GetFileSize("ML/SETTINGS/OGPROBE_CRX.RUN", &sz) == 0)
         og_dump_crx_run(0, 0);
+    if (FIO_GetFileSize("ML/SETTINGS/CRAWCTX.RUN", &sz) == 0)
+        og_crx_ctx_snapshot_run(0, 0);
     if (FIO_GetFileSize("ML/SETTINGS/OGPROBE_CRXDRY.RUN", &sz) == 0)
         og_crx_dry_run_run(0, 0);
     if (FIO_GetFileSize("ML/SETTINGS/OGPROBE_MLV.RUN", &sz) == 0)
