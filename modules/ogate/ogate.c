@@ -5033,8 +5033,9 @@ static unsigned int ogate_init(void)
 
 static unsigned int ogate_deinit(void)
 {
-    /* Never yank ROM/RAM patches out from under an active H.264 recording on power-off. */
-    if (RECORDING) return 0;
+    /* Never yank 64 ROM/RAM patches out from under an active recording or live
+     * Movie sensor stream on power-off (causes crash on shutdown; power-off resets RAM/MMU). */
+    if (RECORDING || (is_movie_mode() && lv)) return 0;
     if (og_applied || og_tbl_applied || og_pbidx_applied || og_enccls_applied ||
         og_imgh_applied || og_senwin_applied || og_lvl_applied || og_scaler_applied ||
         og_encsz_applied || og_live_applied || og_enclive_applied || og_orcap_applied ||
