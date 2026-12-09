@@ -2790,36 +2790,12 @@ static const struct og_ae_cell og_r8_timing_cells[4] = {
     { 0xE138DF18u, 0x2DA60000u, 0x32280000u }, /* T6 col13 fps2: 11686 -> 12840 us */
     { 0xE138DF1Cu, 0x2DA62DA6u, 0x32283228u }, /* T6 col13 fps3/4: 11686 -> 12840 us */
 };
-static const struct og_ae_cell og_r8_hfr_col6_cells[27] = {
-    { 0xE1393CB4u, 6u,          3u          }, /* col6 slot 6 (3496) -> factory slot 3 (6192x4120 @10.84ms) */
-    { 0xE138D55Cu, 0x000001D2u, 0x00000424u }, /* col6 T2 RO_HD 60p: 466 -> 1060 */
-    { 0xE138D560u, 0x000001D2u, 0x00000424u }, /* col6 T2 RO_HD 50p/30p: 466 -> 1060 */
-    { 0xE138D7A0u, 0x000000A9u, 0x000000A8u }, /* col6 T3 START 60p: 169 -> 168 (slot3 exact) */
-    { 0xE138D7A4u, 0x000000A9u, 0x000000A8u }, /* col6 T3 START 50p: 169 -> 168 (slot3 exact) */
-    { 0xE138D9E4u, 0x0000031Eu, 0x0000031Fu }, /* col6 T4 HTOTAL 60p: 798 -> 799 (slot3 exact) */
-    { 0xE138D9E8u, 0x0000031Eu, 0x0000031Fu }, /* col6 T4 HTOTAL 50p: 798 -> 799 (slot3 exact) */
-    { 0xE138DE6Cu, 0x0000192Cu, 0x00002A5Bu }, /* col6 T6 RO_US 60p: 6444 -> 10843 us */
-    { 0xE138DE70u, 0x0000192Cu, 0x00002A5Bu }, /* col6 T6 RO_US 50p/30p: 6444 -> 10843 us */
-    /* Remaining 3 Prima slot-3 TBBs (RawPro/ShadingItg/ObInteg -> fixes miss=0x16): */
-    { 0xE0C45F60u, 0x04040404u, 0x04042804u }, /* slot3 @0xE0C45F61 (tbb 0xE0C45F5A) */
-    { 0xE0CC7E24u, 0x3A3A3A20u, 0x203A3A20u }, /* slot3 @0xE0CC7E27 (tbb 0xE0CC7E20) */
-    { 0xE0CD614Cu, 0x0B0B0B0Du, 0x0D0B0B0Du }, /* slot3 @0xE0CD614F (tbb 0xE0CD6148) */
-    /* All 15 ImageSequenceLv.c TBB [pc, slot] tables (3 MMU pages 0xE0CAB..0xE0CAD): allow slot 3 == slot 0/6 */
-    { 0xE0CABC60u, 0x0C0C0C06u, 0x060C0C06u }, /* slot3 @0xE0CABC63 */
-    { 0xE0CABCC0u, 0x16161610u, 0x10161610u }, /* slot3 @0xE0CABCC3 */
-    { 0xE0CABFB4u, 0x0C0C0C0Cu, 0x0C0C060Cu }, /* slot3 @0xE0CABFB5 */
-    { 0xE0CAC23Cu, 0x0C0C0C06u, 0x060C0C06u }, /* slot3 @0xE0CAC23F */
-    { 0xE0CAC29Cu, 0x16161610u, 0x10161610u }, /* slot3 @0xE0CAC29F */
-    { 0xE0CAC534u, 0x0C0C0C0Cu, 0x0C0C060Cu }, /* slot3 @0xE0CAC535 */
-    { 0xE0CACB50u, 0x0C0C0C06u, 0x060C0C06u }, /* slot3 @0xE0CACB53 */
-    { 0xE0CACBB4u, 0x16161616u, 0x16161016u }, /* slot3 @0xE0CACBB5 */
-    { 0xE0CACDE4u, 0x1D1D1D06u, 0x061D1D06u }, /* slot3 @0xE0CACDE7 */
-    { 0xE0CAD664u, 0x0C0C0C0Cu, 0x0C0C060Cu }, /* slot3 @0xE0CAD665 */
-    { 0xE0CAD6F4u, 0x16161610u, 0x10161610u }, /* slot3 @0xE0CAD6F7 */
-    { 0xE0CAD928u, 0x0C0C0C0Cu, 0x0C0C060Cu }, /* slot3 @0xE0CAD929 */
-    { 0xE0CADC14u, 0x0C0C0C06u, 0x060C0C06u }, /* slot3 @0xE0CADC17 */
-    { 0xE0CADC70u, 0x16161616u, 0x16161016u }, /* slot3 @0xE0CADC71 */
-    { 0xE0CADEA4u, 0x0C0C0C0Cu, 0x0C0C060Cu }, /* slot3 @0xE0CADEA5 */
+static const struct og_ae_cell og_r8_hfr_col6_cells[5] = {
+    { 0xE1393CB4u, 6u,          0u          }, /* col6 slot 6 -> proven factory slot 0 (6192x4120 @18.28ms < 20ms 50p!) */
+    { 0xE138D55Cu, 0x000001D2u, 0x00000814u }, /* col6 T2 RO_HD: 466 -> 2068 (slot0 exact, < T0=2257!) */
+    { 0xE138D560u, 0x000001D2u, 0x00000814u }, /* col6 T2 RO_HD: 466 -> 2068 (slot0 exact) */
+    { 0xE138DE6Cu, 0x0000192Cu, 0x00004769u }, /* col6 T6 RO_US: 6444 -> 18281 us (slot0 exact) */
+    { 0xE138DE70u, 0x0000192Cu, 0x00004769u }, /* col6 T6 RO_US: 6444 -> 18281 us (slot0 exact) */
 };
 static uint32_t og_timing_paddrs[40];
 static int og_timing_np;
@@ -2856,17 +2832,12 @@ static void ogate_timing_apply(void *priv, int delta)
     {
         if (og_allow_hfr)
         {
-            int hfr_n1 = 0, hfr_res1 = 0, hfr_n2 = 0, hfr_res2 = 0;
-            int hrc1 = ogate_apply_cells(&og_r8_hfr_col6_cells[0], 12, "ogate col6->slot3 + Prima TBBs",
-                                         &og_timing_paddrs[og_timing_np], &hfr_n1, &hfr_res1, 0);
-            if (hrc1 == E_PATCH_OK) og_timing_np += hfr_n1;
-            int hrc2 = (hrc1 == E_PATCH_OK)
-                     ? ogate_apply_cells(&og_r8_hfr_col6_cells[12], 15, "ogate ImageSeqLv slot3 TBBs",
-                                         &og_timing_paddrs[og_timing_np], &hfr_n2, &hfr_res2, 0)
-                     : -1;
-            if (hrc2 == E_PATCH_OK) og_timing_np += hfr_n2;
-            snprintf(b, sizeof(b), "timing: col6->slot3 50/60p rc1=%d(res=%d,n=%d) rc2=%d(res=%d,n=%d)\n",
-                     hrc1, hfr_res1, hfr_n1, hrc2, hfr_res2, hfr_n2);
+            int hfr_n = 0, hfr_res = 0;
+            int hrc = ogate_apply_cells(og_r8_hfr_col6_cells, 5, "ogate col6->slot0 50p timing",
+                                        &og_timing_paddrs[og_timing_np], &hfr_n, &hfr_res, 0);
+            if (hrc == E_PATCH_OK) og_timing_np += hfr_n;
+            snprintf(b, sizeof(b), "timing: col6->slot0 50p rc=%d(res=%d,n=%d)\n",
+                     hrc, hfr_res, hfr_n);
             ogate_log(b);
         }
         og_timing_applied = 1;
@@ -4896,9 +4867,9 @@ static struct menu_entry ogate_top_menu[] = {
                 .help   = "1-click 3840x2560 8-bit H.264 & 10-bit 4:2:2 HEVC (C-Log3/PQ).",
             },
             {
-                .name   = "Enable Open Gate 50/60p (exp)",
+                .name   = "Enable Open Gate 50p (exp)",
                 .select = ogate_apply_og32_hfr,
-                .help   = "3840x2560 50/60p: col6->slot3 (10.84ms) + H264/HEVC L6.1.",
+                .help   = "3840x2560 50p (8/10-bit): col6->slot0 (18.28ms < 20ms) + L6.1.",
             },
             {
                 .name   = "Disable / Revert all",
