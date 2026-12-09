@@ -1580,6 +1580,46 @@ static void og_dump_raw_path(void)
         return;
     }
 
+    /* Live encoder config built by the movie setup routine (0xE014AF60..):
+     *   movie ctx 0x16E18 -> *(ctx+4) -> cfg = *(obj+0x210)
+     * Object layout (from the OrcaDSInit dump 0xE017DB1C):
+     *   +0x00 InputMode  +0x04 InputBitDepth  +0x08 InputColorFormat  +0x0C DmacPort
+     *   +0x1C ResizeMode +0x34 ZoomType       +0x38 PprchMode
+     * Reading this in 8-bit vs 10-bit (HDR PQ / C-Log3) shows where the switch is.
+     */
+    {
+        uint32_t mctx = 0x00016E18u;
+        uint32_t obj = RD32(mctx + 4) & ~0x40000000u;
+        og("movie ctx 0x%08X -> obj=0x%08X", (unsigned)mctx, (unsigned)obj);
+        if (obj >= 0x4000u && obj < 0x3F000000u)
+        {
+            uint32_t cfg = RD32(obj + 0x210) & ~0x40000000u;
+            og("  enc cfg = *(obj+0x210) = 0x%08X", (unsigned)cfg);
+            if (cfg >= 0x4000u && cfg < 0x3F000000u)
+            {
+                og("  cfg: InputMode=%d InputBitDepth=%d InputColorFormat=%d DmacPort=%d",
+                   (int)RD32(cfg + 0x00), (int)RD32(cfg + 0x04),
+                   (int)RD32(cfg + 0x08), (int)RD32(cfg + 0x0C));
+                og("  cfg: ResizeMode=%d ZoomType=0x%08X PprchMode=%d",
+                   (int)RD32(cfg + 0x1C), (unsigned)RD32(cfg + 0x34),
+                   (int)RD32(cfg + 0x38));
+                og("  cfg raw +0x00: %08X %08X %08X %08X",
+                   (unsigned)RD32(cfg + 0x00), (unsigned)RD32(cfg + 0x04),
+                   (unsigned)RD32(cfg + 0x08), (unsigned)RD32(cfg + 0x0C));
+            }
+        }
+        og("ISP global 0x00017960: %08X %08X %08X %08X",
+           (unsigned)RD32(0x00017960u), (unsigned)RD32(0x00017964u),
+           (unsigned)RD32(0x00017968u), (unsigned)RD32(0x0001796Cu));
+    }
+
+    /* MEM1 as Canon itself reports it (getter used by Isp RawProCBR). */
+    {
+        typedef int (*mem1_get_t)(int);
+        og("MEM1 via 0xE08488AC(1) = 0x%08X",
+           (unsigned)((mem1_get_t)(0xE08488ACu | 1u))(1));
+    }
+
     {
         typedef void (*set_mem1_t)(unsigned lo, unsigned hi);
         unsigned saved_lo = lo, saved_hi = hi;
