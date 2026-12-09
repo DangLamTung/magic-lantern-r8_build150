@@ -2790,12 +2790,13 @@ static const struct og_ae_cell og_r8_timing_cells[4] = {
     { 0xE138DF18u, 0x2DA60000u, 0x32280000u }, /* T6 col13 fps2: 11686 -> 12840 us */
     { 0xE138DF1Cu, 0x2DA62DA6u, 0x32283228u }, /* T6 col13 fps3/4: 11686 -> 12840 us */
 };
-static const struct og_ae_cell og_r8_hfr_col6_cells[4] = {
-    /* Keep native video slot 6 (zero TBB hacks!), expand slot 6 via sblob (3496->4120, 1207 HD, ~17.83ms) */
-    { 0xE138D55Cu, 0x000001D2u, 0x0000044Cu }, /* col6 T2 RO_HD 60p: 466 -> 1100 (< T0=1128) */
-    { 0xE138D560u, 0x000001D2u, 0x000004D8u }, /* col6 T2 RO_HD 50p: 466 -> 1240 */
-    { 0xE138DE6Cu, 0x0000192Cu, 0x000045ECu }, /* col6 T6 RO_US 60p: 6444 -> 17900 us */
-    { 0xE138DE70u, 0x0000192Cu, 0x000045ECu }, /* col6 T6 RO_US 50p: 6444 -> 17900 us */
+static const struct og_ae_cell og_r8_hfr_col6_cells[5] = {
+    /* Native slot 6 + sblob (4120 rows = 1207 HD): T0=1260 > T2=1240 > 1207 kills miss=0x12! */
+    { 0xE138D0D4u, 0x00000468u, 0x000004ECu }, /* col6 T0 VTOTAL fps0: 1128 -> 1260 (> T2=1240) */
+    { 0xE138D55Cu, 0x000001D2u, 0x000004D8u }, /* col6 T2 RO_HD  fps0: 466  -> 1240 (> sblob 1207!) */
+    { 0xE138D560u, 0x000001D2u, 0x000004D8u }, /* col6 T2 RO_HD  fps2: 466  -> 1240 */
+    { 0xE138DE6Cu, 0x0000192Cu, 0x000045ECu }, /* col6 T6 RO_US  fps0: 6444 -> 17900 us */
+    { 0xE138DE70u, 0x0000192Cu, 0x000045ECu }, /* col6 T6 RO_US  fps2: 6444 -> 17900 us */
 };
 static uint32_t og_timing_paddrs[40];
 static int og_timing_np;
@@ -2833,7 +2834,7 @@ static void ogate_timing_apply(void *priv, int delta)
         if (og_allow_hfr)
         {
             int hfr_n = 0, hfr_res = 0;
-            int hrc = ogate_apply_cells(og_r8_hfr_col6_cells, 4, "ogate col6 sblob 50/60p timing",
+            int hrc = ogate_apply_cells(og_r8_hfr_col6_cells, 5, "ogate col6 sblob 50/60p timing",
                                         &og_timing_paddrs[og_timing_np], &hfr_n, &hfr_res, 0);
             if (hrc == E_PATCH_OK) og_timing_np += hfr_n;
             snprintf(b, sizeof(b), "timing: col6 sblob 50/60p rc=%d(res=%d,n=%d)\n",
