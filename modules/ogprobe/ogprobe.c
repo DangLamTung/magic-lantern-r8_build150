@@ -1242,7 +1242,7 @@ static void og_dump_prop_write_test(void)
 
     og_prop_write_one(0x800000D8u, "Standby low res", 0, 1);
     og_prop_write_one(0x8000000Eu, "WB kelvin PH", 5200, 4800);
-    og_prop_write_one(0x80000007u, "ISO (100/200)", 72, 80);
+    og_prop_write_one(0x80000007u, "ISO (100/200 dx)", 3840, 4608);
     og_prop_write_one(0x80000003u, "Drive mode", 0, 1);
     og("---- end ----");
 }
@@ -1564,21 +1564,7 @@ static void og_dump_raw_path(void)
                (int)(*(volatile uint16_t *)(p + 0x2Cu)));
     }
 
-    {
-        extern int raw_lv_is_enabled(void);
-        if (RECORDING || raw_lv_is_enabled())
-        {
-            og("  (recording or RAW LV active -> write test skipped)");
-            og("---- end ----");
-            return;
-        }
-    }
-    if (0)
-    {
-        og("  (recording or RAW LV active -> write test skipped)");
-        og("---- end ----");
-        return;
-    }
+    /* 100% read-only: safe in Photo, Movie, RAW LV, and Recording. */
 
     /* Live encoder config built by the movie setup routine (0xE014AF60..):
      *   movie ctx 0x16E18 -> *(ctx+4) -> cfg = *(obj+0x210)
@@ -1681,27 +1667,9 @@ static void og_dump_raw_path(void)
            (unsigned)((mem1_get_t)(0xE08488ACu | 1u))(1));
     }
 
-    {
-        typedef void (*set_mem1_t)(unsigned lo, unsigned hi);
-        unsigned saved_lo = lo, saved_hi = hi;
-
-        ((set_mem1_t)(0xE02F8D3Eu | 1u))(0x0BAD0001u, 0x0000000Au);
-        lo = RD32(ctx + 0x30);
-        hi = RD32(ctx + 0x34);
-        og("  set via IMAGER_SaveRawWithMem1Addr -> 0x%08X:%08X (%s)",
-           (unsigned)lo, (unsigned)hi,
-           (lo == 0x0BAD0001u && hi == 0x0000000Au) ? "WRITABLE" : "UNEXPECTED");
-
-        if (saved_lo == 0 && saved_hi == 0)
-            ((void (*)(void))(0xE035E732u | 1u))();
-        else
-            ((set_mem1_t)(0xE02F8D3Eu | 1u))(saved_lo, saved_hi);
-
-        lo = RD32(ctx + 0x30);
-        hi = RD32(ctx + 0x34);
-        og("  restored -> 0x%08X:%08X (%s)", (unsigned)lo, (unsigned)hi,
-           (lo == saved_lo && hi == saved_hi) ? "OK" : "MISMATCH");
-    }
+    /* NOTE: Do NOT call IMAGER_SaveRawWithMem1Addr(0xE02F8D3E) with a sentinel
+     * address here: disassembly shows it posts event #5 to IMAGER SM (0xE0845720),
+     * which can trigger DMA to an invalid address. Read-only dump only. */
     og("---- end ----");
 }
 
@@ -1753,7 +1721,7 @@ static struct menu_entry og_menu[] = {
     {
         .name   = "RAW path probe",
         .select = og_dump_raw_path_run,
-        .help   = "Dump IMAGER ctx 0x8818 Mem1 addr and verify it is writable.",
+        .help   = "Read-only dump: IMAGER Mem1, Mem1 desc, enc cfg, 8/10-bit flags.",
         .help2  = "Mem1 addr = where Canon DMAs RAW frames (0xE02F8D3E).",
     },
     {
