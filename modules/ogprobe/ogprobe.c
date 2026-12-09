@@ -1340,6 +1340,134 @@ static void og_dump_prop_dryrun_run(void *priv, int delta)
     NotifyBox(3000, "Prop dry run written to\nML/LOGS/OGPROBE.LOG");
 }
 
+/* LVAE / AE struct probe (READ ONLY) - for ETTR & AutoExpo port.
+ *
+ * Run once at ISO 100 / EV 0, then change ISO, shutter, or EV comp (+1) and
+ * run again. Diffing the two 256-byte LVAE_STRUCT (0x00117C00) dumps pinpoints
+ * the exact R8 1.5.0 offsets for CONTROL_BV, CONTROL_BV_TV/AV/ISO, AE_VALUE,
+ * AE_STATE, and LVAE_DISP_GAIN without touching RAM.
+ */
+static void og_dump_lvae(void)
+{
+    int off;
+
+    og("---- lvae/ae probe ----");
+    og("state: lv=%d movie=%d mode=%d", lv, is_movie_mode(), shooting_mode);
+    og("lens: iso=%d raw_iso=%d tv=%d raw_tv=%d av=%d raw_av=%d ae=%d",
+       lens_info.iso, lens_info.raw_iso,
+       lens_info.shutter, lens_info.raw_shutter,
+       lens_info.aperture, lens_info.raw_aperture,
+       lens_info.ae);
+
+    og("LVAE_STRUCT @0x00117C00 (256B, u16):");
+    for (off = 0; off < 256; off += 16)
+    {
+        uint32_t a = 0x00117C00u + (uint32_t)off;
+        uint16_t h0 = *(volatile uint16_t *)(a + 0);
+        uint16_t h1 = *(volatile uint16_t *)(a + 2);
+        uint16_t h2 = *(volatile uint16_t *)(a + 4);
+        uint16_t h3 = *(volatile uint16_t *)(a + 6);
+        uint16_t h4 = *(volatile uint16_t *)(a + 8);
+        uint16_t h5 = *(volatile uint16_t *)(a + 10);
+        uint16_t h6 = *(volatile uint16_t *)(a + 12);
+        uint16_t h7 = *(volatile uint16_t *)(a + 14);
+        og("  +0x%02X: %04X %04X %04X %04X %04X %04X %04X %04X",
+           off, (int)h0, (int)h1, (int)h2, (int)h3,
+           (int)h4, (int)h5, (int)h6, (int)h7);
+    }
+
+    og("LVAE_ISO_STRUCT @0x00117854 (64B, u16):");
+    for (off = 0; off < 64; off += 16)
+    {
+        uint32_t a = 0x00117854u + (uint32_t)off;
+        uint16_t h0 = *(volatile uint16_t *)(a + 0);
+        uint16_t h1 = *(volatile uint16_t *)(a + 2);
+        uint16_t h2 = *(volatile uint16_t *)(a + 4);
+        uint16_t h3 = *(volatile uint16_t *)(a + 6);
+        uint16_t h4 = *(volatile uint16_t *)(a + 8);
+        uint16_t h5 = *(volatile uint16_t *)(a + 10);
+        uint16_t h6 = *(volatile uint16_t *)(a + 12);
+        uint16_t h7 = *(volatile uint16_t *)(a + 14);
+        og("  +0x%02X: %04X %04X %04X %04X %04X %04X %04X %04X",
+           off, (int)h0, (int)h1, (int)h2, (int)h3,
+           (int)h4, (int)h5, (int)h6, (int)h7);
+    }
+    og("---- end ----");
+}
+
+static void og_dump_lvae_run(void *priv, int delta)
+{
+    (void)priv;
+    (void)delta;
+    og("==== OGPROBE lvae/ae run #%d  t=%d ms ====", og_runs + 1, (int)get_ms_clock());
+    og_dump_lvae();
+    og_flush();
+    NotifyBox(3000, "LVAE/AE probe written to\nML/LOGS/OGPROBE.LOG");
+}
+
+/* Open Gate 10-bit RAM probe (READ ONLY).
+ *
+ * Dumps the ROM Region 0..8 size table (0xE0A2ABCC..0xE0A2ABEC, where Region 3
+ * = 127.31 MB and Region 4 = 77.33 MB) and the live Prima::MemoryNavigator RAM
+ * state at 0x000088BC (128 bytes). Run once in 8-bit 4K and once in 10-bit
+ * HDR PQ to see how Canon lays out Region 3/4 ranges at runtime.
+ */
+static void og_dump_og10_ram(void)
+{
+    int i;
+
+    og("---- og10 ram probe ----");
+    og("state: lv=%d movie=%d uhd=%d standby_lr=%d",
+       lv, is_movie_mode(), video_mode_uhd, video_mode_standby_low_res);
+
+    og("ROM region sizes @0xE0A2ABCC (R0..R8):");
+    for (i = 0; i < 9; i++)
+    {
+        uint32_t a = 0xE0A2ABCCu + (uint32_t)(i * 4);
+        uint32_t sz = RD32(a);
+        og("  R%d @0x%08X = 0x%08X (%d KB)", i, (unsigned)a, (unsigned)sz, (int)(sz >> 10));
+    }
+
+    og("MemoryNavigator RAM @0x000088BC (128B, u32):");
+    for (i = 0; i < 32; i += 4)
+    {
+        uint32_t a = 0x000088BCu + (uint32_t)(i * 4);
+        og("  +0x%02X: %08X %08X %08X %08X",
+           i * 4,
+           (unsigned)RD32(a + 0), (unsigned)RD32(a + 4),
+           (unsigned)RD32(a + 8), (unsigned)RD32(a + 12));
+    }
+
+    /* If the first word at 0x000088BC is a live RAM pointer, inspect its head. */
+    {
+        uint32_t p0 = RD32(0x000088BCu) & ~0x40000000u;
+        if (p0 >= 0x00004000u && p0 < 0x3F000000u && (p0 & 3u) == 0u)
+        {
+            og("MemoryNavigator *0x000088BC -> 0x%08X (64B, u32):", (unsigned)p0);
+            for (i = 0; i < 16; i += 4)
+            {
+                og("  +0x%02X: %08X %08X %08X %08X",
+                   i * 4,
+                   (unsigned)RD32(p0 + (uint32_t)(i * 4) + 0),
+                   (unsigned)RD32(p0 + (uint32_t)(i * 4) + 4),
+                   (unsigned)RD32(p0 + (uint32_t)(i * 4) + 8),
+                   (unsigned)RD32(p0 + (uint32_t)(i * 4) + 12));
+            }
+        }
+    }
+    og("---- end ----");
+}
+
+static void og_dump_og10_ram_run(void *priv, int delta)
+{
+    (void)priv;
+    (void)delta;
+    og("==== OGPROBE og10 ram run #%d  t=%d ms ====", og_runs + 1, (int)get_ms_clock());
+    og_dump_og10_ram();
+    og_flush();
+    NotifyBox(3000, "OG 10-bit RAM probe written to\nML/LOGS/OGPROBE.LOG");
+}
+
 static void og_menu_run(void *priv, int delta)
 {
     (void)priv;
@@ -1369,6 +1497,16 @@ static struct menu_entry og_menu[] = {
         .select = og_dump_prop_write_test_run,
         .help   = "Write PROP_MOVIE_POWER_SAVE_STANDBY_SETTING, read it back, restore.",
         .help2  = "Proves whether CONFIG_PROP_REQUEST_CHANGE actually reaches Canon.",
+    },
+    {
+        .name   = "LVAE / AE probe (ETTR)",
+        .select = og_dump_lvae_run,
+        .help   = "Dump LVAE_STRUCT (0x117C00). Run at EV 0/ISO 100, then EV+1/ISO 400.",
+    },
+    {
+        .name   = "OG 10-bit RAM probe",
+        .select = og_dump_og10_ram_run,
+        .help   = "Dump Region 3/4 table & MemoryNavigator RAM (8-bit vs 10-bit HDR PQ).",
     },
     {
         .name   = "Dual ISO probe (read only)",
