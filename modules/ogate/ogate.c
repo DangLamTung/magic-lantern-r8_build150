@@ -163,6 +163,9 @@ static CONFIG_INT("ogate.aspect", og_aspect, 7);
  * Expands the 16:9 letterbox display rows (0x00022B84 LCD, 0x00022D64 EVF1,
  * 0x00022F44 EVF2) to full 3:2 (900x600 / 1024x682) when Open Gate is ON. */
 static CONFIG_INT("ogate.lvfull", og_lvfull, 1);
+/* Default 0 = keep Canon hardware HIVSHD shading active (prevents yellow cast in LV + MP4).
+ * Set 1 only if vertical shading knots ever misbehave. */
+static CONFIG_INT("ogate.hivshd_byp", og_hivshd_byp, 0);
 /* Optional H.264 level bump (patch #6, experimental, default OFF).
  * 3840x2560 is 38400 macroblocks/frame, above MaxFS 36864 of level 5.1/5.2, so
  * the standard requires level >= 6.0 (MaxFS 139264). Set ogate.lvl to the target
@@ -2845,6 +2848,7 @@ static int      og_hivshd_bypass_patched;
 static void ogate_hivshd_bypass_apply(void)
 {
     char b[120];
+    if (!og_hivshd_byp) { ogate_log("hivshd_bypass: OFF (Canon HIVSHD shading kept active)\n"); return; }
     if (og_hivshd_bypass_patched) return;
     og_hivshd_bypass_orig = *(volatile uint32_t *)(uintptr_t)OG_HIVSHD_BYPASS_RAM;
     *(volatile uint32_t *)(uintptr_t)OG_HIVSHD_BYPASS_RAM = 1u;
@@ -4785,6 +4789,14 @@ static struct menu_entry ogate_top_menu[] = {
                 .max     = 1,
                 .choices = CHOICES("OFF (16:9)", "ON (3:2 full)"),
                 .help    = "Expand LCD/EVF window to full 3:2 when Open Gate is ON.",
+            },
+            {
+                .name    = "HIVSHD bypass",
+                .priv    = &og_hivshd_byp,
+                .min     = 0,
+                .max     = 1,
+                .choices = CHOICES("OFF (natural color)", "ON (bypass shading)"),
+                .help    = "OFF keeps Canon shading active (fixes yellow cast). Set before enabling OG.",
             },
             {
                 .name   = "Widescreen presets",
