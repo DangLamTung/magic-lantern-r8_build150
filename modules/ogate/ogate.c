@@ -4535,7 +4535,23 @@ static void ogate_enable_all(void *priv, int delta)
             return;
         }
     }
-    /* Open Gate 4120-row sensor patch requires full 4K readout, not Standby: Low res. (row=16 slot=9). */
+    /* Open Gate 4120-row sensor patch requires full 4K readout, not Standby: Low res. (row=16 slot=9).
+     * Best-effort: try turning 0x800000D8 OFF via prop_write_int() when property writes are enabled,
+     * wait up to 400 ms for Canon to accept; if it stays ON, refuse safely as before. */
+    if (video_mode_standby_low_res)
+    {
+        extern int prop_write_available(void);
+        extern int prop_write_int(unsigned property, int value);
+        if (prop_write_available() && prop_write_int(0x800000D8u, 0))
+        {
+            int w;
+            for (w = 0; w < 8 && video_mode_standby_low_res; w++)
+                msleep(50);
+            ogate_log(video_mode_standby_low_res
+                      ? "enable-all: auto-off Standby Low res -> IGNORED\n"
+                      : "enable-all: auto-off Standby Low res -> ACCEPTED\n");
+        }
+    }
     if (video_mode_standby_low_res)
     {
         og_apply_pending = 0;

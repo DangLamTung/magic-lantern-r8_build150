@@ -1812,35 +1812,10 @@ static struct menu_entry og_menu[] = {
     },
 };
 
-/* Auto-run the read-only probes once, from a property context (never from
- * MODULE_INIT), because the CRX / IMAGER / OrcaDS contexts only exist after
- * live view has been started. Used by the QEMU harness via ML/SETTINGS/XXX.RUN.
- * PROP_LV_ACTION fires on LV start/stop on DIGIC X (PROP_LV_VIEWTYPE does not
- * exist on this body). */
-static int og_late_ran = 0;
-
-static void og_late_probe(void)
-{
-    uint32_t sz = 0;
-
-    if (og_late_ran || !lv)
-        return;
-
-    og_late_ran = 1;
-    if (FIO_GetFileSize("ML/SETTINGS/CRX.RUN", &sz) == 0)
-        og_dump_crx_run(0, 0);
-    if (FIO_GetFileSize("ML/SETTINGS/RAWPATH.RUN", &sz) == 0)
-        og_dump_raw_path_run(0, 0);
-}
-
-PROP_HANDLER(PROP_LV_ACTION) { og_late_probe(); }
-PROP_HANDLER(PROP_LV_LENS)   { og_late_probe(); }
-
 static unsigned int og_init(void)
 {
     uint32_t sz = 0;
     /* ZERO task_create() in MODULE_INIT. */
-    og("ogprobe init\n");
     menu_add("Debug", og_menu, COUNT(og_menu));
     if (FIO_GetFileSize("ML/SETTINGS/OGPROBE.RUN", &sz) == 0)
         og_probe();
