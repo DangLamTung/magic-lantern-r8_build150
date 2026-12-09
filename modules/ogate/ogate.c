@@ -3598,6 +3598,12 @@ static int ogate_is_row13_mode(uint32_t m)
            m == 54u || m == 88u || m == 89u || m == 92u;
 }
 
+static int ogate_is_row6_mode(uint32_t m)
+{
+    return m == 28u || m == 43u || m == 44u || m == 52u ||
+           m == 55u || m == 91u;
+}
+
 static uint32_t ogate_patch_dafcap_table(uint32_t rom_base, uint32_t *dst, uint32_t cnt)
 {
     uint32_t i, hits = 0;
@@ -3611,6 +3617,10 @@ static uint32_t ogate_patch_dafcap_table(uint32_t rom_base, uint32_t *dst, uint3
             e[1] = 2u;
             e[2] = 6u; /* Hadi=0: 6024x824 matching ImageSequenceParam slot0 col2 */
             hits++;
+        }
+        else if (og_allow_hfr && ogate_is_row6_mode(e[0]) && e[1] == 2u && e[2] == 4u)
+        {
+            e[2] = 6u; /* row 6 (50/60p) -> slot 0 6024x824 matching ImageSequenceParam slot0 col2 */
         }
     }
     return hits;
