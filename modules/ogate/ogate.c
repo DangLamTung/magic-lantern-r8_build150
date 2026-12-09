@@ -2633,6 +2633,13 @@ static const struct og_ae_cell og_r8_enc_m14_cells[2] = {
     { 0xE09030D4u, 0x05940000u, 0x05500000u }, /* M1 image pool: 89.25 -> 85.00 MB (-4.25 MB for M2+M3+M4) */
     { 0xE09030D8u, 0x00015180u, 0x00019000u }, /* M4: 86400 -> 102400 */
 };
+static const struct og_ae_cell og_r8_enc_m14_10b_cells[2] = {
+    { 0xE09030D4u, 0x05940000u, 0x06400000u }, /* M1 10-bit (in Pool 6): 89.25 -> 100.00 MB (4 x 25 MB 4:2:2!) */
+    { 0xE09030D8u, 0x00015180u, 0x00019000u }, /* M4: 86400 -> 102400 */
+};
+static const struct og_ae_cell og_r8_enc_p6_10b_cells[1] = {
+    { 0xE0902CACu, 0x68A8D119u, 0x68A8BF00u }, /* CodecMgr: NOP bit_depth==8 check -> route 10-bit M1 to Pool 6 */
+};
 static const struct og_ae_cell og_r8_enc_h264_cells[12] = {
     { 0xE222996Cu, 51u, 61u }, { 0xE2229974u, 120000u, 142000u }, /* UHD 30p IPB */
     { 0xE222999Cu, 51u, 61u }, { 0xE22299A4u, 120000u, 142000u }, /* UHD 25p IPB */
@@ -2698,6 +2705,7 @@ static void ogate_encpool_apply(void *priv, int delta)
         const struct og_ae_cell *cells = grps[i].cells;
         if (og_10bit_mode && i == 1) cells = og_r8_enc_ring_10b_cells;
         if (og_10bit_mode && i == 2) cells = og_r8_enc_r2_10b_cells;
+        if (og_10bit_mode && i == 5) cells = og_r8_enc_m14_10b_cells;
         rc = ogate_apply_cells(cells, grps[i].count, grps[i].desc,
                                &og_encpool_paddrs[og_encpool_np], &sub_n, &rc_res,
                                grps[i].is_insn);
@@ -2712,6 +2720,13 @@ static void ogate_encpool_apply(void *priv, int delta)
             return;
         }
         og_encpool_np += sub_n;
+    }
+    if (og_10bit_mode)
+    {
+        rc = ogate_apply_cells(og_r8_enc_p6_10b_cells, 1, "ogate 10b M1->Pool6",
+                               &og_encpool_paddrs[og_encpool_np], &sub_n, &rc_res, 1);
+        if (rc == E_PATCH_OK) og_encpool_np += sub_n;
+        else ogate_log("encpool: 10b M1->Pool6 patch failed\n");
     }
     if (og_allow_hfr)
     {
