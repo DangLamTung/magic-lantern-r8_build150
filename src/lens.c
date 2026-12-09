@@ -1584,6 +1584,46 @@ extern int bv_auto;
  * aperture 8 * Av + 8, shutter 8 * Tv + 56, ISO 8 * Sv + 32. */
 #define SHUTTER_DX_BULB (-0x2100)
 
+#if defined(CONFIG_R8)
+/* Inverse of lens_dx_to_raw(): converts an ML raw value (1/8 EV steps) back into
+ * the DIGIC X property unit Canon expects. Needed because prop_set_raw*() below
+ * used to hand ML raw values straight to prop_request_change(), which is wrong on
+ * DIGIC X - the property carries Canon "dx" units (0x300 per stop) and its own
+ * length (ISO 4 bytes, SHUTTER/APERTURE 2 bytes on R8, measured 2026-12-09).
+ *
+ * Verification against hardware values:
+ *   ISO 100  raw 72 + zero 4 -> 0x0F00 ; lens_dx_to_raw(0x0F00,4)  = 72
+ *   ISO 200  raw 80 + zero 4 -> 0x1200 ; lens_dx_to_raw(0x1200,4)  = 80
+ *   Aperture raw 32 + zero 1 -> 0x0900 = 2304 (exactly what R8 reports)
+ */
+static int lens_raw_to_dx(int raw, int zero_stops)
+{
+    static const int steps[][2] = { { 0, 0 }, { 0x100, 3 }, { 0x180, 4 }, { 0x200, 5 }, { 0x300, 8 } };
+    int stops, frac, f = 0, i;
+
+    if (raw <= 0)
+        return 0;
+
+    stops = raw / 8;
+    frac = raw % 8;
+    for (i = 0; i < COUNT(steps); i++)
+    {
+        if (steps[i][1] == frac)
+        {
+            f = steps[i][0];
+            break;
+        }
+    }
+    {
+        int dx = stops * 0x300 + f - zero_stops * 0x300;
+        /* Canon's dx value is unsigned; a negative result means the requested raw
+         * value sits below the scale origin (too fast a shutter / too wide an
+         * aperture) and must not be written. */
+        return dx > 0 ? dx : 0;
+    }
+}
+#endif
+
 /* zero_stops: the classic code for value 0, divided by 8 (aperture 1, shutter 7, ISO 4) */
 static int lens_dx_to_raw(int value, int zero_stops)
 {
@@ -2460,7 +2500,12 @@ static int prop_set_rawaperture(unsigned aperture)
 
     lens_wait_readytotakepic(64);
     aperture = COERCE(aperture, lens_info.raw_aperture_min, lens_info.raw_aperture_max);
+#if defined(CONFIG_R8)
+    /* DIGIC X: APERTURE is 2 bytes of dx units (zero_stops = 1). */
+    (void)prop_write_int(PROP_APERTURE, lens_raw_to_dx(aperture, 1));
+#else
     prop_request_change_wait(PROP_APERTURE, &aperture, 4, 200);
+#endif
     return lens_info.raw_aperture == aperture;
 }
 
@@ -2504,14 +2549,31 @@ static int prop_set_rawshutter(unsigned shutter)
     lens_wait_readytotakepic(64);
 
     int s0 = shutter;
+#if defined(CONFIG_R8)
+    /* DIGIC X: SHUTTER is 2 bytes of dx units (zero_stops = 7). A raw value below
+     * 7 stops of scale has no positive encoding, so refuse instead of writing it. */
+    {
+        int dx = lens_raw_to_dx(shutter, 7);
+        if (dx <= 0)
+            return 0;
+        (void)prop_write_int(PROP_SHUTTER, dx);
+    }
+#else
     prop_request_change_wait( PROP_SHUTTER, &shutter, 4, 100);
+#endif
     
     if (lens_info.raw_shutter != s0 && !(CONTROL_BV && lv))
     {
         /* no confirmation? try set shutter 2 stops away from final value, and back */
         int sx = shutter > 128 ? shutter - 16 : shutter + 16;
+#if defined(CONFIG_R8)
+        (void)prop_write_int(PROP_SHUTTER, lens_raw_to_dx(sx, 7));
+        msleep(20);
+        (void)prop_write_int(PROP_SHUTTER, lens_raw_to_dx(shutter, 7));
+#else
         prop_request_change_wait( PROP_SHUTTER, &sx, 4, 100);
         prop_request_change_wait( PROP_SHUTTER, &shutter, 4, 100);
+#endif
     }
     
     return lens_info.raw_shutter == s0;
@@ -2528,7 +2590,11 @@ static int prop_set_rawshutter_approx(unsigned shutter)
      * 
      * Let's first see what Canon firmware gives us.
      */
+#if defined(CONFIG_R8)
+    (void)prop_write_int(PROP_SHUTTER, lens_raw_to_dx(shutter, 7));
+#else
     prop_request_change_wait( PROP_SHUTTER, &shutter, 4, 100);
+#endif
     int delta = (int)lens_info.raw_shutter - (int)shutter;
     
     if (ABS(delta) == 2)
@@ -2536,7 +2602,11 @@ static int prop_set_rawshutter_approx(unsigned shutter)
         /* if we get a rounding error of 2, try altering the shutter speed by one;
          * it will most likely get it right this time */
         shutter -= SGN(delta);
+#if defined(CONFIG_R8)
+        (void)prop_write_int(PROP_SHUTTER, lens_raw_to_dx(shutter, 7));
+#else
         prop_request_change_wait( PROP_SHUTTER, &shutter, 4, 100);
+#endif
         delta = (int)lens_info.raw_shutter - (int)shutter;
     }
     
@@ -2547,7 +2617,13 @@ static int prop_set_rawiso(unsigned iso)
 {
     lens_wait_readytotakepic(64);
     if (iso) iso = COERCE(iso, MIN_ISO, MAX_ISO); // ISO 100-25600
+#if defined(CONFIG_R8)
+    /* DIGIC X: Canon wants the dx unit (0x300 per stop) and its own length. */
+    if (!prop_write_int(PROP_ISO, lens_raw_to_dx((int)iso, 4)))
+        return 0;
+#else
     prop_request_change_wait( PROP_ISO, &iso, 4, 100);
+#endif
     return lens_info.raw_iso == iso;
 }
 
@@ -2823,6 +2899,47 @@ int lens_set_rawshutter( int shutter )
     #endif
     return ok;
 }
+
+#if defined(CONFIG_R8)
+/* Menu/exposure toggles used by the adv_int module. Kept tiny: each one steps the
+ * current value by 1 stop (8 units in ML's 1/8 EV scale) through the normal
+ * lens_set_raw* path, which on R8 converts to Canon dx units and uses the
+ * property's real length. */
+void iso_toggle(void * priv, int sign)
+{
+    int iso = (int)lens_info.raw_iso;
+
+    (void)priv;
+    if (iso <= 0)
+        iso = MIN_ISO;                 /* Auto ISO -> start from ISO 100 */
+    iso += sign * 8;                   /* 1 stop */
+    lens_set_rawiso(COERCE(iso, MIN_ISO, MAX_ISO));
+}
+
+void shutter_toggle(void * priv, int sign)
+{
+    int tv = (int)lens_info.raw_shutter;
+
+    (void)priv;
+    if (tv <= 0)
+        tv = 96;                       /* unset -> ~1/60s */
+    tv += sign * 8;
+    /* 64 keeps the dx encoding strictly positive (56 is the scale origin and
+     * encodes as 0, which Canon reads as "unset"). */
+    lens_set_rawshutter(COERCE(tv, 64, FASTEST_SHUTTER_SPEED_RAW));
+}
+
+void aperture_toggle(void * priv, int sign)
+{
+    int av = (int)lens_info.raw_aperture;
+
+    (void)priv;
+    if (av <= 0)
+        av = (int)lens_info.raw_aperture_min;
+    av += sign * 8;
+    lens_set_rawaperture(COERCE(av, lens_info.raw_aperture_min, lens_info.raw_aperture_max));
+}
+#endif
 
 int lens_set_ae( int ae )
 {
