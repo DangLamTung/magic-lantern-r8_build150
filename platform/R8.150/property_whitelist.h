@@ -45,6 +45,14 @@ const uint32_t prop_write_allow[] =
     // PROP_HANDLER(PROP_MOVIE_POWER_SAVE_STANDBY_SETTING) in propvalues.c keeps
     // video_mode_standby_low_res in sync, so a read-back verifies the write.
     PROP_MOVIE_POWER_SAVE_STANDBY_SETTING,
+    // H.264 proxy audio on/off (mlv_lite "H.264 proxy"). 4-byte int, only written
+    // from a menu action - never at boot. Kept in the base list so the write path
+    // can be verified end-to-end on hardware and in QEMU.
+    PROP_MOVIE_SOUND_RECORD,
+    // 5D2/QEMU variant of the same setting (0x02050015). Harmless on R8 - the id
+    // is simply not published - but it lets the write path be verified in QEMU,
+    // where only this id exists. Never written unless the user runs the test.
+    0x02050015,
     // NOTE: AFMA (0x80040027) is deliberately NOT here. src/afma.c calls
     // GUI_SetAFMicroAdjustment() @0xE0826776 directly on R8, so no property
     // write and no PROP_HANDLER registration is needed at all.

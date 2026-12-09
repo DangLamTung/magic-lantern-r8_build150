@@ -388,7 +388,9 @@ int prop_write_available(void)
 int prop_write_int(unsigned property, int value)
 {
 #ifdef CONFIG_PROP_REQUEST_CHANGE
-    int clen = prop_get_prop_len((int)property);
+    /* prop_len_of() falls back to Canon's getter, so a property that Canon has
+     * not delivered to ML yet still gets the right length. */
+    int clen = prop_len_of(property);
     uint8_t buf[4];
 
     if (clen <= 0 || clen > 4)
@@ -406,6 +408,37 @@ int prop_write_int(unsigned property, int value)
     return 1;
 #else
     (void)property; (void)value;
+    return 0;
+#endif
+}
+
+/* Read a property value as an int, using Canon's own getter so no PROP_HANDLER
+ * (and therefore no registration) is required. Returns 1 on success.
+ *
+ * 0xE085B5FA = R8 1.5.0 prop_get_value(prop, &ptr, &len) -> rc; it is a
+ * synchronous message to PropMgr (10 s timeout inside) and returns a pointer
+ * into PropMgr's live buffer, so only the first byte/word is copied out. */
+int prop_read_int(unsigned property, int *out)
+{
+#if defined(CONFIG_R8)
+    typedef int (*prop_get_value_t)(uint32_t, void **, uint32_t *);
+    void *data = 0;
+    uint32_t len = 0;
+    int rc;
+
+    if (!out) return 0;
+    rc = ((prop_get_value_t)(0xE085B5FAu | 1u))(property, &data, &len);
+    if (rc != 0 || !data || len == 0)
+        return 0;
+
+    const volatile uint8_t *p = (const volatile uint8_t *)((uint32_t)data & ~0x40000000u);
+    int v = 0;
+    for (uint32_t i = 0; i < len && i < 4; i++)
+        v |= (int)p[i] << (8 * i);
+    *out = v;
+    return 1;
+#else
+    (void)property; (void)out;
     return 0;
 #endif
 }
