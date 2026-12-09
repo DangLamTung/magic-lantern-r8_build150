@@ -2809,7 +2809,7 @@ static void ogate_timing_apply(void *priv, int delta)
     (void)priv;
     (void)delta;
     if (og_timing_applied) return;
-    if (og_slot_mode == 2)
+    if (og_slot_mode == 2 || og_allow_hfr)
     {
         cells = og_r8_timing_cells;
         n = 4;
@@ -2836,7 +2836,7 @@ static void ogate_timing_apply(void *priv, int delta)
             int hrc = ogate_apply_cells(og_r8_hfr_col6_cells, 4, "ogate col6 sblob 50/60p timing",
                                         &og_timing_paddrs[og_timing_np], &hfr_n, &hfr_res, 0);
             if (hrc == E_PATCH_OK) og_timing_np += hfr_n;
-            snprintf(b, sizeof(b), "timing: col6->slot0 50p rc=%d(res=%d,n=%d)\n",
+            snprintf(b, sizeof(b), "timing: col6 sblob 50/60p rc=%d(res=%d,n=%d)\n",
                      hrc, hfr_res, hfr_n);
             ogate_log(b);
         }
