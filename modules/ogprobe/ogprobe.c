@@ -1717,6 +1717,24 @@ static void og_dump_crx(void)
         og("    +0x140: %08X %08X %08X %08X",
            (unsigned)RD32(rec + 0x140), (unsigned)RD32(rec + 0x144),
            (unsigned)RD32(rec + 0x148), (unsigned)RD32(rec + 0x14C));
+        /* The one-frame encode needs the full per-id record: the tile geometry
+         * (+0x1B8..+0x1C7), the status/size words and the start callback at
+         * +0x18C. Dump the whole 488-byte record for the first two usable ids so a
+         * single hardware session yields everything (analysis sections 20, 21, 23.2). */
+        if (shown < 2)
+        {
+            int w;
+            og("    FULL RECORD 0x%08X .. 0x%08X:",
+               (unsigned)rec, (unsigned)(rec + 488u - 1u));
+            for (w = 0; w < 488; w += 16)
+            {
+                og("      +0x%03X: %08X %08X %08X %08X", w,
+                   (unsigned)RD32(rec + (uint32_t)w),
+                   (unsigned)RD32(rec + (uint32_t)w + 4u),
+                   (unsigned)RD32(rec + (uint32_t)w + 8u),
+                   (unsigned)RD32(rec + (uint32_t)w + 12u));
+            }
+        }
         if (++shown >= 8)
             break;
     }
