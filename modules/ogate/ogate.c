@@ -2790,13 +2790,14 @@ static const struct og_ae_cell og_r8_timing_cells[4] = {
     { 0xE138DF18u, 0x2DA60000u, 0x32280000u }, /* T6 col13 fps2: 11686 -> 12840 us */
     { 0xE138DF1Cu, 0x2DA62DA6u, 0x32283228u }, /* T6 col13 fps3/4: 11686 -> 12840 us */
 };
-static const struct og_ae_cell og_r8_hfr_col6_cells[6] = {
+static const struct og_ae_cell og_r8_hfr_col6_cells[7] = {
     { 0xE1393CB4u, 6u,          3u          }, /* col6 slot 6 (3496) -> factory slot 3 (6192x4120 @10.84ms) */
     { 0xE138D55Cu, 0x000001D2u, 0x00000424u }, /* col6 T2 RO_HD 60p: 466 -> 1060 */
     { 0xE138D560u, 0x000001D2u, 0x00000424u }, /* col6 T2 RO_HD 50p/30p: 466 -> 1060 */
     { 0xE138DE6Cu, 0x0000192Cu, 0x00002A5Bu }, /* col6 T6 RO_US 60p: 6444 -> 10843 us */
     { 0xE138DE70u, 0x0000192Cu, 0x00002A5Bu }, /* col6 T6 RO_US 50p/30p: 6444 -> 10843 us */
-    { 0xE0CABC60u, 0x0C0C0C06u, 0x060C0C06u }, /* ImageSequenceLv.c:490 TBB: allow slot 3 -> 0x6090 (same as slot 0/6) */
+    { 0xE0CABC60u, 0x0C0C0C06u, 0x060C0C06u }, /* ImageSequenceLv.c:490 TBB: allow slot 3 -> 0x6090 */
+    { 0xE0CABCC0u, 0x16161610u, 0x10161610u }, /* ImageSequenceLv.c:552 TBB: allow slot 3 -> 0x73e */
 };
 static uint32_t og_timing_paddrs[18];
 static int og_timing_np;
@@ -2834,7 +2835,7 @@ static void ogate_timing_apply(void *priv, int delta)
         if (og_allow_hfr)
         {
             int hfr_n = 0, hfr_res = 0;
-            int hrc = ogate_apply_cells(og_r8_hfr_col6_cells, 6, "ogate col6->slot3 50/60p timing",
+            int hrc = ogate_apply_cells(og_r8_hfr_col6_cells, 7, "ogate col6->slot3 50/60p timing",
                                         &og_timing_paddrs[og_timing_np], &hfr_n, &hfr_res, 0);
             if (hrc == E_PATCH_OK)
             {
@@ -4867,15 +4868,10 @@ static struct menu_entry ogate_top_menu[] = {
         .help   = "4K 3:2 Open Gate (3840x2560) + Live View 3:2 + Playback.",
         .children = (struct menu_entry[]) {
             {
-                .name   = "Enable Open Gate 8-bit (24-30p)",
+                .name   = "Enable Open Gate (8/10-bit 24-30p)",
                 .select = ogate_apply_og32_video,
                 .update = ogate_status_upd,
-                .help   = "1-click 3840x2560 8-bit (24/25/30p), proven Case 1 layout.",
-            },
-            {
-                .name   = "Enable Open Gate 10-bit (Log3/PQ)",
-                .select = ogate_apply_og32_10bit,
-                .help   = "1-click 3840x2560 10-bit (C-Log3 / HDR PQ), HEVC L6.1, R3 intact.",
+                .help   = "1-click 3840x2560 8-bit H.264 & 10-bit 4:2:2 HEVC (C-Log3/PQ).",
             },
             {
                 .name   = "Enable Open Gate 50/60p (exp)",
