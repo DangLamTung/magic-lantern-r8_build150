@@ -1435,6 +1435,51 @@ static void og_dump_og10_ram(void)
     og("state: lv=%d movie=%d uhd=%d standby_lr=%d",
        lv, is_movie_mode(), video_mode_uhd, video_mode_standby_low_res);
 
+    /* HDR PQ / bit depth is NOT visible through any ML variable, so the first
+     * probe version could not tell an 8-bit run from a 10-bit run. Read Canon's
+     * own OrcaDS context instead: the literal at 0xE018206C holds 0x000239F8,
+     * the global the movie encoder initialises (see 0xE0181D48 / 0xE01811B8). */
+    {
+        static const uint32_t orca = 0x000239F8u;
+        og("OrcaDS ctx @0x%08X (bits 0..31 of a 0x80 dump follow):", (unsigned)orca);
+        {
+            int k;
+            for (k = 0; k < 8; k++)
+            {
+                uint32_t a = orca + (uint32_t)(k * 16);
+                og("  +0x%02X: %08X %08X %08X %08X", k * 16,
+                   (unsigned)RD32(a + 0), (unsigned)RD32(a + 4),
+                   (unsigned)RD32(a + 8), (unsigned)RD32(a + 12));
+            }
+        }
+    }
+
+    /* Movie-recording properties around the standby setting: these change when
+     * Canon switches recording quality (e.g. 4K HDR PQ 10-bit). */
+    {
+        static const struct { uint32_t id; const char *what; } mprops[] = {
+            { 0x800000D6u, "movie rec quality A" },
+            { 0x800000D9u, "movie rec quality B" },
+            { 0x800000DAu, "movie rec quality C" },
+            { 0x80050037u, "movie prop 0x80050037" },
+            { 0x800000C7u, "PROP_MOVIE_MODE_DX" },
+        };
+        int k;
+        void *ptr = 0;
+        uint32_t len = 0;
+        og("movie props (prop_get_value 0xE085B5FA):");
+        for (k = 0; k < (int)(sizeof(mprops) / sizeof(mprops[0])); k++)
+        {
+            int val = 0;
+            extern int prop_read_int(unsigned property, int *out);
+            int len2 = prop_len_of(mprops[k].id);
+            int ok = prop_read_int(mprops[k].id, &val);
+            og("  0x%08X len=%d value=%d read=%s %s",
+               (unsigned)mprops[k].id, len2, val, ok ? "ok" : "no", mprops[k].what);
+        }
+        (void)ptr; (void)len;
+    }
+
     og("ROM region sizes @0xE0A2ABCC (R0..R8):");
     for (i = 0; i < 9; i++)
     {
