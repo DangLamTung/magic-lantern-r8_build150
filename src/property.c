@@ -307,14 +307,22 @@ static void prop_reset_ack(uint32_t property)
 // can limit properties for older cams too, sometimes they special
 // case behaviour, where banning an individual property might be cleaner.
 #if defined(CONFIG_DIGIC_678X) || defined(CONFIG_DIGIC_X)
-/* Runtime opt-in for the wider write set (MAGIC.CFG: prop.extra = 1).
- * Boot always starts with only prop_write_allow[], so nothing new can run
- * before the user asks for it. */
+/* Runtime control of the property write set, editable in MAGIC.CFG:
+ *     prop.mode = 0   all writes refused (panic switch - no rebuild needed)
+ *     prop.mode = 1   only prop_write_allow[]                (default, boot-safe)
+ *     prop.mode = 2   prop_write_allow[] + prop_write_allow_extra[]
+ * prop.extra = 1 is kept as a shorthand for prop.mode = 2.
+ * Nothing here can run before Canon's PropMgr is up: the whole set is consulted
+ * only from prop_request_change(), which boot code reaches with mode 1 ids. */
+CONFIG_INT("prop.mode", prop_write_mode, 1);
 CONFIG_INT("prop.extra", prop_extra_writes, 0);
 
 static int is_prop_allowed(uint32_t property)
 {
-    if (prop_extra_writes)
+    if (prop_write_mode <= 0)
+        return 0;
+
+    if (prop_extra_writes || prop_write_mode >= 2)
     {
         const uint32_t extra_count =
             sizeof(prop_write_allow_extra) / sizeof(*prop_write_allow_extra);
@@ -369,7 +377,17 @@ static int is_prop_allowed(uint32_t property)
 int prop_write_available(void)
 {
 #ifdef CONFIG_PROP_REQUEST_CHANGE
-    return 1;
+    return prop_write_mode > 0;
+#else
+    return 0;
+#endif
+}
+
+/* Current write mode (0 = off, 1 = base whitelist, 2 = base + extra). */
+int prop_write_mode_get(void)
+{
+#ifdef CONFIG_PROP_REQUEST_CHANGE
+    return prop_write_mode;
 #else
     return 0;
 #endif

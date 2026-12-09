@@ -718,8 +718,10 @@ int prop_write_int(unsigned property, int value);
 int prop_len_of(unsigned property);
 /* Read a property through Canon's getter (no PROP_HANDLER needed). 1 = ok. */
 int prop_read_int(unsigned property, int *out);
-/* 1 when CONFIG_PROP_REQUEST_CHANGE is compiled in, 0 when writes are no-ops. */
+/* 1 when CONFIG_PROP_REQUEST_CHANGE is compiled in AND prop.mode > 0. */
 int prop_write_available(void);
+/* prop.mode: 0 = all writes off, 1 = base whitelist, 2 = base + extra. */
+int prop_write_mode_get(void);
 
 extern void
 prop_deliver(
