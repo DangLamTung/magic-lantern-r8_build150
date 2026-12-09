@@ -1528,6 +1528,92 @@ static void og_dump_og10_ram_run(void *priv, int delta)
     NotifyBox(3000, "OG 10-bit RAM probe written to\nML/LOGS/OGPROBE.LOG");
 }
 
+/* RAW path probe — verifies the decoded RAW pipeline (analysis/R8_RAW_PATH.md).
+ *
+ * Firmware facts this exercises:
+ *   IMAGER_SaveRawWithMem1Addr(lo, hi) @0xE02F8D3E -> core 0xE035E710
+ *       strd r4, r5, [ctx, #0x30]   with ctx = *(0xE035E988) = 0x00008818
+ *   clear: 0xE035E732 writes 0,0 to ctx+0x30
+ *
+ * ctx+0x30 is the 64-bit Mem1 address Canon DMAs RAW frames into. The probe
+ * dumps it, then proves the field is programmable through Canon's own API and
+ * restores the previous value immediately. Guarded so nothing records during
+ * the test (no DMA can land outside the real buffer).
+ */
+static void og_dump_raw_path(void)
+{
+    const uint32_t ctx = 0x00008818u;
+    uint32_t lo = RD32(ctx + 0x30), hi = RD32(ctx + 0x34);
+    uint32_t lo2 = RD32(ctx + 0x38), hi2 = RD32(ctx + 0x3C);
+
+    og("---- raw path probe ----");
+    {
+        extern int raw_lv_is_enabled(void);
+        og("state: lv=%d movie=%d recording=%d raw_lv=%d",
+           lv, is_movie_mode(), RECORDING, raw_lv_is_enabled());
+    }
+    og("IMAGER ctx @0x%08X: flag(+0x08)=%d", (unsigned)ctx, (int)RD32(ctx + 0x08));
+    og("  +0x30 Mem1  addr = 0x%08X:%08X", (unsigned)lo, (unsigned)hi);
+    og("  +0x38 Mem1  addr2= 0x%08X:%08X", (unsigned)lo2, (unsigned)hi2);
+    {
+        uint32_t p = RD32(0x00107550u) & ~0x40000000u;
+        og("IMAGER obj *(0x107550)=0x%08X", (unsigned)p);
+        if (p >= 0x4000u && p < 0x3F000000u)
+            og("  obj+0x2C ISO code = 0x%04X (%d)",
+               (int)(*(volatile uint16_t *)(p + 0x2Cu)),
+               (int)(*(volatile uint16_t *)(p + 0x2Cu)));
+    }
+
+    {
+        extern int raw_lv_is_enabled(void);
+        if (RECORDING || raw_lv_is_enabled())
+        {
+            og("  (recording or RAW LV active -> write test skipped)");
+            og("---- end ----");
+            return;
+        }
+    }
+    if (0)
+    {
+        og("  (recording or RAW LV active -> write test skipped)");
+        og("---- end ----");
+        return;
+    }
+
+    {
+        typedef void (*set_mem1_t)(unsigned lo, unsigned hi);
+        unsigned saved_lo = lo, saved_hi = hi;
+
+        ((set_mem1_t)(0xE02F8D3Eu | 1u))(0x0BAD0001u, 0x0000000Au);
+        lo = RD32(ctx + 0x30);
+        hi = RD32(ctx + 0x34);
+        og("  set via IMAGER_SaveRawWithMem1Addr -> 0x%08X:%08X (%s)",
+           (unsigned)lo, (unsigned)hi,
+           (lo == 0x0BAD0001u && hi == 0x0000000Au) ? "WRITABLE" : "UNEXPECTED");
+
+        if (saved_lo == 0 && saved_hi == 0)
+            ((void (*)(void))(0xE035E732u | 1u))();
+        else
+            ((set_mem1_t)(0xE02F8D3Eu | 1u))(saved_lo, saved_hi);
+
+        lo = RD32(ctx + 0x30);
+        hi = RD32(ctx + 0x34);
+        og("  restored -> 0x%08X:%08X (%s)", (unsigned)lo, (unsigned)hi,
+           (lo == saved_lo && hi == saved_hi) ? "OK" : "MISMATCH");
+    }
+    og("---- end ----");
+}
+
+static void og_dump_raw_path_run(void *priv, int delta)
+{
+    (void)priv;
+    (void)delta;
+    og("==== OGPROBE raw path run #%d  t=%d ms ====", og_runs + 1, (int)get_ms_clock());
+    og_dump_raw_path();
+    og_flush();
+    NotifyBox(3000, "RAW path probe written to\nML/LOGS/OGPROBE.LOG");
+}
+
 static void og_menu_run(void *priv, int delta)
 {
     (void)priv;
@@ -1562,6 +1648,12 @@ static struct menu_entry og_menu[] = {
         .name   = "LVAE / AE probe (ETTR)",
         .select = og_dump_lvae_run,
         .help   = "Dump LVAE_STRUCT (0x117C00). Run at EV 0/ISO 100, then EV+1/ISO 400.",
+    },
+    {
+        .name   = "RAW path probe",
+        .select = og_dump_raw_path_run,
+        .help   = "Dump IMAGER ctx 0x8818 Mem1 addr and verify it is writable.",
+        .help2  = "Mem1 addr = where Canon DMAs RAW frames (0xE02F8D3E).",
     },
     {
         .name   = "OG 10-bit RAM probe",
