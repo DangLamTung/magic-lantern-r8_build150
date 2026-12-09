@@ -4254,6 +4254,16 @@ static void raw_standby_lowres_select(void *priv, int delta)
         NotifyBox(3000, "Stop recording first");
         return;
     }
+    {
+        /* CONFIG_PROP_REQUEST_CHANGE is off on this port: writing the property
+         * would be a silent no-op, so say so instead of faking the toggle. */
+        extern int prop_write_available(void);
+        if (!prop_write_available())
+        {
+            NotifyBox(4000, "Prop writes disabled in this build\nSet Standby Low res in Canon menu");
+            return;
+        }
+    }
     /* 0 = full readout (FHD 2064x1168 / 4K 6192x3496), 1 = low res (2064x688) */
     *value = COERCE(*value + delta, 0, 1);
     v = *value;

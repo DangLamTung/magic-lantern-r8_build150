@@ -346,6 +346,18 @@ static int is_prop_allowed(uint32_t property)
  * !!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
  */
 
+/* Modules cannot see CONFIG_PROP_REQUEST_CHANGE (it is core-only), so expose its
+ * state at runtime: 0 means prop_request_change() is compiled out and silently
+ * does nothing. UI code must refuse writes instead of pretending they worked. */
+int prop_write_available(void)
+{
+#ifdef CONFIG_PROP_REQUEST_CHANGE
+    return 1;
+#else
+    return 0;
+#endif
+}
+
 void prop_request_change(unsigned property, const void* addr, size_t len)
 {
 #ifdef CONFIG_PROP_REQUEST_CHANGE
