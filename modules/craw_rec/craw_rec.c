@@ -281,8 +281,11 @@ static int craw_enc_bringup(char *why, int why_len)
 
     /* param block at obj+0xF0 (section 37) */
     *(uint32_t *)(obj + CRAW_OBJ_PARAM + 0x00) = 0;        /* +0x00 init word      */
-    *(uint32_t *)(obj + CRAW_OBJ_PARAM + 0x04) = ctxbuf;   /* +0x04 buf ptr (lo)   */
-    *(uint32_t *)(obj + CRAW_OBJ_PARAM + 0x08) = 0;        /* +0x08 buf ptr (hi)   */
+    *(uint32_t *)(obj + CRAW_OBJ_PARAM + 0x04) = ctxbuf;   /* +0x04 buffer base    */
+    /* +0x08 is the buffer SIZE, not a high pointer word: CRaw.c:256 asserts when
+     *     param[0x04] + param[0x08] < ctx[0x28] + 488*max_id
+     * (0xE088D612..0xE088D630). Leaving it 0 is what tripped that assert. */
+    *(uint32_t *)(obj + CRAW_OBJ_PARAM + 0x08) = (uint32_t)(craw_ctxkb * 1024);
     *(uint8_t  *)(obj + CRAW_OBJ_PARAM + 0x0C) = (uint8_t)craw_maxid;
     memcpy(obj + CRAW_OBJ_PARAM + 0x10, craw_cfg20, sizeof(craw_cfg20));
     *(uint32_t *)(obj + CRAW_OBJ_SEL) = 0;                 /* force CRawCreate     */
