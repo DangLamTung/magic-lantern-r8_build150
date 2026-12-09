@@ -1570,6 +1570,96 @@ static void og_dump_og10_ram_run(void *priv, int delta)
     NotifyBox(3000, "OG 10-bit RAM probe written to\nML/LOGS/OGPROBE.LOG");
 }
 
+
+/* Read-only 4K 50/60p live RAM probe: dumps active row/slot, CMOS & DIGIC blob
+ * registers (scanning for 0xD2413064 / 0xD2412B04 / 0x0DA7182F), timing T0..T6,
+ * MemoryNavigator active sub-map, and live enc pairs — zero patches, zero crashes. */
+static void og_dump_hfr_ram(void)
+{
+    uint32_t row  = RD32(0x00016D1Cu);
+    uint32_t slot = (row < 17u) ? RD32(0xE1393C9Cu + row * 4u) : 0xFFFFFFFFu;
+    uint32_t cmos = RD32(0x00009384u);
+    uint32_t dig  = RD32(0x00009388u);
+    uint32_t m    = RD32(0x000088BCu);
+    uint32_t act  = RD32(0x000088C4u);
+    int i;
+
+    og("---- 4K 50/60p RAM probe ----");
+    og("state: lv=%d movie=%d res=%d fps=%d crop=%d row=%u slot=%u",
+       lv, is_movie_mode(), video_mode_resolution, video_mode_fps, video_mode_crop,
+       (unsigned)row, (unsigned)slot);
+    og("sd: %08X %08X %08X %08X  t550=%08X t554=%08X",
+       (unsigned)RD32(0x00016030u), (unsigned)RD32(0x00016034u),
+       (unsigned)RD32(0x00016038u), (unsigned)RD32(0x0001603Cu),
+       (unsigned)RD32(0x00107550u), (unsigned)RD32(0x00107554u));
+    og("orbitram: v0=%08X v1=%08X  mnav=%08X active=%u",
+       (unsigned)RD32(0x000226A0u), (unsigned)RD32(0x000226B0u),
+       (unsigned)m, (unsigned)act);
+    if (row < 17u)
+    {
+        uint32_t t0b = 0xE138D17Cu - 13u * 24u + row * 24u;
+        uint32_t t2b = 0xE138D604u - 13u * 24u + row * 24u;
+        uint32_t t3b = 0xE138D848u - 13u * 24u + row * 24u;
+        uint32_t t4b = 0xE138DA8Cu - 13u * 24u + row * 24u;
+        uint32_t t6b = 0xE138DF14u - 13u * 24u + row * 24u;
+        og("timing row=%u:", (unsigned)row);
+        og("  T0: %08X %08X %08X", (unsigned)RD32(t0b), (unsigned)RD32(t0b+4), (unsigned)RD32(t0b+8));
+        og("  T2: %08X %08X %08X", (unsigned)RD32(t2b), (unsigned)RD32(t2b+4), (unsigned)RD32(t2b+8));
+        og("  T3: %08X %08X %08X", (unsigned)RD32(t3b), (unsigned)RD32(t3b+4), (unsigned)RD32(t3b+8));
+        og("  T4: %08X %08X %08X", (unsigned)RD32(t4b), (unsigned)RD32(t4b+4), (unsigned)RD32(t4b+8));
+        og("  T6: %08X %08X %08X", (unsigned)RD32(t6b), (unsigned)RD32(t6b+4), (unsigned)RD32(t6b+8));
+    }
+    og("blobs: cmos=0x%08X dig=0x%08X", (unsigned)cmos, (unsigned)dig);
+    if (cmos >= 0x40000000u && cmos < 0x50000000u)
+    {
+        og("  cmos +0x4388..+0x43BC:");
+        for (i = 0; i < 14; i += 4)
+            og("    +0x%04X: %08X %08X %08X %08X", 0x4388 + i*4,
+               (unsigned)RD32(cmos + 0x4388u + (uint32_t)i*4u),
+               (unsigned)RD32(cmos + 0x438Cu + (uint32_t)i*4u),
+               (unsigned)RD32(cmos + 0x4390u + (uint32_t)i*4u),
+               (unsigned)RD32(cmos + 0x4394u + (uint32_t)i*4u));
+        /* Scan first 64KB of CMOS blob for 0x03690001 (873 quads = 3496 rows) or other row counts */
+        int chits = 0;
+        for (uint32_t o = 0; o < 0x10000u && chits < 12; o += 4u)
+        {
+            uint32_t v = RD32(cmos + o);
+            if (v == 0x03690001u || v == 0x04050001u || (v & 0xFFFFu) == 0x0DA7u || (v >> 16) == 0x0DA7u)
+            {
+                og("  cmos hit +0x%04X = 0x%08X", (unsigned)o, (unsigned)v);
+                chits++;
+            }
+        }
+    }
+    if (dig >= 0x40000000u && dig < 0x50000000u)
+    {
+        /* Scan first 32KB of DIGIC blob for ALL 0xD2413064 (readout HD) & 0xD2412B04/0C/10 & 0xD2412594/A4! */
+        int dhits = 0;
+        for (uint32_t o = 0; o < 0x8000u && dhits < 24; o += 4u)
+        {
+            uint32_t r = RD32(dig + o);
+            if (r == 0xD2413064u || r == 0xD2412B04u || r == 0xD2412B0Cu ||
+                r == 0xD2412B10u || r == 0xD2412594u || r == 0xD24125A4u)
+            {
+                og("  dig hit +0x%04X: reg=0x%08X val=0x%08X",
+                   (unsigned)o, (unsigned)r, (unsigned)RD32(dig + o + 4u));
+                dhits++;
+            }
+        }
+    }
+    og("---- end ----");
+}
+
+static void og_dump_hfr_ram_run(void *priv, int delta)
+{
+    static int run_no = 0;
+    (void)priv; (void)delta;
+    og("==== OGPROBE 4K 50/60p RAM run #%d  t=%d ms ====", ++run_no, (int)get_ms_clock());
+    og_dump_hfr_ram();
+    og_flush();
+    NotifyBox(3000, "4K 50/60p RAM probe written to\nML/LOGS/OGPROBE.LOG");
+}
+
 /* CRX / CRaw probe — decode verification for the lossless-MLV path.
  *
  * From analysis/R8_CRX_LOSSLESS_RE.md:
@@ -1846,6 +1936,11 @@ static struct menu_entry og_menu[] = {
         .name   = "OG 10-bit RAM probe",
         .select = og_dump_og10_ram_run,
         .help   = "Dump Region 3/4 table & MemoryNavigator RAM (8-bit vs 10-bit HDR PQ).",
+    },
+    {
+        .name   = "4K 50/60p RAM probe",
+        .select = og_dump_hfr_ram_run,
+        .help   = "Read-only dump of live 4K 50/60p row, slot, CMOS/DIGIC blobs & timing.",
     },
     {
         .name   = "Dual ISO probe (read only)",
