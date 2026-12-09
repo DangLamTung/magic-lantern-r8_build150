@@ -1571,6 +1571,16 @@ PROP_HANDLER(PROP_VIDEO_MODE)
     }
 }
 
+static int og_auto_return_lv;
+
+static void ogate_auto_cycle_lv(void)
+{
+    extern void gui_stop_menu(void);
+    gui_stop_menu();
+    msleep(150);
+    fake_simple_button(BGMT_MENU);
+}
+
 static unsigned int ogate_repatch_cbr(unsigned int ctx)
 {
     (void)ctx;
@@ -1590,8 +1600,11 @@ static unsigned int ogate_repatch_cbr(unsigned int ctx)
     }
     if (og_apply_pending && ogate_safe_point())
     {
+        int ret_lv = og_auto_return_lv;
         og_apply_pending = 0;
+        og_auto_return_lv = 0;
         ogate_enable_all(0, 0);
+        if (ret_lv) { msleep(150); fake_simple_button(BGMT_MENU); }
         return 0;
     }
     if (og_sblob_pending && ogate_safe_point())
@@ -1600,8 +1613,11 @@ static unsigned int ogate_repatch_cbr(unsigned int ctx)
         ogate_slot0_apply(0, 0);
     if (og_defer_revert && ogate_safe_point())
     {
+        int ret_lv = og_auto_return_lv;
         og_defer_revert = 0;
+        og_auto_return_lv = 0;
         ogate_revert_impl(1);
+        if (ret_lv) { msleep(150); fake_simple_button(BGMT_MENU); }
         return 0;
     }
     if (og_mnav_applied && ogate_safe_point())
@@ -4147,7 +4163,9 @@ static void ogate_revert_impl(int force_ram)
     if (!force_ram && (og_sblob_applied || og_mnav_applied) && !ogate_safe_point())
     {
         og_defer_revert = 1;
-        ogate_log("revert: deferred until safe point (press MENU or PLAY)\n");
+        og_auto_return_lv = 1;
+        ogate_log("revert: auto-cycling Canon MENU to enter safe point\n");
+        ogate_auto_cycle_lv();
         NotifyBox(5000, "OG revert: press Canon MENU or PLAY once");
         return;
     }
@@ -4632,8 +4650,10 @@ static void ogate_enable_all(void *priv, int delta)
         if (!ogate_safe_point())
         {
             og_apply_pending = 1;
-            ogate_log("enable-all: deferred until safe point (press MENU or PLAY)\n");
-            NotifyBox(5000, "Open Gate ready: press Canon MENU or PLAY once");
+            og_auto_return_lv = 1;
+            ogate_log("enable-all: auto-cycling Canon MENU to enter safe point\n");
+            NotifyBox(2500, "Open Gate: switching sensor...");
+            ogate_auto_cycle_lv();
             return;
         }
     }
