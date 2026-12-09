@@ -2652,7 +2652,17 @@ static const struct og_ae_cell og_r8_enc_hevc_cells[15] = {
     { 0xE222AE3Cu, 51u, 61u }, { 0xE222AE44u, 170000u, 201000u }, /* UHD 24p IPB */
     { 0xE222AE6Cu, 51u, 61u }, { 0xE222AE74u,  85000u, 101000u }, /* UHD 24p IPB Light */
 };
-static uint32_t og_encpool_paddrs[12];
+static const struct og_ae_cell og_r8_enc_hfr_cells[8] = {
+    { 0xE222984Cu, 52u, 61u }, /* H264 UHD 60p IPB 230M */
+    { 0xE222987Cu, 52u, 61u }, /* H264 UHD 50p IPB 230M */
+    { 0xE22298ACu, 52u, 61u }, /* H264 UHD 60p IPB Light 120M */
+    { 0xE22298DCu, 52u, 61u }, /* H264 UHD 50p IPB Light 120M */
+    { 0xE222AC2Cu, 52u, 61u }, /* HEVC UHD 60p IPB 340M */
+    { 0xE222AC5Cu, 52u, 61u }, /* HEVC UHD 50p IPB 340M */
+    { 0xE222AC8Cu, 52u, 61u }, /* HEVC UHD 60p IPB Light 170M */
+    { 0xE222ACBCu, 52u, 61u }, /* HEVC UHD 50p IPB Light 170M */
+};
+static uint32_t og_encpool_paddrs[20];
 static int og_encpool_np;
 
 static void ogate_encpool_apply(void *priv, int delta)
@@ -2703,6 +2713,13 @@ static void ogate_encpool_apply(void *priv, int delta)
         }
         og_encpool_np += sub_n;
     }
+    if (og_allow_hfr)
+    {
+        rc = ogate_apply_cells(og_r8_enc_hfr_cells, 8, "ogate enc HFR 50/60p L6.1",
+                               &og_encpool_paddrs[og_encpool_np], &sub_n, &rc_res, 0);
+        if (rc == E_PATCH_OK) og_encpool_np += sub_n;
+        else ogate_log("encpool: HFR 50/60p L6.1 patch skipped (non-fatal)\n");
+    }
     og_encpool_applied = 1;
     snprintf(b, sizeof(b),
              "encpool apply OK (%d slots): M1..M4/S8..R1/R2/B1/B2/P11 + H264/HEVC L6.1+bps\n",
@@ -2734,7 +2751,14 @@ static const struct og_ae_cell og_r8_timing_cells[4] = {
     { 0xE138DF18u, 0x2DA60000u, 0x32280000u }, /* T6 col13 fps2: 11686 -> 12840 us */
     { 0xE138DF1Cu, 0x2DA62DA6u, 0x32283228u }, /* T6 col13 fps3/4: 11686 -> 12840 us */
 };
-static uint32_t og_timing_paddrs[10];
+static const struct og_ae_cell og_r8_hfr_col6_cells[5] = {
+    { 0xE1393CB4u, 6u,          3u          }, /* col6 slot 6 (3496) -> factory slot 3 (6192x4120 @10.84ms) */
+    { 0xE138D55Cu, 0x000001D2u, 0x00000424u }, /* col6 T2 RO_HD 60p: 466 -> 1060 */
+    { 0xE138D560u, 0x000001D2u, 0x00000424u }, /* col6 T2 RO_HD 50p/30p: 466 -> 1060 */
+    { 0xE138DE6Cu, 0x0000192Cu, 0x00002A5Bu }, /* col6 T6 RO_US 60p: 6444 -> 10843 us */
+    { 0xE138DE70u, 0x0000192Cu, 0x00002A5Bu }, /* col6 T6 RO_US 50p/30p: 6444 -> 10843 us */
+};
+static uint32_t og_timing_paddrs[18];
 static int og_timing_np;
 
 static void ogate_timing_apply(void *priv, int delta)
@@ -2765,7 +2789,25 @@ static void ogate_timing_apply(void *priv, int delta)
              (unsigned)*(volatile uint32_t *)(uintptr_t)0xE138DA94u,
              (unsigned)*(volatile uint32_t *)(uintptr_t)0xE138DF1Cu);
     ogate_log(b);
-    if (rc == E_PATCH_OK) og_timing_applied = 1;
+    if (rc == E_PATCH_OK)
+    {
+        if (og_allow_hfr)
+        {
+            int hfr_n = 0, hfr_res = 0;
+            int hrc = ogate_apply_cells(og_r8_hfr_col6_cells, 5, "ogate col6->slot3 50/60p timing",
+                                        &og_timing_paddrs[og_timing_np], &hfr_n, &hfr_res, 0);
+            if (hrc == E_PATCH_OK)
+            {
+                og_timing_np += hfr_n;
+                ogate_log("timing: col6->slot3 (6192x4120 @10.84ms) 50/60p PATCHED\n");
+            }
+            else
+            {
+                ogate_log("timing: col6->slot3 50/60p patch failed\n");
+            }
+        }
+        og_timing_applied = 1;
+    }
 }
 
 /* Patch #17 (Dot 1 — R6 #4 SAP input + #5 SAP Stages 1/2/6/8 + HIVSHD):
@@ -4789,7 +4831,7 @@ static struct menu_entry ogate_top_menu[] = {
             {
                 .name   = "Enable Open Gate 50/60p (exp)",
                 .select = ogate_apply_og32_hfr,
-                .help   = "Experimental 3840x2560 with fps guard lifted to 50/60p.",
+                .help   = "3840x2560 50/60p: col6->slot3 (10.84ms) + H264/HEVC L6.1.",
             },
             {
                 .name   = "Disable / Revert all",
