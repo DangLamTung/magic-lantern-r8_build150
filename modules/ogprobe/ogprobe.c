@@ -1169,26 +1169,19 @@ static void og_dump_prop_write_test(void)
         og("standby prop unpublished, falling back to movie sound record");
         prop = (uint32_t)PROP_MOVIE_SOUND_RECORD;   /* 0x205000E on DIGIC X, not 5D2's 0x2050015 */
     }
-    if (prop_len_of(prop) == 0)
-    {
-        og("DIGIC X movie-sound id unpublished, falling back to 0x02050015 (test id)");
-        prop = 0x02050015u;
-    }
-    void *data = NULL;
-    uint32_t len = 0;
     int orig = -1, val, back = -1;
+    int clen = prop_len_of(prop);
 
     og("---- prop write test ----");
     {
         extern int prop_write_mode_get(void);
         og("prop=0x%08X write_enabled=%d prop_mode=%d canon_len=%d",
            (unsigned)prop, prop_write_available(), prop_write_mode_get(),
-           prop_len_of(prop));
+           clen);
     }
 
-    if (og_prop_get(prop, &data, &len) == 0 && data && len >= 4)
-        orig = *(int *)((uint32_t)data & ~0x40000000u);
-    og("read before: orig=%d len=%d", orig, (int)len);
+    (void)prop_read_int(prop, &orig);
+    og("read before: orig=%d len=%d", orig, clen);
 
     if (!prop_write_available())
     {
@@ -1231,20 +1224,17 @@ static void og_dump_prop_write_test(void)
         }
     }
 
-    data = NULL; len = 0;
-    if (og_prop_get(prop, &data, &len) == 0 && data && len >= 4)
-        back = *(int *)((uint32_t)data & ~0x40000000u);
+    (void)prop_read_int(prop, &back);
     og("wrote %d -> read back %d  (%s)", val, back,
        (back == val) ? "ACCEPTED" : "IGNORED");
 
     if (orig >= 0)
     {
+        int restored = -1;
         prop_write_int(prop, orig);
         msleep(200);
-        data = NULL; len = 0;
-        if (og_prop_get(prop, &data, &len) == 0 && data && len >= 4)
-            og("restored %d -> read back %d", orig,
-               *(int *)((uint32_t)data & ~0x40000000u));
+        if (prop_read_int(prop, &restored))
+            og("restored %d -> read back %d", orig, restored);
     }
     og("---- end ----");
 }
@@ -1281,7 +1271,7 @@ static void og_dump_prop_lengths(void)
         { 0x8000000Eu, "WB kelvin PH" },
         { 0x02020000u, "Custom WB" },
         { 0x80000003u, "Drive mode" },
-        { 0x02050015u, "Movie sound record" },
+        { (uint32_t)PROP_MOVIE_SOUND_RECORD, "Movie sound record" },
     };
     int i;
     extern int prop_read_int(unsigned property, int *out);
@@ -1289,8 +1279,12 @@ static void og_dump_prop_lengths(void)
 
     {
         extern int prop_write_mode_get(void);
+        extern int prop_registered_count(void);
+        extern int prop_handler_count(void);
         og("---- prop length table ----");
-        og("write_enabled=%d prop_mode=%d", prop_write_available(), prop_write_mode_get());
+        og("write_enabled=%d prop_mode=%d registered=%d handlers=%d",
+           prop_write_available(), prop_write_mode_get(),
+           prop_registered_count(), prop_handler_count());
     }
     for (i = 0; i < (int)(sizeof(items) / sizeof(items[0])); i++)
     {
@@ -1392,15 +1386,9 @@ static unsigned int og_init(void)
         og_probe();
     if (FIO_GetFileSize("ML/SETTINGS/DUALISO_PROBE.RUN", &sz) == 0)
         og_dump_dual_iso_run(0, 0);
-    if (FIO_GetFileSize("ML/SETTINGS/PROPPROBE.RUN", &sz) == 0)
-        og_dump_prop_write_test_run(0, 0);
-    if (FIO_GetFileSize("ML/SETTINGS/PROPLEN.RUN", &sz) == 0)
-        og_dump_prop_lengths_run(0, 0);
-    if (FIO_GetFileSize("ML/SETTINGS/PROPDRY.RUN", &sz) == 0)
-    {
-        og_dry_armed = 1;
-        og_dump_prop_dryrun_run(0, 0);
-    }
+    /* Prop probes (length table / write test / dry run) are intentionally
+     * menu-only: running 2s msleep + sync PropMgr calls + FIO inside MODULE_INIT
+     * while lv == 1 risks R8 INT-10h (Prima::SensorDriverState.c:2858). */
     return 0;
 }
 

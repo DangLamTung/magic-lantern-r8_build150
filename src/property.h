@@ -723,6 +723,10 @@ int prop_write_available(void);
 /* prop.mode: 0 = all writes off, 1 = base whitelist, 2 = base + extra,
  * 3 = dry run (refuse everything, but record what would have been written). */
 int prop_write_mode_get(void);
+/* Registry sizes (for the probes / regression checks). */
+int prop_registered_count(void);
+int prop_handler_count(void);
+
 /* Dry-run snapshot; returns number of distinct ids recorded. */
 int prop_dry_stats(uint32_t *ids, int *hits, int max, int *total);
 
