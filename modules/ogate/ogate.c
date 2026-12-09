@@ -3227,6 +3227,16 @@ static void ogate_sblob_rollback(int did_imgh, int did_ae, int did_timing,
 #define OG_MNAV_E12_OFS_NEW 0x01E00000u
 #define OG_MNAV_E12_SZ_OLD  0x0138A980u
 #define OG_MNAV_E12_SZ_NEW  0x017A0000u
+/* 10-bit Open Gate (Case 3, verified 2026-12-09 on R8 1.5.0 m7 dump):
+ *   m7[0x00] = {reg=3, ofs=0x00000000, sz=0x02A70000, cnt=3} (127.31M = 100% R3)
+ * Lower m7[0x00].cnt 3 -> 2 (frees 42.44M at R3+0x054E0000), move m7[0x01] (YUV)
+ * to {reg=3, ofs=0x054E0000, sz=0x01500000 (21.0M), cnt=2} (end 0x07EE0000 <= 0x07F50000,
+ * fits both 8-bit 15M and 10-bit 4:2:2 20M!), and give m7[0x12] (RAW) R4+0x00000000. */
+#define OG_MNAV_E00_SZ_OLD     0x02A70000u
+#define OG_MNAV_E00_CNT_OLD    3u
+#define OG_MNAV_E00_CNT_NEW    2u
+#define OG_MNAV_E01_R3_OFS     0x054E0000u
+#define OG_MNAV_E01_R3_SZ_NEW  0x01500000u
 
 static const struct {
     const char *name;
@@ -3241,8 +3251,13 @@ static uint8_t og_mnav_kind[10]; /* 0=none, 1=CaseA(e01 sz/cnt + e12 ofs/sz), 2=
 
 static int ogate_mnav_patch_sub(uint32_t m, int s)
 {
+    uint32_t e00 = m + og_mnav_subs[s].ofs + 0x00u * 16u;
     uint32_t e01 = m + og_mnav_subs[s].ofs + 0x01u * 16u;
     uint32_t e12 = m + og_mnav_subs[s].ofs + 0x12u * 16u;
+    uint32_t r00 = *(volatile uint32_t *)(uintptr_t)(e00 + 0u);
+    uint32_t o00 = *(volatile uint32_t *)(uintptr_t)(e00 + 4u);
+    uint32_t s00 = *(volatile uint32_t *)(uintptr_t)(e00 + 8u);
+    uint32_t c00 = *(volatile uint32_t *)(uintptr_t)(e00 + 12u);
     uint32_t r01 = *(volatile uint32_t *)(uintptr_t)(e01 + 0u);
     uint32_t o01 = *(volatile uint32_t *)(uintptr_t)(e01 + 4u);
     uint32_t s01 = *(volatile uint32_t *)(uintptr_t)(e01 + 8u);
@@ -3251,6 +3266,27 @@ static int ogate_mnav_patch_sub(uint32_t m, int s)
     uint32_t o12 = *(volatile uint32_t *)(uintptr_t)(e12 + 4u);
     uint32_t s12 = *(volatile uint32_t *)(uintptr_t)(e12 + 8u);
     uint32_t c12 = *(volatile uint32_t *)(uintptr_t)(e12 + 12u);
+
+    if (r00 == 3u && o00 == 0u && s00 == OG_MNAV_E00_SZ_OLD && c00 == OG_MNAV_E00_CNT_OLD &&
+        r01 == 4u && o01 == 0u && s01 == OG_MNAV_E01_SZ_OLD && c01 == OG_MNAV_E01_CNT_OLD &&
+        r12 == 4u && o12 == OG_MNAV_E12_OFS_OLD && s12 == OG_MNAV_E12_SZ_OLD && c12 == 2u)
+    {
+        *(volatile uint32_t *)(uintptr_t)(e00 + 12u) = OG_MNAV_E00_CNT_NEW;
+        ogate_clean_ram_u32(e00 + 12u);
+        *(volatile uint32_t *)(uintptr_t)(e01 + 0u) = 3u;
+        ogate_clean_ram_u32(e01 + 0u);
+        *(volatile uint32_t *)(uintptr_t)(e01 + 4u) = OG_MNAV_E01_R3_OFS;
+        ogate_clean_ram_u32(e01 + 4u);
+        *(volatile uint32_t *)(uintptr_t)(e01 + 8u) = OG_MNAV_E01_R3_SZ_NEW;
+        ogate_clean_ram_u32(e01 + 8u);
+        *(volatile uint32_t *)(uintptr_t)(e01 + 12u) = OG_MNAV_E01_CNT_NEW;
+        ogate_clean_ram_u32(e01 + 12u);
+        *(volatile uint32_t *)(uintptr_t)(e12 + 4u) = 0u;
+        ogate_clean_ram_u32(e12 + 4u);
+        *(volatile uint32_t *)(uintptr_t)(e12 + 8u) = OG_MNAV_E12_SZ_NEW;
+        ogate_clean_ram_u32(e12 + 8u);
+        return 3;
+    }
 
     if (r01 == 4u && o01 == 0u && s01 == OG_MNAV_E01_SZ_OLD && c01 == OG_MNAV_E01_CNT_OLD &&
         r12 == 4u && o12 == OG_MNAV_E12_OFS_OLD && s12 == OG_MNAV_E12_SZ_OLD && c12 == 2u)
@@ -3409,7 +3445,7 @@ static void ogate_devpath_apply(void *priv, int delta)
                 if (r[0x10u / 4u] < th_al) r[0x10u / 4u] = th_al;
                 if (r[0x98u / 4u] == 2176u) r[0x98u / 4u] = th_al;
                 r[0x130u / 4u] = 6048u * 4020u;
-                if (r[0x170u / 4u] == 0x00CC0000u) r[0x170u / 4u] = 6144u * th_al;
+                if (r[0x170u / 4u] == 0x00CC0000u) r[0x170u / 4u] = 8192u * th_al;
             }
             hits++;
         }
@@ -4015,9 +4051,27 @@ static void ogate_restore_mnav_ram(void)
     {
         for (s = 0; s < 10; s++)
         {
+            uint32_t e00 = og_mnav_obj + og_mnav_subs[s].ofs + 0x00u * 16u;
             uint32_t e01 = og_mnav_obj + og_mnav_subs[s].ofs + 0x01u * 16u;
             uint32_t e12 = og_mnav_obj + og_mnav_subs[s].ofs + 0x12u * 16u;
-            if (og_mnav_kind[s] == 1u)
+            if (og_mnav_kind[s] == 3u)
+            {
+                *(volatile uint32_t *)(uintptr_t)(e00 + 12u) = OG_MNAV_E00_CNT_OLD;
+                ogate_clean_ram_u32(e00 + 12u);
+                *(volatile uint32_t *)(uintptr_t)(e01 + 0u) = 4u;
+                ogate_clean_ram_u32(e01 + 0u);
+                *(volatile uint32_t *)(uintptr_t)(e01 + 4u) = 0u;
+                ogate_clean_ram_u32(e01 + 4u);
+                *(volatile uint32_t *)(uintptr_t)(e01 + 8u) = OG_MNAV_E01_SZ_OLD;
+                ogate_clean_ram_u32(e01 + 8u);
+                *(volatile uint32_t *)(uintptr_t)(e01 + 12u) = OG_MNAV_E01_CNT_OLD;
+                ogate_clean_ram_u32(e01 + 12u);
+                *(volatile uint32_t *)(uintptr_t)(e12 + 4u) = OG_MNAV_E12_OFS_OLD;
+                ogate_clean_ram_u32(e12 + 4u);
+                *(volatile uint32_t *)(uintptr_t)(e12 + 8u) = OG_MNAV_E12_SZ_OLD;
+                ogate_clean_ram_u32(e12 + 8u);
+            }
+            else if (og_mnav_kind[s] == 1u)
             {
                 *(volatile uint32_t *)(uintptr_t)(e01 + 8u) = OG_MNAV_E01_SZ_OLD;
                 ogate_clean_ram_u32(e01 + 8u);
