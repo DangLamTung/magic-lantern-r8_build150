@@ -2622,12 +2622,12 @@ static const struct og_ae_cell og_r8_enc_r2_10b_cells[1] = {
     { 0xE053BBB4u, 0xF8C42107u, 0xF8C42103u }, /* R2 MovRecState: enc ring 7 -> 3 (10-bit matches R1) */
 };
 static const struct og_ae_cell og_r8_enc_b12_cells[2] = {
-    { 0xE05AC300u, 0x900370AAu, 0x900370BCu }, /* B1: 0x1540000 -> 0x1780000 (+2.25 MB) */
-    { 0xE05AC304u, 0x7088F04Fu, 0x7098F04Fu }, /* B2: 0x1100000 -> 0x1300000 (+2.00 MB) */
+    { 0xE05AC300u, 0x900370AAu, 0x900370C8u }, /* B1: 0x1540000 -> 0x1900000 (25.00 MB = 4096*2560*2.5 exact 10-bit 4:2:2!) */
+    { 0xE05AC304u, 0x7088F04Fu, 0x70A0F04Fu }, /* B2: 0x1100000 -> 0x1400000 (20.00 MB = 4096*2560*2.0 exact!) */
 };
 static const struct og_ae_cell og_r8_enc_p11_cells[2] = {
-    { 0xE05AC4A0u, 0x1B5BC8C0u, 0x1B0BC8C0u }, /* Pool 11 sl: 437.74 -> 432.74 MB (-5 MB for B1+B2+B2/4) */
-    { 0xE05AC4C0u, 0x08677D40u, 0x08177D40u }, /* Pool 11 sl2: 134.47 -> 129.47 MB (-5 MB) */
+    { 0xE05AC4A0u, 0x1B5BC8C0u, 0x1ADBC8C0u }, /* Pool 11 sl: 437.74 -> 429.74 MB (-8 MB for B1+B2+B2/4 = +7.5 MB) */
+    { 0xE05AC4C0u, 0x08677D40u, 0x07E77D40u }, /* Pool 11 sl2: 134.47 -> 126.47 MB (-8 MB) */
 };
 static const struct og_ae_cell og_r8_enc_m14_cells[2] = {
     { 0xE09030D4u, 0x05940000u, 0x05500000u }, /* M1 image pool: 89.25 -> 85.00 MB (-4.25 MB for M2+M3+M4) */
