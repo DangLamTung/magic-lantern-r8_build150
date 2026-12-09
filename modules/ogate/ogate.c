@@ -2751,12 +2751,13 @@ static const struct og_ae_cell og_r8_timing_cells[4] = {
     { 0xE138DF18u, 0x2DA60000u, 0x32280000u }, /* T6 col13 fps2: 11686 -> 12840 us */
     { 0xE138DF1Cu, 0x2DA62DA6u, 0x32283228u }, /* T6 col13 fps3/4: 11686 -> 12840 us */
 };
-static const struct og_ae_cell og_r8_hfr_col6_cells[5] = {
+static const struct og_ae_cell og_r8_hfr_col6_cells[6] = {
     { 0xE1393CB4u, 6u,          3u          }, /* col6 slot 6 (3496) -> factory slot 3 (6192x4120 @10.84ms) */
     { 0xE138D55Cu, 0x000001D2u, 0x00000424u }, /* col6 T2 RO_HD 60p: 466 -> 1060 */
     { 0xE138D560u, 0x000001D2u, 0x00000424u }, /* col6 T2 RO_HD 50p/30p: 466 -> 1060 */
     { 0xE138DE6Cu, 0x0000192Cu, 0x00002A5Bu }, /* col6 T6 RO_US 60p: 6444 -> 10843 us */
     { 0xE138DE70u, 0x0000192Cu, 0x00002A5Bu }, /* col6 T6 RO_US 50p/30p: 6444 -> 10843 us */
+    { 0xE0CABC60u, 0x0C0C0C06u, 0x060C0C06u }, /* ImageSequenceLv.c:490 TBB: allow slot 3 -> 0x6090 (same as slot 0/6) */
 };
 static uint32_t og_timing_paddrs[18];
 static int og_timing_np;
@@ -2794,7 +2795,7 @@ static void ogate_timing_apply(void *priv, int delta)
         if (og_allow_hfr)
         {
             int hfr_n = 0, hfr_res = 0;
-            int hrc = ogate_apply_cells(og_r8_hfr_col6_cells, 5, "ogate col6->slot3 50/60p timing",
+            int hrc = ogate_apply_cells(og_r8_hfr_col6_cells, 6, "ogate col6->slot3 50/60p timing",
                                         &og_timing_paddrs[og_timing_np], &hfr_n, &hfr_res, 0);
             if (hrc == E_PATCH_OK)
             {
