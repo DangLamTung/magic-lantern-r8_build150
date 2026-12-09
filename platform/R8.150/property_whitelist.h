@@ -49,10 +49,6 @@ const uint32_t prop_write_allow[] =
     // from a menu action - never at boot. Kept in the base list so the write path
     // can be verified end-to-end on hardware and in QEMU.
     PROP_MOVIE_SOUND_RECORD,
-    // 5D2/QEMU variant of the same setting (0x02050015). Harmless on R8 - the id
-    // is simply not published - but it lets the write path be verified in QEMU,
-    // where only this id exists. Never written unless the user runs the test.
-    0x02050015,
     // NOTE: AFMA (0x80040027) is deliberately NOT here. src/afma.c calls
     // GUI_SetAFMicroAdjustment() @0xE0826776 directly on R8, so no property
     // write and no PROP_HANDLER registration is needed at all.
@@ -85,7 +81,6 @@ const uint32_t prop_write_allow_extra[] =
     PROP_WB_KELVIN_PH,
     PROP_CUSTOM_WB,
     PROP_DRIVE,
-    PROP_MOVIE_SOUND_RECORD,
 };
 
 // anything not listed above will allow reads but not writes

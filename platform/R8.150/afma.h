@@ -54,8 +54,8 @@ extern uint8_t afma_buf[17];
  * Calling these directly means AFMA needs NO property registration and NO
  * prop_request_change(), so it does not depend on CONFIG_PROP_REQUEST_CHANGE
  * and cannot disturb Canon's property table at boot. */
-#define R8_GUI_SetAFMicroAdjustment  ((void (*)(const void *))0xE0826776)
-#define R8_GUI_GetAfMicroAdjustment  ((void (*)(void *))0xE08267AE)
+#define R8_GUI_SetAFMicroAdjustment  ((void (*)(const void *))(0xE0826776u | 1u))
+#define R8_GUI_GetAfMicroAdjustment  ((void (*)(void *))(0xE08267AEu | 1u))
 
 #define AFMA_MODE           (afma_buf[1])
 #define AFMA_PER_LENS_WIDE  (afma_buf[2])

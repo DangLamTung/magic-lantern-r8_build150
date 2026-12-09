@@ -432,6 +432,19 @@ int prop_write_mode_get(void)
 #endif
 }
 
+/* Registry visibility for the probes: how many properties ML asks Canon for and
+ * how many handlers it installed. A dropped PROP_HANDLER (deny list) shows up as
+ * a smaller count, which is how the DIGIC X deny-list fix can be verified. */
+int prop_registered_count(void)
+{
+    return actual_num_properties;
+}
+
+int prop_handler_count(void)
+{
+    return actual_num_handlers;
+}
+
 /* Length-safe property write.
  *
  * prop_request_change() asserts (crash log + LED blink) when the caller's length
@@ -457,6 +470,12 @@ int prop_write_int(unsigned property, int value)
     buf[1] = (uint8_t)(value >> 8);
     buf[2] = (uint8_t)(value >> 16);
     buf[3] = (uint8_t)(value >> 24);
+
+    if (prop_write_mode == 3)
+    {
+        prop_dry_note(property);
+        return 0;
+    }
 
     if (!is_prop_allowed(property))
         return 0;
@@ -553,7 +572,10 @@ void prop_request_change(unsigned property, const void* addr, size_t len)
         return;
     #endif
 
-    int correct_len = prop_get_prop_len((int)property);
+    /* Use prop_len_of() so properties without a prior PROP_HANDLER delivery
+     * still resolve their live Canon length via 0xE085B5FA instead of tripping
+     * ml_assert_handler("PROP_LEN correct:0 called:N"). */
+    int correct_len = prop_len_of(property);
     if (len == 0)
         len = correct_len;
     if (len == 0)
