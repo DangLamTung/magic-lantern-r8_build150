@@ -360,6 +360,67 @@ int prop_write_available(void)
 #endif
 }
 
+/* Length-safe property write.
+ *
+ * prop_request_change() asserts (crash log + LED blink) when the caller's length
+ * does not match the length Canon reports for that property, and also when the
+ * property is unknown (len 0). Modules cannot see prop_get_prop_len() reliably
+ * for every body, so this helper asks Canon first and always passes the exact
+ * length - which is the whole reason property writes felt unsafe on R8.
+ *
+ * Returns 1 when the request was handed to Canon, 0 when it was refused.
+ */
+int prop_write_int(unsigned property, int value)
+{
+#ifdef CONFIG_PROP_REQUEST_CHANGE
+    int clen = prop_get_prop_len((int)property);
+    uint8_t buf[4];
+
+    if (clen <= 0 || clen > 4)
+        return 0;
+
+    buf[0] = (uint8_t)(value);
+    buf[1] = (uint8_t)(value >> 8);
+    buf[2] = (uint8_t)(value >> 16);
+    buf[3] = (uint8_t)(value >> 24);
+
+    if (!is_prop_allowed(property))
+        return 0;
+
+    prop_request_change(property, buf, (size_t)clen);
+    return 1;
+#else
+    (void)property; (void)value;
+    return 0;
+#endif
+}
+
+/* Canon length for a property (0 when unknown).
+ *
+ * prop_get_prop_len() above only knows properties ML has a PROP_HANDLER for
+ * *and* that Canon has already delivered at least once - so before the first
+ * delivery it returns 0 and the old code path asserted. Ask Canon's own getter
+ * as a fallback, which reports the live length immediately.
+ *
+ * 0xE085B5FA is R8 1.5.0's prop_get_value (prop, &ptr, &len) -> rc; it is
+ * already used by fsgui and ogprobe on this body. */
+int prop_len_of(unsigned property)
+{
+    int clen = prop_get_prop_len((int)property);
+#if defined(CONFIG_R8)
+    if (clen <= 0 || clen > 4)
+    {
+        typedef int (*prop_get_value_t)(uint32_t, void **, uint32_t *);
+        void *data = 0;
+        uint32_t len = 0;
+        int rc = ((prop_get_value_t)(0xE085B5FAu | 1u))(property, &data, &len);
+        if (rc == 0 && len > 0 && len <= 4)
+            clen = (int)len;
+    }
+#endif
+    return clen > 0 ? clen : 0;
+}
+
 void prop_request_change(unsigned property, const void* addr, size_t len)
 {
 #ifdef CONFIG_PROP_REQUEST_CHANGE

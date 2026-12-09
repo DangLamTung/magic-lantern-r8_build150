@@ -4267,7 +4267,17 @@ static void raw_standby_lowres_select(void *priv, int delta)
     /* 0 = full readout (FHD 2064x1168 / 4K 6192x3496), 1 = low res (2064x688) */
     *value = COERCE(*value + delta, 0, 1);
     v = *value;
-    prop_request_change(PROP_MOVIE_POWER_SAVE_STANDBY_SETTING, &v, 4);
+    {
+        /* Length-safe write: Canon reports the length, we never guess it. */
+        extern int prop_write_int(unsigned property, int value);
+        extern int prop_len_of(unsigned property);
+        if (!prop_write_int(PROP_MOVIE_POWER_SAVE_STANDBY_SETTING, v))
+        {
+            NotifyBox(4000, "Standby low res: write refused\n(prop len=%d)",
+                      prop_len_of(PROP_MOVIE_POWER_SAVE_STANDBY_SETTING));
+            return;
+        }
+    }
     NotifyBox(3000, "Standby low res: %s", v ? "ON (light RAW)" : "OFF (FHD/6K RAW)");
 }
 

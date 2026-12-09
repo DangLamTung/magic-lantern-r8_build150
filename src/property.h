@@ -711,6 +711,13 @@ void prop_request_change_unfiltered( unsigned property, const void* addr, size_t
 // int prop_get_value( unsigned property, void** addr, size_t* len );
 
 int prop_request_change_wait(unsigned property, const void* addr, size_t len, int timeout);
+/* Length-safe single-int write: asks Canon for the property length first, so it
+ * never trips the PROP_LEN assert inside prop_request_change(). */
+int prop_write_int(unsigned property, int value);
+/* Canon's reported length for a property (0 = unknown/unpublished). */
+int prop_len_of(unsigned property);
+/* 1 when CONFIG_PROP_REQUEST_CHANGE is compiled in, 0 when writes are no-ops. */
+int prop_write_available(void);
 
 extern void
 prop_deliver(

@@ -1163,7 +1163,8 @@ static void og_dump_prop_write_test(void)
     int orig = -1, val, back = -1;
 
     og("---- prop write test ----");
-    og("prop=0x%08X write_enabled=%d", (unsigned)prop, prop_write_available());
+    og("prop=0x%08X write_enabled=%d canon_len=%d",
+       (unsigned)prop, prop_write_available(), prop_len_of(prop));
 
     if (og_prop_get(prop, &data, &len) == 0 && data && len >= 4)
         orig = *(int *)((uint32_t)data & ~0x40000000u);
@@ -1177,7 +1178,13 @@ static void og_dump_prop_write_test(void)
     }
 
     val = (orig == 0) ? 1 : 0;
-    prop_request_change(prop, &val, 4);
+    if (!prop_write_int(prop, val))
+    {
+        og("result: prop_write_int refused (canon_len=%d) - property unpublished here",
+           prop_len_of(prop));
+        og("---- end ----");
+        return;
+    }
     msleep(400);
 
     data = NULL; len = 0;
@@ -1188,7 +1195,7 @@ static void og_dump_prop_write_test(void)
 
     if (orig >= 0)
     {
-        prop_request_change(prop, &orig, 4);
+        prop_write_int(prop, orig);
         msleep(200);
         data = NULL; len = 0;
         if (og_prop_get(prop, &data, &len) == 0 && data && len >= 4)
