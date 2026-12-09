@@ -1279,7 +1279,6 @@ static volatile int og_slot_pending;
 static volatile int og_apply_pending;
 static volatile int og_defer_revert;
 static int og_armed_valid;
-static int og_10bit_mode;
 static int og_allow_hfr;
 static int og_armed_crop;
 static int og_armed_res;
@@ -1640,12 +1639,11 @@ static unsigned int ogate_repatch_cbr(unsigned int ctx)
         char rb[180];
         og_rec_log_pending = 0;
         snprintf(rb, sizeof(rb),
-                 "REC-1Hz: rec=%d 10b=%d hfr=%d M1=0x%08X sl=0x%08X p11=0x%08X R1=0x%08X R2=0x%08X\n",
-                 (int)RECORDING, og_10bit_mode, og_allow_hfr,
+                 "REC-1Hz: rec=%d hfr=%d fps=%d M1=0x%08X B1=0x%08X sl=0x%08X R2=0x%08X\n",
+                 (int)RECORDING, og_allow_hfr, video_mode_fps,
                  (unsigned)*(volatile uint32_t *)(uintptr_t)0xE09030D4u,
+                 (unsigned)*(volatile uint32_t *)(uintptr_t)0xE05AC300u,
                  (unsigned)*(volatile uint32_t *)(uintptr_t)0xE05AC4A0u,
-                 (unsigned)*(volatile uint32_t *)(uintptr_t)0xE0902CB8u,
-                 (unsigned)*(volatile uint32_t *)(uintptr_t)0xE0902D7Cu,
                  (unsigned)*(volatile uint32_t *)(uintptr_t)0xE053BBB4u);
         ogate_log(rb);
     }
@@ -2627,17 +2625,8 @@ static const struct og_ae_cell og_r8_enc_ring_cells[4] = {
     { 0xE0902D64u, 0xE0075787u, 0xE0076720u }, /* S10 ring height 4320 -> 2560 */
     { 0xE0902D7Cu, 0x2A072107u, 0x2A072105u }, /* R1 ring depth 7 -> 5 */
 };
-static const struct og_ae_cell og_r8_enc_ring_10b_cells[4] = {
-    { 0xE0902D1Cu, 0x1A16130Eu, 0x2116130Eu }, /* S8 ring TBB idx3 -> 8K slot */
-    { 0xE0902D60u, 0xF44F5600u, 0xF44F6670u }, /* S9 ring width 8192 -> 3840 */
-    { 0xE0902D64u, 0xE0075787u, 0xE0076720u }, /* S10 ring height 4320 -> 2560 */
-    { 0xE0902D7Cu, 0x2A072107u, 0x2A072104u }, /* R1 ring depth 7 -> 4 (10-bit: 4x20M=80M <= 85M M1, HEVC IPB min=4) */
-};
 static const struct og_ae_cell og_r8_enc_r2_cells[1] = {
     { 0xE053BBB4u, 0xF8C42107u, 0xF8C42105u }, /* R2 MovRecState: enc ring 7 -> 5 (matches R1) */
-};
-static const struct og_ae_cell og_r8_enc_r2_10b_cells[1] = {
-    { 0xE053BBB4u, 0xF8C42107u, 0xF8C42104u }, /* R2 MovRecState: enc ring 7 -> 4 (10-bit matches R1) */
 };
 static const struct og_ae_cell og_r8_enc_b12_cells[2] = {
     { 0xE05AC300u, 0x900370AAu, 0x900370C8u }, /* B1: 0x1540000 -> 0x1900000 (25.00 MB = 4096*2560*2.5 exact 10-bit 4:2:2!) */
@@ -2647,21 +2636,9 @@ static const struct og_ae_cell og_r8_enc_p11_cells[2] = {
     { 0xE05AC4A0u, 0x1B5BC8C0u, 0x1ADBC8C0u }, /* Pool 11 sl: 437.74 -> 429.74 MB (-8 MB for B1+B2+B2/4 = +7.5 MB) */
     { 0xE05AC4C0u, 0x08677D40u, 0x07E77D40u }, /* Pool 11 sl2: 134.47 -> 126.47 MB (-8 MB) */
 };
-static const struct og_ae_cell og_r8_enc_p11_10b_cells[2] = {
-    { 0xE05AC4A0u, 0x1B5BC8C0u, 0x149BC8C0u }, /* Pool 11 sl: 437.74 -> 329.74 MB (-108 MB: 8M B1/B2 + 100M M1!) */
-    { 0xE05AC4C0u, 0x08677D40u, 0x01A77D40u }, /* Pool 11 sl2: 134.47 -> 26.47 MB (-108 MB) */
-};
 static const struct og_ae_cell og_r8_enc_m14_cells[2] = {
     { 0xE09030D4u, 0x05940000u, 0x05500000u }, /* M1 image pool: 89.25 -> 85.00 MB (-4.25 MB for M2+M3+M4) */
     { 0xE09030D8u, 0x00015180u, 0x00019000u }, /* M4: 86400 -> 102400 */
-};
-static const struct og_ae_cell og_r8_enc_m14_10b_cells[2] = {
-    { 0xE09030D4u, 0x05940000u, 0x06400000u }, /* M1 10-bit (in Pool 11): 100.00 MB = 4 x 25.00 MB (R6 formula!) */
-    { 0xE09030D8u, 0x00015180u, 0x00019000u }, /* M4: 86400 -> 102400 */
-};
-static const struct og_ae_cell og_r8_enc_p6_10b_cells[2] = {
-    { 0xE0902CACu, 0x68A8D119u, 0x68A8BF00u }, /* CodecMgr: NOP bit_depth==8 check */
-    { 0xE0902CB8u, 0x90152006u, 0x9015200Bu }, /* CodecMgr: route 10-bit M1 -> Pool 11 (437.74 MB!) instead of Pool 6 */
 };
 static const struct og_ae_cell og_r8_enc_h264_cells[12] = {
     { 0xE222996Cu, 51u, 61u }, { 0xE2229974u, 120000u, 142000u }, /* UHD 30p IPB */
@@ -2725,12 +2702,7 @@ static void ogate_encpool_apply(void *priv, int delta)
     og_encpool_np = 0;
     for (i = 0; i < 8; i++)
     {
-        const struct og_ae_cell *cells = grps[i].cells;
-        if (og_10bit_mode && i == 1) cells = og_r8_enc_ring_10b_cells;
-        if (og_10bit_mode && i == 2) cells = og_r8_enc_r2_10b_cells;
-        if (og_10bit_mode && i == 4) cells = og_r8_enc_p11_10b_cells;
-        if (og_10bit_mode && i == 5) cells = og_r8_enc_m14_10b_cells;
-        rc = ogate_apply_cells(cells, grps[i].count, grps[i].desc,
+        rc = ogate_apply_cells(grps[i].cells, grps[i].count, grps[i].desc,
                                &og_encpool_paddrs[og_encpool_np], &sub_n, &rc_res,
                                grps[i].is_insn);
         if (rc != E_PATCH_OK)
@@ -2744,13 +2716,6 @@ static void ogate_encpool_apply(void *priv, int delta)
             return;
         }
         og_encpool_np += sub_n;
-    }
-    if (og_10bit_mode)
-    {
-        rc = ogate_apply_cells(og_r8_enc_p6_10b_cells, 2, "ogate 10b M1->Pool11",
-                               &og_encpool_paddrs[og_encpool_np], &sub_n, &rc_res, 1);
-        if (rc == E_PATCH_OK) og_encpool_np += sub_n;
-        else ogate_log("encpool: 10b M1->Pool6 patch failed\n");
     }
     if (og_allow_hfr)
     {
@@ -2798,7 +2763,7 @@ static const struct og_ae_cell og_r8_hfr_col6_cells[5] = {
     { 0xE138DE6Cu, 0x0000192Cu, 0x000038A4u }, /* col6 T6 RO_US  fps0: 6444 -> 14500 us (< 16.67ms 60p!) */
     { 0xE138DE70u, 0x0000192Cu, 0x000038A4u }, /* col6 T6 RO_US  fps2: 6444 -> 14500 us */
 };
-static uint32_t og_timing_paddrs[40];
+static uint32_t og_timing_paddrs[16];
 static int og_timing_np;
 
 static void ogate_timing_apply(void *priv, int delta)
@@ -2834,10 +2799,10 @@ static void ogate_timing_apply(void *priv, int delta)
         if (og_allow_hfr)
         {
             int hfr_n = 0, hfr_res = 0;
-            int hrc = ogate_apply_cells(og_r8_hfr_col6_cells, 5, "ogate col6 sblob 50/60p timing",
+            int hrc = ogate_apply_cells(og_r8_hfr_col6_cells, 5, "ogate col6->slot0 50/60p timing",
                                         &og_timing_paddrs[og_timing_np], &hfr_n, &hfr_res, 0);
             if (hrc == E_PATCH_OK) og_timing_np += hfr_n;
-            snprintf(b, sizeof(b), "timing: col6 sblob 50/60p rc=%d(res=%d,n=%d)\n",
+            snprintf(b, sizeof(b), "timing: col6->slot0 50/60p rc=%d(res=%d,n=%d)\n",
                      hrc, hfr_res, hfr_n);
             ogate_log(b);
         }
@@ -3344,16 +3309,6 @@ static void ogate_sblob_rollback(int did_imgh, int did_ae, int did_timing,
 #define OG_MNAV_E12_OFS_NEW 0x01E00000u
 #define OG_MNAV_E12_SZ_OLD  0x0138A980u
 #define OG_MNAV_E12_SZ_NEW  0x017A0000u
-/* 10-bit Open Gate (Case 3, verified 2026-12-09 on R8 1.5.0 m7 dump):
- *   m7[0x00] = {reg=3, ofs=0x00000000, sz=0x02A70000, cnt=3} (127.31M = 100% R3)
- * Lower m7[0x00].cnt 3 -> 2 (frees 42.44M at R3+0x054E0000), move m7[0x01] (YUV)
- * to {reg=3, ofs=0x054E0000, sz=0x01500000 (21.0M), cnt=2} (end 0x07EE0000 <= 0x07F50000,
- * fits both 8-bit 15M and 10-bit 4:2:2 20M!), and give m7[0x12] (RAW) R4+0x00000000. */
-#define OG_MNAV_E00_SZ_OLD     0x02A70000u
-#define OG_MNAV_E00_CNT_OLD    3u
-#define OG_MNAV_E00_CNT_NEW    2u
-#define OG_MNAV_E01_R3_OFS     0x054E0000u
-#define OG_MNAV_E01_R3_SZ_NEW  0x01500000u
 
 static const struct {
     const char *name;
@@ -3368,13 +3323,8 @@ static uint8_t og_mnav_kind[10]; /* 0=none, 1=CaseA(e01 sz/cnt + e12 ofs/sz), 2=
 
 static int ogate_mnav_patch_sub(uint32_t m, int s)
 {
-    uint32_t e00 = m + og_mnav_subs[s].ofs + 0x00u * 16u;
     uint32_t e01 = m + og_mnav_subs[s].ofs + 0x01u * 16u;
     uint32_t e12 = m + og_mnav_subs[s].ofs + 0x12u * 16u;
-    uint32_t r00 = *(volatile uint32_t *)(uintptr_t)(e00 + 0u);
-    uint32_t o00 = *(volatile uint32_t *)(uintptr_t)(e00 + 4u);
-    uint32_t s00 = *(volatile uint32_t *)(uintptr_t)(e00 + 8u);
-    uint32_t c00 = *(volatile uint32_t *)(uintptr_t)(e00 + 12u);
     uint32_t r01 = *(volatile uint32_t *)(uintptr_t)(e01 + 0u);
     uint32_t o01 = *(volatile uint32_t *)(uintptr_t)(e01 + 4u);
     uint32_t s01 = *(volatile uint32_t *)(uintptr_t)(e01 + 8u);
@@ -3383,29 +3333,6 @@ static int ogate_mnav_patch_sub(uint32_t m, int s)
     uint32_t o12 = *(volatile uint32_t *)(uintptr_t)(e12 + 4u);
     uint32_t s12 = *(volatile uint32_t *)(uintptr_t)(e12 + 8u);
     uint32_t c12 = *(volatile uint32_t *)(uintptr_t)(e12 + 12u);
-
-    /* Case 3 (Region 3 split) disabled by default after CRASH97 (miss=0x52) until
-     * m7[0x00] owner and 10-bit Viton-HEAD table are verified; keep Case 1 for 8-bit. */
-    if (0 && r00 == 3u && o00 == 0u && s00 == OG_MNAV_E00_SZ_OLD && c00 == OG_MNAV_E00_CNT_OLD &&
-        r01 == 4u && o01 == 0u && s01 == OG_MNAV_E01_SZ_OLD && c01 == OG_MNAV_E01_CNT_OLD &&
-        r12 == 4u && o12 == OG_MNAV_E12_OFS_OLD && s12 == OG_MNAV_E12_SZ_OLD && c12 == 2u)
-    {
-        *(volatile uint32_t *)(uintptr_t)(e00 + 12u) = OG_MNAV_E00_CNT_NEW;
-        ogate_clean_ram_u32(e00 + 12u);
-        *(volatile uint32_t *)(uintptr_t)(e01 + 0u) = 3u;
-        ogate_clean_ram_u32(e01 + 0u);
-        *(volatile uint32_t *)(uintptr_t)(e01 + 4u) = OG_MNAV_E01_R3_OFS;
-        ogate_clean_ram_u32(e01 + 4u);
-        *(volatile uint32_t *)(uintptr_t)(e01 + 8u) = OG_MNAV_E01_R3_SZ_NEW;
-        ogate_clean_ram_u32(e01 + 8u);
-        *(volatile uint32_t *)(uintptr_t)(e01 + 12u) = OG_MNAV_E01_CNT_NEW;
-        ogate_clean_ram_u32(e01 + 12u);
-        *(volatile uint32_t *)(uintptr_t)(e12 + 4u) = 0u;
-        ogate_clean_ram_u32(e12 + 4u);
-        *(volatile uint32_t *)(uintptr_t)(e12 + 8u) = OG_MNAV_E12_SZ_NEW;
-        ogate_clean_ram_u32(e12 + 8u);
-        return 3;
-    }
 
     if (r01 == 4u && o01 == 0u && s01 == OG_MNAV_E01_SZ_OLD && c01 == OG_MNAV_E01_CNT_OLD &&
         r12 == 4u && o12 == OG_MNAV_E12_OFS_OLD && s12 == OG_MNAV_E12_SZ_OLD && c12 == 2u)
@@ -4028,15 +3955,7 @@ static void ogate_verify(void *priv, int delta)
               *(volatile uint32_t *)(uintptr_t)0xE05AC4A0u == 0x1B0BC8C0u &&
               *(volatile uint32_t *)(uintptr_t)0xE222ACECu == 61u) ? "PATCHED" : "stock");
     ogate_log(b);
-        snprintf(b, sizeof(b),
-                 "  10bit-diag: mode=%d p6nop=0x%08X pool11=0x%08X R1=0x%08X sl2=0x%08X Orca28=0x%08X\n",
-                 og_10bit_mode,
-                 (unsigned)*(volatile uint32_t *)(uintptr_t)0xE0902CACu,
-                 (unsigned)*(volatile uint32_t *)(uintptr_t)0xE0902CB8u,
-                 (unsigned)*(volatile uint32_t *)(uintptr_t)0xE0902D7Cu,
-                 (unsigned)*(volatile uint32_t *)(uintptr_t)0xE05AC4C0u,
-                 (unsigned)*(volatile uint32_t *)(uintptr_t)0x00023A20u);
-        ogate_log(b);
+
 
     snprintf(b, sizeof(b), "  canvas: @0xE066BF48=0x%08X @+4=0x%08X  %s\n",
              (unsigned)*(volatile uint32_t *)(uintptr_t)0xE066BF48u,
@@ -4179,27 +4098,9 @@ static void ogate_restore_mnav_ram(void)
     {
         for (s = 0; s < 10; s++)
         {
-            uint32_t e00 = og_mnav_obj + og_mnav_subs[s].ofs + 0x00u * 16u;
             uint32_t e01 = og_mnav_obj + og_mnav_subs[s].ofs + 0x01u * 16u;
             uint32_t e12 = og_mnav_obj + og_mnav_subs[s].ofs + 0x12u * 16u;
-            if (og_mnav_kind[s] == 3u)
-            {
-                *(volatile uint32_t *)(uintptr_t)(e00 + 12u) = OG_MNAV_E00_CNT_OLD;
-                ogate_clean_ram_u32(e00 + 12u);
-                *(volatile uint32_t *)(uintptr_t)(e01 + 0u) = 4u;
-                ogate_clean_ram_u32(e01 + 0u);
-                *(volatile uint32_t *)(uintptr_t)(e01 + 4u) = 0u;
-                ogate_clean_ram_u32(e01 + 4u);
-                *(volatile uint32_t *)(uintptr_t)(e01 + 8u) = OG_MNAV_E01_SZ_OLD;
-                ogate_clean_ram_u32(e01 + 8u);
-                *(volatile uint32_t *)(uintptr_t)(e01 + 12u) = OG_MNAV_E01_CNT_OLD;
-                ogate_clean_ram_u32(e01 + 12u);
-                *(volatile uint32_t *)(uintptr_t)(e12 + 4u) = OG_MNAV_E12_OFS_OLD;
-                ogate_clean_ram_u32(e12 + 4u);
-                *(volatile uint32_t *)(uintptr_t)(e12 + 8u) = OG_MNAV_E12_SZ_OLD;
-                ogate_clean_ram_u32(e12 + 8u);
-            }
-            else if (og_mnav_kind[s] == 1u)
+            if (og_mnav_kind[s] == 1u)
             {
                 *(volatile uint32_t *)(uintptr_t)(e01 + 8u) = OG_MNAV_E01_SZ_OLD;
                 ogate_clean_ram_u32(e01 + 8u);
@@ -4271,7 +4172,6 @@ static void ogate_revert_impl(int force_ram)
     og_live_armed = 0;
     og_armed_valid = 0;
     og_mode_changed = 0;
-    og_10bit_mode = 0;
     og_allow_hfr = 0;
 
     if (!force_ram && (og_sblob_applied || og_mnav_applied) && !ogate_safe_point())
@@ -4693,28 +4593,16 @@ static void ogate_apply_dci_video(void *priv, int delta)
 static void ogate_apply_og32_video(void *priv, int delta)
 {
     (void)priv; (void)delta;
-    if (og_sblob_applied) { NotifyBox(3000, "OG: Disable / Revert first"); return; }
-    og_10bit_mode = 0;
+    if (og_slot_applied && og_allow_hfr) { NotifyBox(3000, "OG: Disable / Revert first"); return; }
     og_allow_hfr = 0;
     ogate_log("preset: Open Gate 8/10-bit (24/25/30p)\n");
-    ogate_apply_preset(0);
-}
-
-static void ogate_apply_og32_10bit(void *priv, int delta)
-{
-    (void)priv; (void)delta;
-    og_10bit_mode = 1;
-    og_allow_hfr = 0;
-    if (og_lvl < 61) og_lvl = 61;
-    ogate_log("preset: Open Gate 10-bit (C-Log3/PQ, Case 1 R4 + R3 untouched)\n");
     ogate_apply_preset(0);
 }
 
 static void ogate_apply_og32_hfr(void *priv, int delta)
 {
     (void)priv; (void)delta;
-    if (og_slot_applied) { NotifyBox(3000, "OG: Disable / Revert first"); return; }
-    og_10bit_mode = 0;
+    if (og_slot_applied && !og_allow_hfr) { NotifyBox(3000, "OG: Disable / Revert first"); return; }
     og_allow_hfr = 1;
     if (og_lvl < 61) og_lvl = 61;
     ogate_log("preset: Open Gate 50/60p (sblob, fps guard <= 60)\n");
