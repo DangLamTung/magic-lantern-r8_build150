@@ -2856,18 +2856,18 @@ static void ogate_timing_apply(void *priv, int delta)
     {
         if (og_allow_hfr)
         {
-            int hfr_n = 0, hfr_res = 0;
-            int hrc = ogate_apply_cells(og_r8_hfr_col6_cells, 27, "ogate col6->slot3 50/60p timing",
-                                        &og_timing_paddrs[og_timing_np], &hfr_n, &hfr_res, 0);
-            if (hrc == E_PATCH_OK)
-            {
-                og_timing_np += hfr_n;
-                ogate_log("timing: col6->slot3 (6192x4120 @10.84ms) 50/60p PATCHED\n");
-            }
-            else
-            {
-                ogate_log("timing: col6->slot3 50/60p patch failed\n");
-            }
+            int hfr_n1 = 0, hfr_res1 = 0, hfr_n2 = 0, hfr_res2 = 0;
+            int hrc1 = ogate_apply_cells(&og_r8_hfr_col6_cells[0], 12, "ogate col6->slot3 + Prima TBBs",
+                                         &og_timing_paddrs[og_timing_np], &hfr_n1, &hfr_res1, 0);
+            if (hrc1 == E_PATCH_OK) og_timing_np += hfr_n1;
+            int hrc2 = (hrc1 == E_PATCH_OK)
+                     ? ogate_apply_cells(&og_r8_hfr_col6_cells[12], 15, "ogate ImageSeqLv slot3 TBBs",
+                                         &og_timing_paddrs[og_timing_np], &hfr_n2, &hfr_res2, 0)
+                     : -1;
+            if (hrc2 == E_PATCH_OK) og_timing_np += hfr_n2;
+            snprintf(b, sizeof(b), "timing: col6->slot3 50/60p rc1=%d(res=%d,n=%d) rc2=%d(res=%d,n=%d)\n",
+                     hrc1, hfr_res1, hfr_n1, hrc2, hfr_res2, hfr_n2);
+            ogate_log(b);
         }
         og_timing_applied = 1;
     }
