@@ -3639,6 +3639,10 @@ int crx_write_vidf(FILE *f, void *ptr, int dram_ch, int card_index)
         }
 
         crx_note_encode_time(dt);
+        craw_crx_note_addrs(fr.hdr_raw, fr.hdr_fio,
+                            fr.n > 0 ? fr.chunk_raw[0] : 0,
+                            fr.n > 0 ? fr.chunk_fio[0] : 0,
+                            fr.n > 0 ? fr.chunk_size[0] : 0);
         {
             uint32_t tot = CRAW_CRX_HDR_SIZE + fr.hs;
             int k;
@@ -3917,6 +3921,17 @@ void raw_video_rec_task(uint32_t card_index)
                    res_x, res_y, res_x * BPP / 8, CRX_ENC_BPP,
                    fps_get_current_x1000() / 1000, fps_get_current_x1000() % 1000,
                    crx_direct_src, crx_surface_width());
+            {
+                /* Report what the encoder will be pointed at, so the log answers
+                 * "slot or Canon surface?" without a second run. */
+                uint64_t s = crx_direct_src ? (uint64_t)*(volatile uint64_t *)
+                                 (uintptr_t)(0x00016078u + 0x88) : 0;
+                uint32_t region = crx_direct_src ? *(volatile uint32_t *)
+                                 (uintptr_t)(0x00016078u + 0xa0) : 0;
+                craw_crx_note_clip(res_x, res_y, res_x * BPP / 8, 14, CRX_ENC_BPP,
+                                   fps_get_current_x1000(), crx_direct_src,
+                                   (uint32_t)s, (uint32_t)(s >> 32), region);
+            }
             /* B3 mitigation: a pitch mismatch means the encoder would read the
              * wrong rows. The slot path uses res_x as the row length, so if
              * Canon is writing a different width this clip is guaranteed bad. */

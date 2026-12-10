@@ -39,6 +39,11 @@ struct craw_crx_frame
     uint64_t hdr_fio;                             /* main header, FIO IBus form    */
     uint64_t chunk_fio[CRAW_CRX_MAX_CHUNKS];      /* chunks, FIO IBus form         */
     uint32_t chunk_size[CRAW_CRX_MAX_CHUNKS];
+    /* Raw (unconverted) addresses exactly as the encoder returned them, and the
+     * converted forms we stream from. Logging both proves or refutes the DRAM
+     * channel guess (review section 4, unknown #3) on the next hardware run. */
+    uint32_t hdr_raw;
+    uint32_t chunk_raw[CRAW_CRX_MAX_CHUNKS];
 };
 
 /* Bring the encoder stage up. Returns 0 on success, <0 on error (all logged). */
@@ -73,5 +78,15 @@ int  craw_crx_pack_header(const struct craw_crx_frame *f, uint8_t *dst);
 void craw_crx_note_result(int rc, int ms, uint32_t hs, int n,
                           uint32_t b0, uint32_t b1, uint32_t b2, uint32_t total);
 void craw_crx_log_flush(const char *path);
+
+/* One-line clip report: geometry, source form, fps, direct flag. Call once per
+ * clip right after craw_crx_start(). */
+void craw_crx_note_clip(int w, int h, int line, int bpp, int enc_bpp, int fps,
+                        int direct, uint32_t src_lo, uint32_t src_hi, uint32_t region);
+
+/* First successful frame: raw encoder addresses and the converted FIO forms, so
+ * the DRAM-channel guess can be checked from the log alone. */
+void craw_crx_note_addrs(uint32_t hdr_raw, uint64_t hdr_fio,
+                         uint32_t c0_raw, uint64_t c0_fio, uint32_t c0_size);
 
 #endif /* _craw_crx_h_ */
