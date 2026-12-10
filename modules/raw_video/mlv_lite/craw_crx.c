@@ -59,7 +59,24 @@ struct crx_log_rec
 {
     int      rc, ms, n;
     uint32_t hs, b0, b1, b2, total;
+    uint32_t hdr_raw, c0_raw, c0_size;  /* first-frame address evidence */
+    uint64_t hdr_fio, c0_fio;
 };
+
+/* Per-clip extras so one card dump answers every open question in the review:
+ * geometry, source form, init-flag state and timing statistics. */
+static struct
+{
+    int      w, h, line, bpp, enc_bpp, fps, direct;
+    uint32_t mgr, flag_old, flag_final;
+    uint32_t src_lo, src_hi, region;
+    int      n_frames, n_ok, n_fail, n_timeout, n_takenover;
+    int      ms_min, ms_max, ms_sum;
+    /* first successful frame: proves or refutes the address conversion */
+    int      have_first;
+    uint32_t hdr_raw, c0_raw, c0_size;
+    uint64_t hdr_fio, c0_fio;
+} crx_meta;
 
 static struct crx_log_rec crx_log[CRAW_CRX_LOG_MAX];
 static int crx_log_n;
@@ -219,10 +236,12 @@ int craw_crx_encode(uint64_t src_ibus, struct craw_crx_frame *out, int timeout_m
 
     out->n  = (int)n;
     out->hs = hdr_size;
+    out->hdr_raw = hdr_addr;
     out->hdr_fio = crx_ibus_to_fio(hdr_addr);
     for (i = 0; i < (int)n; i++)
     {
         if (!sizes[i] || sizes[i] > CRAW_CRX_MAX_CHUNK) goto fail;
+        out->chunk_raw[i]  = addrs[i];
         out->chunk_fio[i]  = crx_ibus_to_fio(addrs[i]);
         out->chunk_size[i] = sizes[i];
     }
@@ -255,12 +274,50 @@ void craw_crx_note_result(int rc, int ms, uint32_t hs, int n,
     crx_log[crx_log_n].b2 = b2;
     crx_log[crx_log_n].total = total;
     crx_log_n++;
+
+    crx_meta.n_frames++;
+    if (rc == 0)
+    {
+        crx_meta.n_ok++;
+        if (ms > 0)
+        {
+            if (!crx_meta.ms_min || ms < crx_meta.ms_min) crx_meta.ms_min = ms;
+            if (ms > crx_meta.ms_max) crx_meta.ms_max = ms;
+            crx_meta.ms_sum += ms;
+        }
+    }
+    else if (rc == -3) crx_meta.n_timeout++;
+    else if (rc == -6) crx_meta.n_takenover++;
+    else crx_meta.n_fail++;
+}
+
+/* Called by mlv_lite after the first successful encode of a clip. */
+void craw_crx_note_addrs(uint32_t hdr_raw, uint64_t hdr_fio,
+                         uint32_t c0_raw, uint64_t c0_fio, uint32_t c0_size)
+{
+    if (crx_meta.have_first) return;
+    crx_meta.have_first = 1;
+    crx_meta.hdr_raw = hdr_raw; crx_meta.hdr_fio = hdr_fio;
+    crx_meta.c0_raw = c0_raw;   crx_meta.c0_fio = c0_fio;
+    crx_meta.c0_size = c0_size;
+}
+
+/* Called by mlv_lite once per clip, before the first frame. */
+void craw_crx_note_clip(int w, int h, int line, int bpp, int enc_bpp, int fps,
+                        int direct, uint32_t src_lo, uint32_t src_hi, uint32_t region)
+{
+    memset(&crx_meta, 0, sizeof(crx_meta));
+    crx_meta.w = w; crx_meta.h = h; crx_meta.line = line;
+    crx_meta.bpp = bpp; crx_meta.enc_bpp = enc_bpp; crx_meta.fps = fps;
+    crx_meta.direct = direct;
+    crx_meta.src_lo = src_lo; crx_meta.src_hi = src_hi; crx_meta.region = region;
+    crx_meta.mgr = RD32(ALG_MGR_GLOBAL);
 }
 
 void craw_crx_log_flush(const char *path)
 {
     FILE *f;
-    char line[160];
+    char line[220];
     int i, len;
 
     /* Same pattern as the other R8 probes: build in RAM, one FIO write, close.
@@ -268,18 +325,66 @@ void craw_crx_log_flush(const char *path)
     f = FIO_CreateFile(path);
     if (!f) return;
 
-    len = snprintf(line, sizeof(line), "CRAW_TEST 2\n");
+    len = snprintf(line, sizeof(line), "CRAW_TEST 3\n");
+    FIO_WriteFile(f, line, len);
+
+    /* --- what was attempted (answers: did it even reach the encoder?) --- */
+    len = snprintf(line, sizeof(line),
+                   "clip w=%d h=%d line=%d bpp=%d enc_bpp=%d fps=%d.%03d direct=%d\n",
+                   crx_meta.w, crx_meta.h, crx_meta.line, crx_meta.bpp,
+                   crx_meta.enc_bpp, crx_meta.fps / 1000, crx_meta.fps % 1000,
+                   crx_meta.direct);
+    FIO_WriteFile(f, line, len);
+
+    /* --- manager / init flag (answers: is algsmgr alive and did our clear work) --- */
+    len = snprintf(line, sizeof(line),
+                   "mgr=0x%08X flag_old=%u flag_final=%u\n",
+                   (unsigned)crx_meta.mgr, (unsigned)crx_meta.flag_old,
+                   (unsigned)(crx_flag_addr ? RD32(crx_flag_addr) : 0));
+    FIO_WriteFile(f, line, len);
+
+    /* --- source address form (answers: DRAM3 slot vs Canon RAW LV, unknown #2) --- */
+    len = snprintf(line, sizeof(line),
+                   "source lo=0x%08X hi=0x%08X region=0x%02X\n",
+                   (unsigned)crx_meta.src_lo, (unsigned)crx_meta.src_hi,
+                   (unsigned)crx_meta.region);
+    FIO_WriteFile(f, line, len);
+
+    /* --- outcome histogram (answers: usable at all? timeout? taken over?) --- */
+    len = snprintf(line, sizeof(line),
+                   "frames total=%d ok=%d fail=%d timeout=%d takenover=%d\n",
+                   crx_meta.n_frames, crx_meta.n_ok, crx_meta.n_fail,
+                   crx_meta.n_timeout, crx_meta.n_takenover);
     FIO_WriteFile(f, line, len);
 
     len = snprintf(line, sizeof(line),
-                   "geometry w=%d h=%d bpp=%d line=%d mgr=0x%08X flag_old=%u\n",
-                   crx_w, crx_h, crx_bpp, crx_line,
-                   (unsigned)RD32(ALG_MGR_GLOBAL), (unsigned)crx_flag_old);
+                   "encode_ms min=%d max=%d avg=%d (frame budget at this fps: %d ms)\n",
+                   crx_meta.ms_min, crx_meta.ms_max,
+                   crx_meta.n_ok ? crx_meta.ms_sum / crx_meta.n_ok : 0,
+                   crx_meta.fps ? 1000000 / crx_meta.fps : 0);
     FIO_WriteFile(f, line, len);
 
-    len = snprintf(line, sizeof(line), "frames_logged %d\n", crx_log_n);
-    FIO_WriteFile(f, line, len);
+    /* --- first successful frame: the address conversion evidence --- */
+    if (crx_meta.have_first)
+    {
+        len = snprintf(line, sizeof(line),
+                       "first_hdr raw=0x%08X fio=0x%08X%08X\n",
+                       (unsigned)crx_meta.hdr_raw,
+                       (unsigned)(crx_meta.hdr_fio >> 32),
+                       (unsigned)(uint32_t)crx_meta.hdr_fio);
+        FIO_WriteFile(f, line, len);
+        len = snprintf(line, sizeof(line),
+                       "first_chunk0 raw=0x%08X fio=0x%08X%08X size=%u\n",
+                       (unsigned)crx_meta.c0_raw,
+                       (unsigned)(crx_meta.c0_fio >> 32),
+                       (unsigned)(uint32_t)crx_meta.c0_fio,
+                       (unsigned)crx_meta.c0_size);
+        FIO_WriteFile(f, line, len);
+    }
 
+    /* --- per frame (bounded) --- */
+    len = snprintf(line, sizeof(line), "per_frame %d\n", crx_log_n);
+    FIO_WriteFile(f, line, len);
     for (i = 0; i < crx_log_n; i++)
     {
         len = snprintf(line, sizeof(line),
