@@ -9,12 +9,35 @@
 #include "dryos.h"
 #include "libtcc.h"
 #include "console.h"
+#include "fio-ml.h"
+#include "notify_box.h"
 
-void _tcc_exit(int code) 
+/* tcc_error() ends up here whenever TCC cannot continue (most common cause on
+ * R8: tcc_malloc -> AllocateMemory() fails once enough modules are loaded).
+ *
+ * The old body just spun forever. That is bad in two ways:
+ *  1. the module loader task never finishes, so no later module is loaded;
+ *  2. ML/MODULES/LOADING.LCK was created before loading and is only removed on
+ *     a CLEAN shutdown - so the next boot sees it, prints "Camera was not shut
+ *     down cleanly" and loads NO modules at all. That is why enabling many
+ *     modules appears to "stop working" from one boot to the next.
+ *
+ * Removing the lock here means a TCC failure costs you the modules after it,
+ * not every module on the next boot. */
+void _tcc_exit(int code)
 {
     printf("exit(%d)\n", code);
     console_show();
-    while(1) msleep(100); // fixme: stop the task and exit cleanly
+
+    /* Do not leave the crash lock behind: that would disable ALL modules on the
+     * next boot for a failure that only affects this load. */
+    FIO_RemoveFile("ML/MODULES/LOADING.LCK");
+
+    NotifyBox(8000, "Module loading aborted (TCC exit %d).\n"
+                    "Too many modules, or a module needs a missing symbol.\n"
+                    "Disable some modules in the Modules menu.", code);
+
+    while (1) msleep(1000);
 }
 
 /* i don't really understand FIO_SeekSkipFile etc yet, so build seek-able open function */
