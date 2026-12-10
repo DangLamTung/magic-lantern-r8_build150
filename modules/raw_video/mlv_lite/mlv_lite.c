@@ -142,6 +142,18 @@ static const char * aspect_ratio_choices[] =       {"5:1","4:1","3:1","2.67:1","
 
 CONFIG_INT("raw.video.enabled", raw_video_enabled, 0);
 
+/* C-RAW group C knobs (analysis/CRAW_CRX_CODE_REVIEW.md section 6).
+ * craw.direct: encode straight from Canon's RAW LiveView frame instead of the
+ *   mlv_lite DRAM3 slot (plan Phase 3). Off by default: the slot path is the
+ *   one whose addresses are known to be valid.
+ * craw.direct_fallback: set automatically at runtime when an encode takes more
+ *   than 60% of the frame period, so a too-slow direct path degrades to the
+ *   slot path instead of dropping every frame. */
+CONFIG_INT("craw.direct", crx_direct_src, 0);
+static int crx_direct_fallback = 0;      /* runtime, per clip */
+static int crx_direct_slow_hits = 0;
+static int crx_warned_cpu_src = 0;
+
 #define CARD_COUNT 2
 static int is_card_spanning_possible = 0;
 static CONFIG_INT("raw.card_spanning", card_spanning, 0);
@@ -3480,6 +3492,69 @@ static int write_buffer(FILE *f, void *ptr, int dram_ch, int size)
  * The main header and the chunks live in IBus-only memory, so they are streamed
  * straight to the card with FIO_WriteFileIBus - no CPU copy, no HPCopy.
  */
+/* --- group C: direct encoder source -------------------------------------
+ *
+ * Canon's Mem1WritePath publishes the RAW LiveView frame it just wrote:
+ *   state+0x88  u64 IBus address of this frame      (consts.h:163)
+ *   state+0xa0  region / DRAM channel (0x22 = Ch2)  (consts.h:171)
+ * Encoding straight from is saves the slot copy. It is OFF by default because
+ * the address/channel convention is only half-verified (review finding B3) and
+ * the slot path is the known-good one; the log records everything needed to
+ * decide when it is safe to turn on.
+ */
+#define CRX_RAWLV_BASE  0x00016078u   /* RAW_LV_IMGC_STATE (consts.h) */
+
+/* RAW LiveView surface width in pixels (consts.h RAW_LV_WIDTH, +0x58). */
+static int crx_surface_width(void)
+{
+    int w = *(volatile int *)(uintptr_t)(CRX_RAWLV_BASE + 0x58);
+    return (w > 0 && w < 65536) ? w : 0;
+}
+
+static int crx_direct_available(void)
+{
+    return *(volatile uint32_t *)(uintptr_t)CRX_RAWLV_BASE ? 1 : 0;
+}
+
+static uint64_t crx_direct_src_addr(void)
+{
+    return *(volatile uint64_t *)(uintptr_t)(CRX_RAWLV_BASE + 0x88);
+}
+
+static uint32_t crx_direct_region(void)
+{
+    return *(volatile uint32_t *)(uintptr_t)(CRX_RAWLV_BASE + 0xa0);
+}
+
+/* Encode time budget: the plan says fall back to the slot path when an encode
+ * costs more than 60% of the frame period (Phase 3 acceptance). */
+static void crx_note_encode_time(int ms)
+{
+    int fps = fps_get_current_x1000();
+    int frame_ms;
+
+    if (fps <= 0) return;
+    frame_ms = 1000000 / fps;
+    if (frame_ms <= 0) return;
+
+    if (!crx_direct_src || crx_direct_fallback) return;
+
+    if (ms * 10 > frame_ms * 6)
+    {
+        if (++crx_direct_slow_hits >= 2)
+        {
+            crx_direct_fallback = 1;
+            printf("C-RAW: direct source too slow (%d ms of %d ms frame) - "
+                   "falling back to the slot path\n", ms, frame_ms);
+            craw_crx_note_result(-100, ms, 0, 0, 0, 0, 0, 0);
+        }
+    }
+    else
+    {
+        crx_direct_slow_hits = 0;
+    }
+}
+
 static REQUIRES(RawRecTask)
 int crx_write_vidf(FILE *f, void *ptr, int dram_ch, int card_index)
 {
@@ -3492,9 +3567,32 @@ int crx_write_vidf(FILE *f, void *ptr, int dram_ch, int card_index)
     uint32_t crx_handle = 0;      /* released only after the payload is written */
     int i;
 
-    src = dram_ch ? (((uint64_t)dram_ch << 32) | (uint32_t)ptr)
-                  : (uint64_t)(uint32_t)(uintptr_t)ptr;
-    src += VIDF_HDR_SIZE;
+    if (crx_direct_src && !crx_direct_fallback && crx_direct_available())
+    {
+        /* Canon's own RAW LV frame: address is already IBus-form in +0x88, the
+         * channel/region lives in +0xa0 (0x22 = Ch2 on R8, consts.h:171). */
+        uint32_t region = crx_direct_region();
+        uint32_t ch = region & 0x0Fu;
+        src = crx_direct_src_addr();
+        if (ch) src = ((uint64_t)ch << 32) | (uint32_t)(src & 0xFFFFFFFFu);
+        printf("C-RAW direct src=0x%08X%08X region=0x%02X\n",
+               (unsigned)(src >> 32), (unsigned)(uint32_t)src, (unsigned)region);
+    }
+    else
+    {
+        src = dram_ch ? (((uint64_t)dram_ch << 32) | (uint32_t)ptr)
+                      : (uint64_t)(uint32_t)(uintptr_t)ptr;
+        src += VIDF_HDR_SIZE;
+        if (!dram_ch && !crx_warned_cpu_src)
+        {
+            /* Without an IBus/DRAM3 slot the source is a plain CPU address.
+             * Canon's encoder reads IBus space, so this clip is expected to
+             * produce garbage - say so once instead of silently. */
+            crx_warned_cpu_src = 1;
+            printf("C-RAW: WARNING slot is not IBus memory (dram_ch=0) - "
+                   "encoder source 0x%08X may be unreadable\n", (unsigned)(uint32_t)src);
+        }
+    }
 
     /* 1000 ms, not the probe's 8 s: the writer task is blocked while waiting, and
      * a stalled encode must fail the clip quickly instead of freezing recording. */
@@ -3507,9 +3605,13 @@ int crx_write_vidf(FILE *f, void *ptr, int dram_ch, int card_index)
         {
             craw_crx_note_result(erc, dt, 0, 0, 0, 0, 0, 0);
             printf("C-RAW: encode failed rc=%d after %d ms\n", erc, dt);
+            /* Flush now: if this failure is the first symptom of an encoder
+             * hang, the clip will die before stop() and we would lose the log. */
+            craw_crx_log_flush("ML/LOGS/CRAW_TEST.LOG");
             return 0;
         }
 
+        crx_note_encode_time(dt);
         {
             uint32_t tot = CRAW_CRX_HDR_SIZE + fr.hs;
             int k;
@@ -3772,7 +3874,24 @@ void raw_video_rec_task(uint32_t card_index)
         }
         if (OUTPUT_CRX)
         {
-            int crx_rc = craw_crx_start(res_x, res_y, 14, res_x * BPP / 8);
+            int crx_rc;
+            crx_direct_fallback = 0;
+            crx_direct_slow_hits = 0;
+            crx_rc = craw_crx_start(res_x, res_y, 14, res_x * BPP / 8);
+            printf("C-RAW geometry: %dx%d line=%d bpp=14 enc=%d-bit fps=%d.%03d "
+                   "direct=%d surface=%d\n",
+                   res_x, res_y, res_x * BPP / 8, CRX_ENC_BPP,
+                   fps_get_current_x1000() / 1000, fps_get_current_x1000() % 1000,
+                   crx_direct_src, crx_surface_width());
+            /* B3 mitigation: a pitch mismatch means the encoder would read the
+             * wrong rows. The slot path uses res_x as the row length, so if
+             * Canon is writing a different width this clip is guaranteed bad. */
+            if (crx_surface_width() > 0 && crx_surface_width() != res_x)
+            {
+                printf("C-RAW: WARNING surface width %d != container %d - "
+                       "encoder pitch will not match the frame\n",
+                       crx_surface_width(), res_x);
+            }
             printf("C-RAW start: rc=%d (%dx%d line %d, enc %d-bit)\n",
                    crx_rc, res_x, res_y, res_x * BPP / 8, CRX_ENC_BPP);
             if (crx_rc != 0)
@@ -5093,6 +5212,7 @@ MODULE_CONFIGS_START()
     MODULE_CONFIG(card_spanning)
     MODULE_CONFIG(dolly_mode)
     MODULE_CONFIG(preview_mode)
+    MODULE_CONFIG(crx_direct_src)
     MODULE_CONFIG(use_srm_memory)
     MODULE_CONFIG(use_dram3_memory)
     MODULE_CONFIG(small_hacks)
