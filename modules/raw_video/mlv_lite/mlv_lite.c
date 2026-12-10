@@ -3601,6 +3601,16 @@ int crx_write_vidf(FILE *f, void *ptr, int dram_ch, int card_index)
         }
     }
 
+    /* Canon's encoder is shared: if Canon starts recording (or is recording)
+     * while our clip runs, encoding now would collide on the same manager/ring.
+     * Abort the clip cleanly; frames already written remain valid. */
+    if (RECORDING_H264)
+    {
+        printf("C-RAW: aborted - Canon is recording (RECORDING_H264)\n");
+        NotifyBox(6000, "C-RAW: Canon started recording - clip aborted");
+        return 0;
+    }
+
     /* 1000 ms, not the probe's 8 s: the writer task is blocked while waiting, and
      * a stalled encode must fail the clip quickly instead of freezing recording. */
     {
@@ -3896,6 +3906,11 @@ void raw_video_rec_task(uint32_t card_index)
             crx_direct_slow_hits = 0;
             crx_direct_logged = 0;
             crx_warned_cpu_src = 0;
+            if (RECORDING_H264)
+            {
+                NotifyBox(5000, "C-RAW: stop Canon recording first");
+                goto cleanup;
+            }
             crx_rc = craw_crx_start(res_x, res_y, 14, res_x * BPP / 8);
             printf("C-RAW geometry: %dx%d line=%d bpp=14 enc=%d-bit fps=%d.%03d "
                    "direct=%d surface=%d\n",
