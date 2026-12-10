@@ -33,14 +33,24 @@
 // init_remap_mmu(), never during early boot.
 // NOTE: never re-add CONFIG_MMU_EXTRA_SYS_MEM - moving sys_objs_start /
 // sys_mem_start breaks Canon's pool layout on R8 1.5.0.
-// BLOCKER (measured in QEMU): with these ON, boot hangs inside Canon's CPU1
-// bring-up (pc0 spins at 0xE0276480) and no module ever loads. Root cause:
-// src/sgi.c is compiled only for CONFIG_DIGIC_678X, but R8 defines
-// CONFIG_DIGIC_X, so register_wake_handler()/the SGI sleep-wake pair is not
-// actually implemented on R8 - apply_patches() then waits on a CPU1 handshake
-// that never completes. Port sgi.c to DIGIC X (real GIC SGI, same as R6
-// 1.9.0 which does define CONFIG_SGI_HANDLERS) before enabling these again.
-// The runtime-page MMU code is ported and compiles; it stays inactive.
+// Both flags are ON in this build.
+//
+// HISTORY / CORRECTION: an earlier comment here blamed the SGI boot hang on
+// "src/sgi.c is compiled only for CONFIG_DIGIC_678X, but R8 defines
+// CONFIG_DIGIC_X". That explanation is WRONG - src/internals-common.h derives
+// CONFIG_DIGIC_678X from CONFIG_DIGIC_X, so the whole SGI + RPC stack really is
+// compiled for R8. This was corrected in
+// analysis/R8_OPENGATE_AND_DYNAMIC_MMU_PLAN.md ("CORRECTION (important)"); the
+// comment above survived that correction and is now replaced by this one.
+//
+// What is actually known:
+//  - A boot hang (pc0 spinning at 0xE0276480, no module loads, 0 asserts) was
+//    once observed in QEMU with these flags plus runtime MMU pages. The real
+//    cause has NOT been identified yet.
+//  - CONFIG_MMU_RUNTIME_PAGES is 0 (internals.h), so only the single boot-time
+//    remap page is in use; runtime pages are never allocated.
+//  - The current build boots and loads modules with both flags ON. Do NOT raise
+//    CONFIG_MMU_RUNTIME_PAGES without diagnosing that hang first.
 #define CONFIG_SGI_HANDLERS
 #define CONFIG_MMU_REMAP
 

@@ -3319,7 +3319,7 @@ void init_mlv_chunk_headers(struct raw_info *raw_info)
         file_hdr[i].fileFlags = 4;
         file_hdr[i].videoClass = MLV_VIDEO_CLASS_RAW |
             (OUTPUT_COMPRESSION ? MLV_VIDEO_CLASS_FLAG_LJ92 : 0) |
-            (OUTPUT_CRX ? 0x1000 : 0);   /* EOS R fork convention: 0x1000 = CRX */
+            (OUTPUT_CRX ? MLV_VIDEO_CLASS_FLAG_CRX : 0);   /* CRX: VIDF payload is CRXV */
         file_hdr[i].audioClass = 0;
         file_hdr[i].videoFrameCount = 0; //autodetect
         file_hdr[i].audioFrameCount = 0;

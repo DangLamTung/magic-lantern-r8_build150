@@ -2033,7 +2033,14 @@ static void mlv_play_mlv(char *filename, FILE **chunk_files, uint32_t chunk_coun
                 }
             }
             
-            if((main_header.videoClass & 0x0F) != MLV_VIDEO_CLASS_RAW)
+            if (main_header.videoClass & MLV_VIDEO_CLASS_FLAG_CRX)
+            {
+                /* C-RAW: the VIDF payload is a CRXV record (Canon's CR3 bitstream),
+                 * not pixels. Rendering it as raw would show garbage, so refuse it
+                 * explicitly instead. Convert on a PC with crx2mlv.py. */
+                bmp_printf(FONT_MED, 20, 300, "(C-RAW/CRX: convert on PC)");
+            }
+            else if((main_header.videoClass & 0x0F) != MLV_VIDEO_CLASS_RAW)
             {
                 bmp_printf(FONT_MED, 20, 300, "(format not supported)");
             }

@@ -2571,9 +2571,16 @@ static int prop_set_rawshutter(unsigned shutter)
         /* no confirmation? try set shutter 2 stops away from final value, and back */
         int sx = shutter > 128 ? shutter - 16 : shutter + 16;
 #if defined(CONFIG_R8)
-        (void)prop_write_int(PROP_SHUTTER, lens_raw_to_dx(sx, 7));
-        msleep(20);
-        (void)prop_write_int(PROP_SHUTTER, lens_raw_to_dx(shutter, 7));
+        {
+            /* Same guard as the main path: below the scale origin there is no
+             * positive dx value, so writing 0 would ask Canon for a nonsense
+             * shutter instead of refusing. */
+            int dx1 = lens_raw_to_dx(sx, 7);
+            int dx2 = lens_raw_to_dx(shutter, 7);
+            if (dx1 > 0) (void)prop_write_int(PROP_SHUTTER, dx1);
+            msleep(20);
+            if (dx2 > 0) (void)prop_write_int(PROP_SHUTTER, dx2);
+        }
 #else
         prop_request_change_wait( PROP_SHUTTER, &sx, 4, 100);
         prop_request_change_wait( PROP_SHUTTER, &shutter, 4, 100);

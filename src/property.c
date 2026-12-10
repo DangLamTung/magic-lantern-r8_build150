@@ -315,7 +315,17 @@ static void prop_reset_ack(uint32_t property)
  * Nothing here can run before Canon's PropMgr is up: the whole set is consulted
  * only from prop_request_change(), which boot code reaches with mode 1 ids. */
 CONFIG_INT("prop.mode", prop_write_mode, 1);
+
 CONFIG_INT("prop.extra", prop_extra_writes, 0);
+/* Exposed for the UI: 0 = all writes refused, 1 = base whitelist only (default),
+ * 2 = base + extra whitelist, 3 = dry-run. */
+int prop_write_level(void)
+{
+    if (prop_extra_writes && prop_write_mode == 1)
+        return 2;
+    return prop_write_mode;
+}
+
 
 /* Dry-run accounting (prop.mode = 3): writes are refused but remembered, so a
  * hardware run can show WHICH properties ML would touch and WHEN, with zero risk.

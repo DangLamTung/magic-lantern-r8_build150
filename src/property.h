@@ -697,6 +697,9 @@ prop_register_slave(
 
 // prop
 void prop_request_change( unsigned property, const void* addr, size_t len );
+/* 0 = all writes refused, 1 = base whitelist only (default), 2 = full,
+ * 3 = dry-run. See the per-platform property_whitelist.h. */
+int prop_write_level(void);
 /** Same, but bypassing the is_prop_allowed() whitelist (modules: use this for
  *  properties ML does not list, e.g. PROP_PC_FLAVOR1_PARAM 0x04010001). */
 void prop_request_change_unfiltered( unsigned property, const void* addr, size_t len );

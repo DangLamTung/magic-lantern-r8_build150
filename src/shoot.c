@@ -3940,7 +3940,38 @@ extern MENU_UPDATE_FUNC(digic_black_print);
 
 extern int digic_shadow_lift;
 
+#if defined(CONFIG_PROP_REQUEST_CHANGE) && (defined(CONFIG_DIGIC_X) || defined(CONFIG_DIGIC_678X))
+/* DIGIC X keeps a property WRITE whitelist (see the per-platform
+ * property_whitelist.h).
+ * With the default prop.mode = 1 only the two movie properties are writable, so
+ * ISO/shutter/aperture/WB/drive changes from ML are silent no-ops. Every user who
+ * reports "the menu does nothing" is hitting this, so surface it here. */
+static MENU_UPDATE_FUNC(prop_write_status_update)
+{
+    int lvl = prop_write_level();
+
+    MENU_SET_VALUE("%s",
+        lvl <= 0 ? "BLOCKED (prop.mode = 0)" :
+        lvl == 3 ? "dry-run (prop.mode = 3)" :
+        lvl >= 2 ? "full (prop.mode = 2)" :
+                   "limited (prop.mode = 1)");
+
+    if (lvl <= 1)
+        MENU_SET_WARNING(MENU_WARN_NOT_WORKING,
+            "ISO/shutter/aperture/WB/drive writes are blocked - add prop.mode = 2 to ML/SETTINGS/MAGIC.CFG");
+}
+#endif
+
 static struct menu_entry expo_menus[] = {
+#if defined(CONFIG_PROP_REQUEST_CHANGE) && (defined(CONFIG_DIGIC_X) || defined(CONFIG_DIGIC_678X))
+    {
+        .name   = "ML exposure control",
+        .update = prop_write_status_update,
+        .help   = "Whether ML is allowed to write Canon's exposure properties.",
+        .help2  = "prop.mode 1 (default) blocks ISO/shutter/aperture/WB/drive. "
+                  "Set prop.mode = 2 in MAGIC.CFG to enable them.",
+    },
+#endif
     #ifdef FEATURE_WHITE_BALANCE
     {
         .name = "White Balance",
