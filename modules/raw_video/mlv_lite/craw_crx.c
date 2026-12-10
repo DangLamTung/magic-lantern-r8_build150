@@ -165,6 +165,15 @@ int craw_crx_encode(uint64_t src_ibus, struct craw_crx_frame *out, int timeout_m
     memset(out, 0, sizeof(*out));
     *handle_out = 0;
 
+    /* algsmgr is a SHARED resource: the manager, its event queue and the 8-slot
+     * buffer ring are the same ones Canon uses for movie (H.264/HEVC) and still
+     * (JPEG/CR3) encoding. craw_crx_start() cleared the "encoder id 0 already
+     * initialised" flag, so if it is 1 again something else called
+     * algsmgrEncInit behind us - our descriptor is no longer the active
+     * profile and encoding now would collide. Refuse instead of corrupting. */
+    if (crx_flag_addr && RD32(crx_flag_addr) != 0u)
+        return -6;                     /* encoder taken over by Canon */
+
     /* descriptor: 0x58 bytes, only the fields we can justify are set */
     memset(desc, 0, sizeof(desc));
     desc[0] = 0;                       /* type 0 = lossless CR3            */

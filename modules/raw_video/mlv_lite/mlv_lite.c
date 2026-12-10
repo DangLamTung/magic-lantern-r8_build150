@@ -3611,6 +3611,16 @@ int crx_write_vidf(FILE *f, void *ptr, int dram_ch, int card_index)
         if (erc != 0)
         {
             craw_crx_note_result(erc, dt, 0, 0, 0, 0, 0, 0);
+            if (erc == -6)
+            {
+                /* Canon re-initialised the shared encoder during our clip (a
+                 * movie or a still is being encoded). Stop the clip instead of
+                 * writing bitstream that belongs to Canon's frame. */
+                printf("C-RAW: aborted - Canon took the encoder back "
+                       "(movie/still encoding during the clip)\n");
+                NotifyBox(6000, "C-RAW: Canon used the encoder - clip aborted");
+                goto write_fail;
+            }
             printf("C-RAW: encode failed rc=%d after %d ms\n", erc, dt);
             /* Flush now: if this failure is the first symptom of an encoder
              * hang, the clip will die before stop() and we would lose the log. */
