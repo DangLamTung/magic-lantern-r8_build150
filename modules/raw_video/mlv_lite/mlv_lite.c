@@ -60,6 +60,7 @@
 #include "patch.h"
 #include "lvinfo.h"
 #include "beep.h"
+#include "craw_crx.h"
 #include "raw.h"
 #include "zebra.h"
 #include "focus.h"
@@ -190,7 +191,17 @@ static CONFIG_INT("raw.standby_low_res", standby_low_res, 1);
 #define OUTPUT_14BIT_LOSSLESS 3
 #define OUTPUT_12BIT_LOSSLESS 4
 #define OUTPUT_AUTO_BIT_LOSSLESS 5
-#define OUTPUT_COMPRESSION (output_format>2)
+#define OUTPUT_10BIT_CRX 6
+#define OUTPUT_12BIT_CRX 7
+/* C-RAW: Canon's own lossless encoder (algsmgr) writes a CRXV record per VIDF.
+ * It is deliberately NOT part of OUTPUT_COMPRESSION: the RAW source frames are
+ * still captured, sized and EDMAC-aligned exactly like the uncompressed path, so
+ * slots/max_frame_size/DRAM3/alignment stay byte-for-byte the working code. Only
+ * the writer differs. LJ92 (OUTPUT_COMPRESSION) stays 3..5 and is dead on DIGIC X. */
+#define OUTPUT_COMPRESSION (output_format>2 && output_format<6)
+#define OUTPUT_CRX         (output_format>=6)
+/* bit depth fed to Canon's encoder (the container stays 14-bit LE14) */
+#define CRX_ENC_BPP        (output_format==OUTPUT_10BIT_CRX ? 10 : 12)
 
 /* container BPP (variable for uncompressed, always 14 for lossless JPEG) */
 static const int bpp_container[] = { 14, 12, 10, 14, 14, 14, 14, 14, 14 };
@@ -203,6 +214,14 @@ static const int bpp_container[] = { 14, 12, 10, 14, 14, 14, 14, 14, 14 };
 
 static int bpp_digital_gain()
 {
+    /* C-RAW: the native 14-bit stream goes to Canon's encoder, which does the
+     * bit-depth reduction itself (descriptor bpp = CRX_ENC_BPP). mlv_lite's own
+     * digital gain must stay off or the frame would be shifted down twice. */
+    if (OUTPUT_CRX)
+    {
+        return 14;
+    }
+
     if (output_format <= OUTPUT_14BIT_LOSSLESS)
     {
         return 14;
@@ -1278,12 +1297,22 @@ static MENU_UPDATE_FUNC(output_format_update)
         case OUTPUT_10BIT_UNCOMPRESSED:
             MENU_SET_RINFO("70%%");
             break;
+        case OUTPUT_10BIT_CRX:
+        case OUTPUT_12BIT_CRX:
+            MENU_SET_RINFO("C-RAW");
+            break;
         default:
             MENU_SET_RINFO("~%d%%", get_estimated_compression_ratio());
             break;
     }
 
-    if (output_format > OUTPUT_14BIT_LOSSLESS)
+    if (OUTPUT_CRX)
+    {
+        /* Canon's lossless CR3 stream; the displayed depth is what we ask the
+         * encoder for, not BPP_D (which stays 14 - no digital gain). */
+        MENU_SET_VALUE("%d-bit CRX", CRX_ENC_BPP);
+    }
+    else if (output_format > OUTPUT_14BIT_LOSSLESS)
     {
         MENU_SET_VALUE("%d-bit lossless", BPP_D);
 
@@ -3289,7 +3318,8 @@ void init_mlv_chunk_headers(struct raw_info *raw_info)
         file_hdr[i].fileCount = 0; //autodetect
         file_hdr[i].fileFlags = 4;
         file_hdr[i].videoClass = MLV_VIDEO_CLASS_RAW |
-            (OUTPUT_COMPRESSION ? MLV_VIDEO_CLASS_FLAG_LJ92 : 0);
+            (OUTPUT_COMPRESSION ? MLV_VIDEO_CLASS_FLAG_LJ92 : 0) |
+            (OUTPUT_CRX ? 0x1000 : 0);   /* EOS R fork convention: 0x1000 = CRX */
         file_hdr[i].audioClass = 0;
         file_hdr[i].videoFrameCount = 0; //autodetect
         file_hdr[i].audioFrameCount = 0;
@@ -3437,10 +3467,80 @@ static int write_buffer(FILE *f, void *ptr, int dram_ch, int size)
     return FIO_WriteFile(f, ptr, size);
 }
 
+/* ---- C-RAW writer ---------------------------------------------------------
+ *
+ * Replaces the raw frame body with a CRXV record produced by Canon's encoder.
+ * The RAW capture side is untouched: the slot still holds VIDF_HDR_SIZE + raw
+ * bytes at 14 bpp, exactly like the 14-bit uncompressed path, so slot sizing,
+ * EDMAC alignment and DRAM Ch3 usage stay identical.
+ *
+ * The VIDF header is rebuilt from the per-frame template (same crop/pan/timestamp
+ * fields) with blockSize covering header + CRXV. Body layout, per the EOS R fork:
+ *   'CRXV' ver n hs | sizes[n] at +32 | CMP1 main header | n bitstream chunks
+ * The main header and the chunks live in IBus-only memory, so they are streamed
+ * straight to the card with FIO_WriteFileIBus - no CPU copy, no HPCopy.
+ */
+static REQUIRES(RawRecTask)
+int crx_write_vidf(FILE *f, void *ptr, int dram_ch, int card_index)
+{
+    struct craw_crx_frame fr;
+    uint8_t crxv[CRAW_CRX_HDR_SIZE];
+    mlv_vidf_hdr_t vh;
+    uint64_t src;
+    uint32_t total;
+    int i;
+
+    src = dram_ch ? (((uint64_t)dram_ch << 32) | (uint32_t)ptr)
+                  : (uint64_t)(uint32_t)(uintptr_t)ptr;
+    src += VIDF_HDR_SIZE;
+
+    if (craw_crx_encode(src, &fr, 8000) != 0)
+    {
+        printf("C-RAW: encode failed\n");
+        return 0;
+    }
+
+    craw_crx_pack_header(&fr, crxv);
+
+    vh = vidf_hdr;
+    mlv_set_type((mlv_hdr_t *)&vh, "VIDF");
+    total = VIDF_HDR_SIZE + CRAW_CRX_HDR_SIZE + fr.hs;
+    for (i = 0; i < fr.n; i++) total += fr.chunk_size[i];
+    vh.blockSize = total;
+
+    if ((uint32_t)FIO_WriteFile(f, &vh, VIDF_HDR_SIZE) != (uint32_t)VIDF_HDR_SIZE) return 0;
+    if ((uint32_t)FIO_WriteFile(f, crxv, CRAW_CRX_HDR_SIZE) != (uint32_t)CRAW_CRX_HDR_SIZE) return 0;
+    if ((uint32_t)FIO_WriteFileIBus(f, fr.hdr_fio, fr.hs) != fr.hs) return 0;
+    for (i = 0; i < fr.n; i++)
+        if ((uint32_t)FIO_WriteFileIBus(f, fr.chunk_fio[i], fr.chunk_size[i]) != fr.chunk_size[i])
+            return 0;
+
+    written_total[card_index] += total;
+    written_chunk[card_index] += total;
+    chunk_frame_count[card_index] += 1;
+    return (int)total;
+}
+
 static REQUIRES(RawRecTask)
 int write_frames(FILE **pf, void *ptr, int dram_ch, int group_size, int num_frames, int card_index)
 {
     FILE *f = *pf;
+
+    /* C-RAW: every VIDF is a variable-size CRXV, so it has its own write path and
+     * its own byte accounting. Meta blocks (num_frames == 0) are written as-is. */
+    if (OUTPUT_CRX)
+    {
+        if (num_frames > 0)
+        {
+            if (!crx_write_vidf(f, ptr, dram_ch, card_index))
+                return 0;
+        }
+        else if (write_buffer(f, ptr, dram_ch, group_size) != group_size)
+        {
+            return 0;
+        }
+        return 1;
+    }
     
     /* if we know there's a 4GB file size limit and we're about to exceed it, go ahead and make a new chunk */
     if (file_size_limit && written_chunk[card_index] + group_size > 0xFFFFFFFF)
@@ -3614,6 +3714,21 @@ void raw_video_rec_task(uint32_t card_index)
         /* note: rec_trigger is implemented via pre_recording */
         pre_record_triggered = !pre_record && !rec_trigger;
         pre_record_first_frame = 0;
+
+        /* C-RAW: bring Canon's encoder stage up for the lifetime of this clip.
+         * This saves/clears the "encoder id 0 initialised" flag so Canon
+         * re-initialises the encoder from our descriptor; craw_crx_stop() hands
+         * it back. Failure is non-fatal: the writer will report encode errors.
+         * The frame we encode is exactly the frame that would otherwise be
+         * written raw (res_x x res_y at container BPP), with its own line size. */
+        if (OUTPUT_CRX)
+        {
+            int crx_rc = craw_crx_start(res_x, res_y, 14, res_x * BPP / 8);
+            printf("C-RAW start: rc=%d (%dx%d line %d, enc %d-bit)\n",
+                   crx_rc, res_x, res_y, res_x * BPP / 8, CRX_ENC_BPP);
+            if (crx_rc != 0)
+                NotifyBox(4000, "C-RAW: encoder not available (%d)\nsee console", crx_rc);
+        }
 
         if (use_h264_proxy())
         {
@@ -3839,6 +3954,9 @@ void raw_video_rec_task(uint32_t card_index)
 
         /* grouped frames from w_head to last_grouped (including both ends) */
         int num_frames = MOD(last_grouped - w_head + 1, COUNT(writing_queue));
+        /* C-RAW: each frame becomes a variable-size CRXV, so it must be written
+         * on its own - never as part of a contiguous group. */
+        if (OUTPUT_CRX && num_frames > 1) num_frames = 1;
         
         int free_slots = count_free_slots();
         
@@ -4150,6 +4268,7 @@ cleanup:
 
     if (card_index == 0) // avoid cleaning up twice on dual slot cams
     {
+        if (OUTPUT_CRX) craw_crx_stop();   /* hand the encoder back to Canon */
         take_semaphore(settings_sem, 0);
         free_buffers();
         restore_bit_depth();
@@ -4355,7 +4474,7 @@ static struct menu_entry raw_video_menu[] =
             {
                 .name       = "Data format",
                 .priv       = &output_format,
-                .max        = 5,
+                .max        = 7,
                 .update     = output_format_update,
                 .choices    = CHOICES(
                                 "14-bit",
@@ -4364,6 +4483,8 @@ static struct menu_entry raw_video_menu[] =
                                 "14-bit lossless",
                                 "12-bit lossless",
                                 "11...8-bit lossless",
+                                "10-bit CRX",
+                                "12-bit CRX",
                               ),
                 .help       = "Choose the output format (bit depth, compression) for the raw stream:",
                 .help2      = "14-bit: native uncompressed format used in Canon firmware.\n"
@@ -4372,6 +4493,8 @@ static struct menu_entry raw_video_menu[] =
                               "14-bit compressed with Canon's Lossless JPEG. Recommended ISO < 100.\n"
                               "Signal divided by 4 before compression. Recommended ISO 100-1600.\n"
                               "Signal divided by 8/16/32/64 before compression, depending on ISO.\n"
+                              "C-RAW / CRX: Canon's own lossless CR3 encoder (experimental, DIGIC X only).\n"
+                              "Writes a CRXV record per frame; needs ML/LOGS test on hardware.\n"
             },
             {
                 .name = "Preview",

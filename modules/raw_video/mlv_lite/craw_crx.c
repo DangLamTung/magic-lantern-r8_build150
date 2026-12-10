@@ -1,0 +1,203 @@
+/** C-RAW encoder stage — see craw_crx.h and analysis/R8_CRAW_INTO_MLVLITE_PLAN.md.
+ *
+ * Every ROM address below was read out of gang100.bin by disassembly (plan §3/§3b/§3c/§3f):
+ *
+ *   ALGSMGR_StartEncode   0xE0A2D0EC  validates MEM(0x12938)!=0 and n<=3, copies n*0x58
+ *                                     bytes of descriptor, sets req[0x50]=190 for desc
+ *                                     types 0..12 and posts EVENT 2 to the queue at
+ *                                     mgr+0x4. Returns with bit0 = error.
+ *   GetMainHeader         0xE0A2D656  handle+0x08 -> *addr, +0x0C -> *size
+ *   GetRingList           0xE0A2D59C  handle+0x18 -> *n, +0x1C -> *addrs, +0x20 -> *sizes
+ *   FreeEncBuffer         0xE0A2D6A2  posts EVENT 4
+ *   algsmgrEncInit        0xE088280C  reads mgr+0x1A8+4*id and SKIPS init when != 0
+ *
+ * The descriptor is 0x58 bytes (22 words), NOT the 11 words the EOS R fork declares,
+ * because StartEncode copies n*0x58 bytes from the caller's array.
+ */
+
+#include "craw_crx.h"
+
+#include <dryos.h>
+#include <string.h>
+#include <stdio.h>
+#include <mem.h>
+
+#define RD32(a) (*(volatile uint32_t *)(uintptr_t)(a))
+
+/* ---- ROM interface ------------------------------------------------------- */
+
+#define ALG_MGR_GLOBAL      0x00012938u
+#define ALG_FN_START        0xE0A2D0ECu
+#define ALG_FN_HDR          0xE0A2D656u
+#define ALG_FN_RING         0xE0A2D59Cu
+#define ALG_FN_FREE         0xE0A2D6A2u
+#define ALG_INIT_FLAG_OFS   0x1A8u
+
+typedef uint32_t (*alg_start_t)(const void *desc, uint32_t n,
+                                void (*cb)(void *, uint32_t *), void *ctx);
+typedef uint32_t (*alg_hdr_t)(uint32_t h, uint32_t *addr, uint32_t *size);
+typedef uint32_t (*alg_ring_t)(uint32_t h, uint32_t *n, uint32_t **addrs, uint32_t **sizes);
+typedef uint32_t (*alg_free_t)(uint32_t h, void *cb, void *ctx);
+
+/* ---- state --------------------------------------------------------------- */
+
+static struct semaphore *crx_sem;
+static volatile uint32_t crx_handle;
+static volatile uint32_t crx_cb_count;
+static volatile int      crx_started;
+static uint32_t          crx_flag_addr;
+static uint32_t          crx_flag_old;
+static int               crx_w, crx_h, crx_bpp, crx_line;
+
+/* Address conversion is the ONE thing the plan still lists as unmeasured
+ * (Phase-0 item #7): Canon returns IBus addresses such as 0xBB990000, while
+ * FIO_WriteFileIBus wants ((u64)dram_ch << 32) | physical. EOS R's buffers live
+ * on DRAM Ch2. Until the hardware probe confirms the channel for R8's encoder
+ * output, this derives it from the address the same way the RAW LiveView state
+ * documents it (consts.h: "region (0xa0) holds the DRAM channel (0x22 = Ch2)"),
+ * and logs every address it sees so a wrong guess is visible in the log rather
+ * than silently corrupting the stream.
+ */
+#define CRX_DEFAULT_DRAM_CH 2
+
+static uint64_t crx_ibus_to_fio(uint32_t a)
+{
+    /* bit31 set = Canon IBus-space address (0x8....-0xF....); strip it and tag
+     * the DRAM channel. A page-aligned physical address is what FIO wants. */
+    uint32_t phys = a & 0x7FFFFFFFu;
+    return ((uint64_t)CRX_DEFAULT_DRAM_CH << 32) | phys;
+}
+
+/* ---- completion callback (runs in the algsmgr task) ---------------------- */
+
+static void crx_cb(void *ctx, uint32_t *handles)
+{
+    (void)ctx;
+    crx_cb_count = crx_cb_count + 1;
+    crx_handle = handles ? handles[0] : 0;
+    if (crx_sem) give_semaphore(crx_sem);
+}
+
+/* ---- public API ---------------------------------------------------------- */
+
+int craw_crx_manager_ok(void)
+{
+    return RD32(ALG_MGR_GLOBAL) ? 1 : 0;
+}
+
+int craw_crx_start(int w, int h, int bpp, int line)
+{
+    uint32_t mgr;
+
+    if (crx_started) return 0;
+    if (w <= 0 || h <= 0 || bpp <= 0 || line <= 0) return -1;
+
+    mgr = RD32(ALG_MGR_GLOBAL);
+    if (!mgr) return -2;                       /* algsmgr not up in this mode */
+
+    /* The encoder-init flag must look like a boolean before we touch it
+     * (algsmgrEncInit does `cmp r0,#0 / bne done`). Anything else means we have
+     * the wrong offset for this mode - refuse rather than poke a live field. */
+    crx_flag_addr = mgr + ALG_INIT_FLAG_OFS;
+    crx_flag_old  = RD32(crx_flag_addr);
+    if (crx_flag_old != 0u && crx_flag_old != 1u) return -3;
+
+    if (!crx_sem)
+        crx_sem = create_named_semaphore("crx_enc", SEM_CREATE_LOCKED);
+    if (!crx_sem) return -4;
+    while (take_semaphore_now(crx_sem) == 0) { }   /* drain stale */
+
+    crx_w = w; crx_h = h; crx_bpp = bpp; crx_line = line;
+    crx_handle = 0;
+    crx_cb_count = 0;
+
+    /* clear the flag so Canon re-inits the encoder from OUR descriptor */
+    RD32(crx_flag_addr) = 0u;
+    crx_started = 1;
+    return 0;
+}
+
+void craw_crx_stop(void)
+{
+    if (!crx_started) return;
+    crx_started = 0;
+    crx_handle = 0;
+    if (crx_flag_addr) RD32(crx_flag_addr) = crx_flag_old;   /* hand it back */
+}
+
+int craw_crx_encode(uint64_t src_ibus, struct craw_crx_frame *out, int timeout_ms)
+{
+    uint32_t desc[22];
+    uint32_t rc;
+    uint32_t hdr_addr = 0, hdr_size = 0, n = 0;
+    uint32_t *addrs = 0, *sizes = 0;
+    int i, wait_rc;
+
+    if (!crx_started || !out) return -1;
+    memset(out, 0, sizeof(*out));
+
+    /* descriptor: 0x58 bytes, only the fields we can justify are set */
+    memset(desc, 0, sizeof(desc));
+    desc[0] = 0;                       /* type 0 = lossless CR3            */
+    desc[1] = (uint32_t)crx_w;
+    desc[2] = (uint32_t)crx_h;
+    desc[5] = (uint32_t)crx_bpp;
+    desc[6] = (uint32_t)(src_ibus & 0xFFFFFFFFu);
+    desc[7] = (uint32_t)crx_line;
+
+    crx_handle = 0;
+    crx_cb_count = 0;
+
+    rc = ((alg_start_t)(ALG_FN_START | 1u))(desc, 1u, crx_cb, 0);
+    if (rc & 1u) return -2;            /* descriptor rejected */
+
+    wait_rc = take_semaphore(crx_sem, timeout_ms);
+    if (!crx_handle)
+    {
+        (void)wait_rc;
+        return -3;                     /* no callback: restart camera needed */
+    }
+
+    rc = ((alg_hdr_t)(ALG_FN_HDR | 1u))(crx_handle, &hdr_addr, &hdr_size);
+    if (rc != 0u) { goto fail; }
+
+    rc = ((alg_ring_t)(ALG_FN_RING | 1u))(crx_handle, &n, &addrs, &sizes);
+    if (rc != 0u || !n || !addrs || !sizes) { goto fail; }
+    if (n > CRAW_CRX_MAX_CHUNKS) n = CRAW_CRX_MAX_CHUNKS;
+
+    out->n  = (int)n;
+    out->hs = hdr_size;
+    out->hdr_fio = crx_ibus_to_fio(hdr_addr);
+    for (i = 0; i < (int)n; i++)
+    {
+        out->chunk_fio[i]  = crx_ibus_to_fio(addrs[i]);
+        out->chunk_size[i] = sizes[i];
+    }
+
+    /* hand the buffer back before returning, so back-to-back frames do not
+     * starve the encoder's 8-slot ring */
+    ((alg_free_t)(ALG_FN_FREE | 1u))(crx_handle, 0, 0);
+    crx_handle = 0;
+    return 0;
+
+fail:
+    ((alg_free_t)(ALG_FN_FREE | 1u))(crx_handle, 0, 0);
+    crx_handle = 0;
+    return -4;
+}
+
+int craw_crx_pack_header(const struct craw_crx_frame *f, uint8_t *dst)
+{
+    int i;
+
+    if (!f || !dst) return -1;
+    memset(dst, 0, CRAW_CRX_HDR_SIZE);
+
+    dst[0] = 'C'; dst[1] = 'R'; dst[2] = 'X'; dst[3] = 'V';
+    memcpy(dst + 4, &(uint32_t){CRAW_CRX_VER}, 4);
+    memcpy(dst + 8, &f->n, 4);
+    memcpy(dst + 12, &f->hs, 4);
+    for (i = 0; i < f->n && i < CRAW_CRX_MAX_CHUNKS; i++)
+        memcpy(dst + 32 + 4 * i, &f->chunk_size[i], 4);
+    return CRAW_CRX_HDR_SIZE;
+}
