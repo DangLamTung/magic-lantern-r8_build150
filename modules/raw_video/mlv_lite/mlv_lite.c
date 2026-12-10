@@ -3485,6 +3485,7 @@ int crx_write_vidf(FILE *f, void *ptr, int dram_ch, int card_index)
 {
     struct craw_crx_frame fr;
     uint8_t crxv[CRAW_CRX_HDR_SIZE];
+    uint8_t hdrbuf[VIDF_HDR_SIZE];   /* struct + frameSpace padding, like every other VIDF */
     mlv_vidf_hdr_t vh;
     uint64_t src;
     uint32_t total;
@@ -3494,7 +3495,9 @@ int crx_write_vidf(FILE *f, void *ptr, int dram_ch, int card_index)
                   : (uint64_t)(uint32_t)(uintptr_t)ptr;
     src += VIDF_HDR_SIZE;
 
-    if (craw_crx_encode(src, &fr, 8000) != 0)
+    /* 1000 ms, not the probe's 8 s: the writer task is blocked while waiting, and
+     * a stalled encode must fail the clip quickly instead of freezing recording. */
+    if (craw_crx_encode(src, &fr, 1000) != 0)
     {
         printf("C-RAW: encode failed\n");
         return 0;
@@ -3507,8 +3510,16 @@ int crx_write_vidf(FILE *f, void *ptr, int dram_ch, int card_index)
     total = VIDF_HDR_SIZE + CRAW_CRX_HDR_SIZE + fr.hs;
     for (i = 0; i < fr.n; i++) total += fr.chunk_size[i];
     vh.blockSize = total;
+    vh.frameSpace = VIDF_HDR_SIZE - sizeof(mlv_vidf_hdr_t);
 
-    if ((uint32_t)FIO_WriteFile(f, &vh, VIDF_HDR_SIZE) != (uint32_t)VIDF_HDR_SIZE) return 0;
+    /* The header AREA is VIDF_HDR_SIZE (64) while the struct is only 32 bytes,
+     * with frameSpace telling readers the rest is padding. Writing &vh directly
+     * would read 32 bytes past the struct (stack garbage into the file), so the
+     * struct goes into a zeroed VIDF_HDR_SIZE buffer first. */
+    memset(hdrbuf, 0, sizeof(hdrbuf));
+    memcpy(hdrbuf, &vh, sizeof(vh));
+
+    if ((uint32_t)FIO_WriteFile(f, hdrbuf, VIDF_HDR_SIZE) != (uint32_t)VIDF_HDR_SIZE) return 0;
     if ((uint32_t)FIO_WriteFile(f, crxv, CRAW_CRX_HDR_SIZE) != (uint32_t)CRAW_CRX_HDR_SIZE) return 0;
     if ((uint32_t)FIO_WriteFileIBus(f, fr.hdr_fio, fr.hs) != fr.hs) return 0;
     for (i = 0; i < fr.n; i++)
@@ -3526,21 +3537,6 @@ int write_frames(FILE **pf, void *ptr, int dram_ch, int group_size, int num_fram
 {
     FILE *f = *pf;
 
-    /* C-RAW: every VIDF is a variable-size CRXV, so it has its own write path and
-     * its own byte accounting. Meta blocks (num_frames == 0) are written as-is. */
-    if (OUTPUT_CRX)
-    {
-        if (num_frames > 0)
-        {
-            if (!crx_write_vidf(f, ptr, dram_ch, card_index))
-                return 0;
-        }
-        else if (write_buffer(f, ptr, dram_ch, group_size) != group_size)
-        {
-            return 0;
-        }
-        return 1;
-    }
     
     /* if we know there's a 4GB file size limit and we're about to exceed it, go ahead and make a new chunk */
     if (file_size_limit && written_chunk[card_index] + group_size > 0xFFFFFFFF)
@@ -3574,6 +3570,25 @@ int write_frames(FILE **pf, void *ptr, int dram_ch, int group_size, int num_fram
         }
     }
     
+    /* C-RAW: every VIDF is a variable-size CRXV, so it has its own write path and
+     * its own byte accounting. Meta blocks (num_frames == 0) are written as-is.
+     * This MUST stay after the 4 GB rotation above, otherwise a long CRX clip
+     * would run past the FAT32 limit. group_size (the uncompressed size) is used
+     * as a conservative bound for the rotation test. */
+    if (OUTPUT_CRX)
+    {
+        if (num_frames > 0)
+        {
+            if (!crx_write_vidf(f, ptr, dram_ch, card_index))
+                return 0;
+        }
+        else if (write_buffer(f, ptr, dram_ch, group_size) != group_size)
+        {
+            return 0;
+        }
+        return 1;
+    }
+
     int r = write_buffer(f, ptr, dram_ch, group_size);
 
     if (r != group_size) /* 4GB limit or card full? */

@@ -145,6 +145,10 @@ int craw_crx_encode(uint64_t src_ibus, struct craw_crx_frame *out, int timeout_m
     desc[6] = (uint32_t)(src_ibus & 0xFFFFFFFFu);
     desc[7] = (uint32_t)crx_line;
 
+    /* Drain before every encode: if the previous frame timed out, its callback
+     * may still fire later and would otherwise leave a stale signal that makes
+     * this encode look complete with a stale handle. */
+    while (take_semaphore_now(crx_sem) == 0) { }
     crx_handle = 0;
     crx_cb_count = 0;
 
