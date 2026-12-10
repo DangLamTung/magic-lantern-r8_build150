@@ -44,10 +44,23 @@ extern int mmu_reserve_pages_for_patches(const struct patch *patches, uint32_t c
 /* Factory signature of one stock Lucky cube: black at [0], white at [last]. */
 #define LUT_STOCK_BLACK 0x00000000u
 #define LUT_STOCK_WHITE 0x3FF00000u
-#define LUT_FILE        "ML/LUT/look.lut"
+#define LUT_FILE_LOOK   "ML/LUT/look.lut"    /* creative look, CLog3 pipeline */
+#define LUT_FILE_CLOG2  "ML/LUT/clog2.lut"   /* CLog3 -> CLog2 tone transform  */
 #define LUT_LOG         "ML/LOGS/LVLUT.LOG"
 
-/* 1 = apply LUT_FILE to LUT_CUBE automatically at module start. */
+/* Which .lut to apply (see scripts/clog2_make.py for the CLog2 one):
+ *   0 = ML/LUT/look.lut   (creative look on top of Canon's cube)
+ *   1 = ML/LUT/clog2.lut  (re-encode CLog3 to CLog2; record then grade as CLog2)
+ * The R8 firmware has no Canon Log 2 at all - the whole ROM only contains
+ * "CLog3" (0xE04FA6BB) - so CLog2 here is a transform of the CLog3 stream. */
+static CONFIG_INT("lvlut.file", lut_file_sel, 0);
+
+static const char *lut_file_path(void)
+{
+    return lut_file_sel == 1 ? LUT_FILE_CLOG2 : LUT_FILE_LOOK;
+}
+
+/* 1 = apply the selected .lut to LUT_CUBE automatically at module start. */
 static CONFIG_INT("lvlut.enable", lut_enable, 0);
 /* Which stock cube to replace (0..2 - the LUT area holds exactly three). */
 static CONFIG_INT("lvlut.cube", lut_cube, 0);
@@ -132,7 +145,7 @@ static uint32_t lut_cube_addr(void)
     return LUT_AREA + (uint32_t)lut_cube * LUT_CUBE_BYTES;
 }
 
-/* How many bytes LUT_FILE should contain for the current configuration. */
+/* How many bytes the selected .lut should contain for this configuration. */
 static uint32_t lut_expected_size(uint32_t file_size)
 {
     if (file_size == LUT_CUBE_BYTES * LUT_CUBES) return LUT_CUBE_BYTES * LUT_CUBES;
@@ -143,16 +156,16 @@ static uint32_t lut_expected_size(uint32_t file_size)
 static int lut_load_file(uint32_t size)
 {
     FILE *f;
-    f = FIO_OpenFile(LUT_FILE, O_RDONLY);
+    f = FIO_OpenFile(lut_file_path(), O_RDONLY);
     if (!f)
     {
-        lut_log("lvlut: cannot open %s\n", LUT_FILE);
+        lut_log("lvlut: cannot open %s\n", lut_file_path());
         return -1;
     }
     if (FIO_ReadFile(f, lut_new, (int)size) != (int)size)
     {
         FIO_CloseFile(f);
-        lut_log("lvlut: short read on %s\n", LUT_FILE);
+        lut_log("lvlut: short read on %s\n", lut_file_path());
         return -1;
     }
     FIO_CloseFile(f);
@@ -188,9 +201,9 @@ static void lut_apply_priv(void *priv, int delta)
         NotifyBox(2500, "LUT already applied");
         return;
     }
-    if (FIO_GetFileSize(LUT_FILE, &file_size) != 0)
+    if (FIO_GetFileSize(lut_file_path(), &file_size) != 0)
     {
-        lut_log("lvlut: cannot stat %s\n", LUT_FILE);
+        lut_log("lvlut: cannot stat %s\n", lut_file_path());
         NotifyBox(3000, "LUT file missing");
         lut_log_flush();
         return;
@@ -198,7 +211,7 @@ static void lut_apply_priv(void *priv, int delta)
     payload = lut_expected_size(file_size);
     if (!payload)
     {
-        lut_log("lvlut: %s is %d bytes, expected %d or %d\n", LUT_FILE,
+        lut_log("lvlut: %s is %d bytes, expected %d or %d\n", lut_file_path(),
                 (int)file_size, (int)LUT_CUBE_BYTES,
                 (int)(LUT_CUBE_BYTES * LUT_CUBES));
         NotifyBox(3500, "LUT size bad (%d)", (int)file_size);
@@ -341,7 +354,7 @@ static void lut_revert_priv(void *priv, int delta)
 static void lut_status_priv(void *priv, int delta)
 {
     uint32_t sz = 0;
-    int have = (FIO_GetFileSize(LUT_FILE, &sz) == 0);
+    int have = (FIO_GetFileSize(lut_file_path(), &sz) == 0);
 
     (void)priv;
     (void)delta;
@@ -357,9 +370,21 @@ static struct menu_entry lut_menu[] = {
         .submenu_width = 700,
         .children = (struct menu_entry[]) {
             {
-                .name   = "Apply ML/LUT/look.lut",
+                .name    = "Log curve",
+                .priv    = &lut_file_sel,
+                .min     = 0,
+                .max     = 1,
+                .choices = (const char *[]) { "CLog3 (look.lut)", "CLog2 (clog2.lut)" },
+                .help    = "Which .lut the Apply action writes.",
+                .help2   = "CLog2 = CLog3 stream re-encoded to Canon Log 2 "
+                           "(the R8 firmware has no CLog2 of its own); "
+                           "generate it with scripts/clog2_make.py.",
+            },
+            {
+                .name   = "Apply selected .lut",
                 .select = lut_apply_priv,
                 .help   = "Write the generated cube over the selected stock cube.",
+                .help2  = "File is ML/LUT/look.lut or ML/LUT/clog2.lut (see Log curve).",
             },
             {
                 .name   = "Revert to stock cube",
@@ -411,5 +436,6 @@ MODULE_INFO_END()
 MODULE_CONFIGS_START()
     MODULE_CONFIG(lut_enable)
     MODULE_CONFIG(lut_cube)
+    MODULE_CONFIG(lut_file_sel)
     MODULE_CONFIG(lut_log_on)
 MODULE_CONFIGS_END()
