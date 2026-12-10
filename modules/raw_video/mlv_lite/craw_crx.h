@@ -58,4 +58,13 @@ int  craw_crx_encode(uint64_t src_ibus, struct craw_crx_frame *out, int timeout_
 /* Serialise the CRXV fixed header (192 bytes) into `dst` using `f`. */
 int  craw_crx_pack_header(const struct craw_crx_frame *f, uint8_t *dst);
 
+/* ---- data collection for the hardware experiment -------------------------
+ * Kept in RAM during the clip and written to ML/LOGS/CRAW_TEST.LOG once at
+ * stop(), so the writer never does SD I/O per frame.
+ */
+#define CRAW_CRX_LOG_MAX 64
+void craw_crx_note_result(int rc, int ms, uint32_t hs, int n,
+                          uint32_t b0, uint32_t b1, uint32_t b2, uint32_t total);
+void craw_crx_log_flush(const char *path);
+
 #endif /* _craw_crx_h_ */

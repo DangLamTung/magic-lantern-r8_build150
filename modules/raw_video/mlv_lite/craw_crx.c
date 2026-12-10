@@ -21,6 +21,7 @@
 #include <string.h>
 #include <stdio.h>
 #include <mem.h>
+#include <fio-ml.h>
 
 #define RD32(a) (*(volatile uint32_t *)(uintptr_t)(a))
 
@@ -48,6 +49,16 @@ static volatile int      crx_started;
 static uint32_t          crx_flag_addr;
 static uint32_t          crx_flag_old;
 static int               crx_w, crx_h, crx_bpp, crx_line;
+
+struct crx_log_rec
+{
+    int      rc, ms, n;
+    uint32_t hs, b0, b1, b2, total;
+};
+
+static struct crx_log_rec crx_log[CRAW_CRX_LOG_MAX];
+static int crx_log_n;
+
 
 /* Address conversion is the ONE thing the plan still lists as unmeasured
  * (Phase-0 item #7): Canon returns IBus addresses such as 0xBB990000, while
@@ -110,6 +121,7 @@ int craw_crx_start(int w, int h, int bpp, int line)
     crx_w = w; crx_h = h; crx_bpp = bpp; crx_line = line;
     crx_handle = 0;
     crx_cb_count = 0;
+    crx_log_n = 0;
 
     /* clear the flag so Canon re-inits the encoder from OUR descriptor */
     RD32(crx_flag_addr) = 0u;
@@ -188,6 +200,60 @@ fail:
     ((alg_free_t)(ALG_FN_FREE | 1u))(crx_handle, 0, 0);
     crx_handle = 0;
     return -4;
+}
+
+/* ---- data collection ---------------------------------------------------- */
+
+void craw_crx_note_result(int rc, int ms, uint32_t hs, int n,
+                          uint32_t b0, uint32_t b1, uint32_t b2, uint32_t total)
+{
+    if (crx_log_n >= CRAW_CRX_LOG_MAX) return;
+    crx_log[crx_log_n].rc = rc;
+    crx_log[crx_log_n].ms = ms;
+    crx_log[crx_log_n].hs = hs;
+    crx_log[crx_log_n].n  = n;
+    crx_log[crx_log_n].b0 = b0;
+    crx_log[crx_log_n].b1 = b1;
+    crx_log[crx_log_n].b2 = b2;
+    crx_log[crx_log_n].total = total;
+    crx_log_n++;
+}
+
+void craw_crx_log_flush(const char *path)
+{
+    FILE *f;
+    char line[160];
+    int i, len;
+
+    /* Same pattern as the other R8 probes: build in RAM, one FIO write, close.
+     * ML's stdio has no usable fprintf-on-FIO path. */
+    f = FIO_CreateFile(path);
+    if (!f) return;
+
+    len = snprintf(line, sizeof(line), "CRAW_TEST 2\n");
+    FIO_WriteFile(f, line, len);
+
+    len = snprintf(line, sizeof(line),
+                   "geometry w=%d h=%d bpp=%d line=%d mgr=0x%08X flag_old=%u\n",
+                   crx_w, crx_h, crx_bpp, crx_line,
+                   (unsigned)RD32(ALG_MGR_GLOBAL), (unsigned)crx_flag_old);
+    FIO_WriteFile(f, line, len);
+
+    len = snprintf(line, sizeof(line), "frames_logged %d\n", crx_log_n);
+    FIO_WriteFile(f, line, len);
+
+    for (i = 0; i < crx_log_n; i++)
+    {
+        len = snprintf(line, sizeof(line),
+                       "frame %d rc=%d ms=%d hs=%u n=%d chunk=%u,%u,%u total=%u\n",
+                       i, crx_log[i].rc, crx_log[i].ms, (unsigned)crx_log[i].hs,
+                       crx_log[i].n,
+                       (unsigned)crx_log[i].b0, (unsigned)crx_log[i].b1,
+                       (unsigned)crx_log[i].b2, (unsigned)crx_log[i].total);
+        FIO_WriteFile(f, line, len);
+    }
+
+    FIO_CloseFile(f);
 }
 
 int craw_crx_pack_header(const struct craw_crx_frame *f, uint8_t *dst)
