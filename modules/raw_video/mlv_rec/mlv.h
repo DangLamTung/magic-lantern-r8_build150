@@ -30,6 +30,11 @@
 #define MLV_VIDEO_CLASS_FLAG_LZMA    0x80
 #define MLV_VIDEO_CLASS_FLAG_DELTA   0x40
 #define MLV_VIDEO_CLASS_FLAG_LJ92    0x20
+/* C-RAW: VIDF payload is a CRXV record (Canon's lossless CR3 encoder).
+ * Convention shared with the EOS R fork's crx2mlv.py and tools/crx_pack.py.
+ * Older in-tree code used 0x10 for the same meaning; readers should accept both,
+ * writers emit 0x1000. */
+#define MLV_VIDEO_CLASS_FLAG_CRX     0x1000
 
 #define MLV_AUDIO_CLASS_FLAG_LZMA    0x80
 

@@ -31,13 +31,24 @@ static void afma_wait_ack()
 /* R8: read the 17-byte block straight out of Canon's context. No PROP_HANDLER
  * is registered at all, so property_list[] stays identical to stock and the
  * boot-time property table is untouched. */
-static int afma_loaded = 0;
-
+/* Always read Canon's live 17-byte block before touching it.
+ *
+ * This used to be a one-shot cache (afma_loaded) which meant: read Canon once,
+ * then every later set_afma() modified one byte of a STALE mirror and pushed all
+ * 17 bytes back - wiping anything the user had changed in Canon's own AFMA menu
+ * (or another lens' per-lens values). A 17-byte memcpy is far cheaper than
+ * silent data loss.
+ *
+ * R8_GUI_GetAfMicroAdjustment copies from ctx+0x98 where
+ * ctx = *(u32*)(*(u32*)0x15130 + 4); skip the call if Canon has not built the
+ * context yet (e.g. very early boot) instead of dereferencing a null pointer. */
 static void afma_sync_from_canon()
 {
-    if (afma_loaded) return;
+    uint32_t ctx = *(volatile uint32_t *)(*(volatile uint32_t *)0x00015130);
+    if (!ctx) return;
+    ctx = *(volatile uint32_t *)(uintptr_t)(ctx + 4);
+    if (!ctx) return;
     R8_GUI_GetAfMicroAdjustment(afma_buf);
-    afma_loaded = 1;
 }
 
 /* Push our 17-byte mirror back to Canon through its own setter. Canon copies

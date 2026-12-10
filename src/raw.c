@@ -799,8 +799,23 @@ static int raw_lv_get_resolution(int* width, int* height)
     uint32_t pitch = raw_lv_edmac->xb & 0x3FFFE;        /* field widths: see struct edmac_mmio */
     if (!pitch) return 0;
 
-    *width  = RAW_LV_WIDTH;     /* xb follows the bit depth, see raw_lv_request_bpp */
-    *height = MAX((raw_lv_edmac->yn & 0xFFFF) + 1, (raw_lv_edmac->yb & 0x7FFF) + 1);
+    int w = RAW_LV_WIDTH;       /* xb follows the bit depth, see raw_lv_request_bpp */
+    int h = MAX((int)(raw_lv_edmac->yn & 0xFFFF) + 1, (int)(raw_lv_edmac->yb & 0x7FFF) + 1);
+
+    /* width comes from Canon's Mem1WritePath state, height from the EDMAC
+     * registers. If the two disagree (one of them still holds the previous
+     * readout - R8 has 2064x688 / 6192x3496 / 2064x1168), the pitch they imply
+     * will not match: refuse and let the caller retry on the next frame rather
+     * than hand out a mismatched geometry. */
+    if (w <= 0 || h <= 0) return 0;
+    {
+        int bpp = raw_lv_bpp();
+        if (bpp > 0 && (uint32_t)(w * bpp / 8) != pitch)
+            return 0;
+    }
+
+    *width  = w;
+    *height = h;
     return 1;
 #else // ~CONFIG_EDMAC_RAW_SLURP
     /* autodetect raw size from EDMAC */
@@ -1328,9 +1343,7 @@ int raw_update_params_work()
             int fps = fps_get_current_x1000();
             if (fps == 0)
             {
-                /* QEMU has no Canon fps state; 30 fps keeps the LV raw geometry
-                 * update working for the R8_RAW_LV harness. Real R8 reports fps. */
-                fps = 30000;
+                return 0;
             }
             int frame_duration = 1000000 / fps;
             raw_set_dirty_with_timeout(frame_duration * 2);
@@ -2533,20 +2546,12 @@ static void raw_lv_enable()
 #ifdef CONFIG_DIGIC_X
     /* independent tick task: wait_lv_frames() below runs in ShootTask */
     ml_lv_tick_start();
-    /* Do not hold raw_sem while waiting for Canon's stream: RawRecTask needs
-     * it in raw_update_params(). Mark enabled first, then release/re-take. */
-    lv_raw_enabled = 1;
-    give_semaphore(raw_sem);
 #endif
     /* make sure LiveView is fully started before enabling the raw flag */
     /* if enabled too early, right after the property is fired, the raw stream may not come up (race condition in Canon code?) */
     wait_lv_frames(2);
 
-    /* a previous disabled/enabled cycle may have left a retry deadline */
-    next_retry_lv = 0;
-#ifndef CONFIG_DIGIC_X
     lv_raw_enabled = 1;
-#endif
 
 #ifndef CONFIG_EDMAC_RAW_SLURP
 #if defined(CONFIG_DIGIC_X)
@@ -2558,9 +2563,6 @@ static void raw_lv_enable()
     //                       saving, so we leave it alone
     // There is no YUV/RAW selector (lv_set_mm) - R8 only writes Bayer data.
     call("imgc_save_raw", 1);
-#ifdef CONFIG_DIGIC_X
-    take_semaphore(raw_sem, 0);
-#endif
 #else
 #ifdef CONFIG_DIGIC_VIII
     // On D8, lv_save_raw saves as YUV by default.
@@ -2714,8 +2716,19 @@ void raw_lv_release()
     give_semaphore(raw_sem);
 }
 
+/* Last bit depth ML asked Canon's Mem1WritePath to use. The EDMAC pitch
+ * (xb) is programmed as width * bpp / 8, so this is what raw_lv_get_resolution()
+ * needs to cross-check its width/height against the live EDMAC registers. */
+static int raw_lv_bpp_current = 14;
+
+int raw_lv_bpp(void)
+{
+    return raw_lv_bpp_current;
+}
+
 void raw_lv_request_bpp(int bpp)
 {
+    raw_lv_bpp_current = bpp;
     take_semaphore(raw_sem, 0);
 
     /* raw bit depth setup is done from PACK32_MODE register (mask 0x131) */

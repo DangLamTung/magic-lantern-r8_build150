@@ -116,7 +116,14 @@ int get_task_info_by_id(int unknown_flag, int task_id, void *task_attr)
     //
     // D678 doesn't have the 1 option, we use the low half as index
     // to find the full value.
-    struct task *task = first_task + (task_id & 0xffff);
+    /* task_id is an index into the task array; task_max is Canon's own limit
+     * (DATA_PTR 0x4484). The old code indexed without any check, so a stale or
+     * bogus id read far outside the array and then dereferenced it. */
+    extern uint32_t task_max;
+    uint32_t idx = (uint32_t)(task_id & 0xffff);
+    if (!first_task || idx == 0 || idx >= task_max)
+        return -1;
+    struct task *task = first_task + idx;
     return _get_task_info_by_id(task->taskId, task_attr);
 }
 
@@ -128,67 +135,101 @@ int get_task_info_by_id(int unknown_flag, int task_id, void *task_attr)
  */
 extern int _FIO_GetFileSize64(const char *, void *);
 int _FIO_GetFileSize(const char * filename, uint32_t * size){
-    uint32_t size64[2];
+    uint32_t size64[2] = { 0, 0 };
     int code = _FIO_GetFileSize64(filename, &size64);
-    *size = size64[0]; //return "lower" part
+    /* Only publish a size when the call actually succeeded: the 64-bit getter
+     * does not touch the output on failure, so the old code wrote stack garbage
+     * into *size whenever the file was missing. */
+    if (code == 0)
+        *size = size64[0]; //return "lower" part
     return code;
 }
 
-/** WRONG: temporary overrides to get CONFIG_HELLO_WORLD working **/
+/* ---------------------------------------------------------------------------
+ * EDMAC API: NOT PORTED TO DIGIC X.
+ *
+ * R8 uses the Engine::MemoryToMemory path instead (src/edmac-memcpy-dx.c,
+ * CONFIG_EDMAC_MEMCPY_DX); the classic DIGIC 4/5 EDMAC API below is only reached
+ * by legacy modules (silent, raw_twk, lv_rec, selftest).
+ *
+ * These used to be silent no-ops, which meant a module could set up a DMA
+ * transfer, "succeed", and move no data at all. silent.mo's lossless DNG path
+ * was the first victim. Keeping them silent is worse than failing to link, but
+ * the core build needs the symbols because the classic EDMAC .o is still on the
+ * object list, so instead every call now prints ONE warning line naming the
+ * function: the failure becomes visible on the console instead of invisible.
+ *
+ * If a module is ever ported properly, implement it via edmac-memcpy-dx.c and
+ * delete the corresponding entry here.
+ * ------------------------------------------------------------------------- */
+
+static void edmac_not_portable(const char *fn)
+{
+    static uint32_t seen = 0;          /* one line per function, ever */
+
+    /* bit per function: cheap dedup without a table */
+    const char *p = fn;
+    uint32_t bit = 1u;
+    while (*p) { bit = (bit * 31u + (uint8_t)*p) & 0x1FFFFFFFu; p++; }
+    if (seen & bit) return;
+    seen |= bit;
+
+    printf("EDMAC API NOT PORTED on DIGIC X: %s() did nothing\n", fn);
+}
 
 void SetEDmac(unsigned int channel, void *address, struct edmac_info *ptr, int flags)
 {
-    return;
+    edmac_not_portable("SetEDmac");
 }
 
 void ConnectWriteEDmac(unsigned int channel, unsigned int where)
 {
-    return;
+    edmac_not_portable("ConnectWriteEDmac");
 }
 
 void ConnectReadEDmac(unsigned int channel, unsigned int where)
 {
-    return;
+    edmac_not_portable("ConnectReadEDmac");
 }
 
 void StartEDmac(unsigned int channel, int flags)
 {
-    return;
+    edmac_not_portable("StartEDmac");
 }
 
 void AbortEDmac(unsigned int channel)
 {
-    return;
+    edmac_not_portable("AbortEDmac");
 }
 
 void RegisterEDmacCompleteCBR(int channel, void (*cbr)(void*), void* cbr_ctx)
 {
-    return;
+    edmac_not_portable("RegisterEDmacCompleteCBR");
 }
 
 void UnregisterEDmacCompleteCBR(int channel)
 {
-    return;
+    edmac_not_portable("UnregisterEDmacCompleteCBR");
 }
 
 void RegisterEDmacAbortCBR(int channel, void (*cbr)(void*), void* cbr_ctx)
 {
-    return;
+    edmac_not_portable("RegisterEDmacAbortCBR");
 }
 
 void UnregisterEDmacAbortCBR(int channel)
 {
-    return;
+    edmac_not_portable("UnregisterEDmacAbortCBR");
 }
 
 void RegisterEDmacPopCBR(int channel, void (*cbr)(void*), void* cbr_ctx)
 {
-    return;
+    edmac_not_portable("RegisterEDmacPopCBR");
 }
 
 void UnregisterEDmacPopCBR(int channel)
 {
-    return;
+    edmac_not_portable("UnregisterEDmacPopCBR");
 }
 
 /* No ENGIO shadow memory on DIGIC X: MMIO is read and written directly.
