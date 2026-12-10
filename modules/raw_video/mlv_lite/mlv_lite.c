@@ -1146,7 +1146,24 @@ static MENU_UPDATE_FUNC(raw_main_update)
 {
     // reset_movie_cropmarks if raw_rec is disabled
     refresh_cropmarks();
-    
+
+    /* 50p/60p is not supported by this port's raw tap.
+     *
+     * Evidence (CRASH01.LOG): enabling RAW at fps=50 asserts in Canon's image
+     * scheduler - "ASSERT: nullptr at Prima::SensorDriverState.c:2841, ImgSche",
+     * with r8diag row=6 slot=6, i.e. the 4K 50/60p readout family (row 6 in the
+     * 0xE1393C9C row->slot map). CRASH00.LOG was the same story at :2858.
+     * Turn it back off here so the camera cannot crash by toggling the menu
+     * item in a mode we know we cannot handle. */
+    if (raw_video_enabled && video_mode_fps > 30)
+    {
+        raw_video_enabled = 0;
+        MENU_SET_WARNING(MENU_WARN_NOT_WORKING,
+            "50p/60p chua ho tro - doi sang 24/25/30p");
+        MENU_SET_VALUE("OFF (need 24/25/30p)");
+        return;
+    }
+
     if (!raw_video_enabled) return;
     
     refresh_raw_settings(0);
@@ -3895,6 +3912,15 @@ void raw_video_rec_task(uint32_t card_index)
          * it back. Failure is non-fatal: the writer will report encode errors.
          * The frame we encode is exactly the frame that would otherwise be
          * written raw (res_x x res_y at container BPP), with its own line size. */
+        if (video_mode_fps > 30)
+        {
+            /* Raw/CRX recording on this port requires <=30p: at 50p Canon's
+             * image schedule asserts as soon as the raw path is live
+             * (CRASH01.LOG, SensorDriverState.c:2841 ImgSche, row 6). */
+            NotifyBox(5000, "RAW: 50p/60p chua ho tro\nDoi sang 24/25/30p");
+            printf("C-RAW: refused, video_mode_fps=%d (>30)\n", video_mode_fps);
+            goto cleanup;
+        }
         if (OUTPUT_CRX && use_h264_proxy())
         {
             /* Canon's movie encoder and the CRX stage share the same algsmgr
