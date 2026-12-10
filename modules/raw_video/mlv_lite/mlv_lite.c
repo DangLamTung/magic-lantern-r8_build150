@@ -1317,6 +1317,19 @@ static MENU_UPDATE_FUNC(output_format_update)
 {
     refresh_raw_settings(0);
 
+    /* NOTE: -DCONFIG_R8 is passed to the CORE build only, never to modules
+     * (see the note near PROP_MOVIE_POWER_SAVE_STANDBY_SETTING below), so this
+     * must be a runtime check: get_digic_version() returns 10 on DIGIC X.
+     * Lossless-JPEG modes (3..5) were never ported for DIGIC X; selecting them
+     * would silently record plain 14-bit, so refuse and fall back. */
+    if (get_digic_version() >= 10 &&
+        output_format >= OUTPUT_14BIT_LOSSLESS && output_format <= OUTPUT_AUTO_BIT_LOSSLESS)
+    {
+        output_format = OUTPUT_14BIT_NATIVE;
+        MENU_SET_WARNING(MENU_WARN_NOT_WORKING,
+            "Lossless JPEG chua ho tro tren R8 - dung 14-bit hoac CRX");
+    }
+
     switch (output_format)
     {
         case OUTPUT_14BIT_NATIVE:
@@ -5239,7 +5252,19 @@ static unsigned int raw_rec_init()
     }
     if (version != 5)
     { // so far, only Digic 5 has working lossless compression, hide on other cams
-        if (raw_video_menu->children[2].max > 2)
+        if (version >= 10)
+        {
+            /* DIGIC X (R8 and friends): C-RAW (CRX, choices 6/7) IS a feature of
+             * this generation, and the old clamp to max=2 both hid exactly the
+             * option this port adds and overwrote a configured
+             * raw.output_format = 6 back to 0 on every module load. Keep all
+             * choices reachable; the lossless JPEG modes 3..5 are refused in
+             * output_format_update() because that code never ran on DIGIC X. */
+            raw_video_menu->children[2].max = 7;
+            if (output_format >= OUTPUT_14BIT_LOSSLESS && output_format <= OUTPUT_AUTO_BIT_LOSSLESS)
+                output_format = OUTPUT_14BIT_NATIVE;
+        }
+        else if (raw_video_menu->children[2].max > 2)
         {
             raw_video_menu->children[2].max = 2; // hide lossless options, which are 3, 4, 5
             output_format = 0; // plain 14-bit, no lossless support on D4, D678 (yet)
