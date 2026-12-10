@@ -3497,10 +3497,26 @@ int crx_write_vidf(FILE *f, void *ptr, int dram_ch, int card_index)
 
     /* 1000 ms, not the probe's 8 s: the writer task is blocked while waiting, and
      * a stalled encode must fail the clip quickly instead of freezing recording. */
-    if (craw_crx_encode(src, &fr, 1000) != 0)
     {
-        printf("C-RAW: encode failed\n");
-        return 0;
+        int t0 = get_ms_clock();
+        int erc = craw_crx_encode(src, &fr, 1000);
+        int dt  = get_ms_clock() - t0;
+
+        if (erc != 0)
+        {
+            craw_crx_note_result(erc, dt, 0, 0, 0, 0, 0, 0);
+            printf("C-RAW: encode failed rc=%d after %d ms\n", erc, dt);
+            return 0;
+        }
+
+        {
+            uint32_t tot = CRAW_CRX_HDR_SIZE + fr.hs;
+            int k;
+            for (k = 0; k < fr.n; k++) tot += fr.chunk_size[k];
+            craw_crx_note_result(0, dt, fr.hs, fr.n,
+                                 fr.chunk_size[0], fr.chunk_size[1], fr.chunk_size[2],
+                                 tot);
+        }
     }
 
     craw_crx_pack_header(&fr, crxv);
@@ -4283,7 +4299,11 @@ cleanup:
 
     if (card_index == 0) // avoid cleaning up twice on dual slot cams
     {
-        if (OUTPUT_CRX) craw_crx_stop();   /* hand the encoder back to Canon */
+        if (OUTPUT_CRX)
+        {
+            craw_crx_stop();                          /* hand the encoder back to Canon */
+            craw_crx_log_flush("ML/LOGS/CRAW_TEST.LOG");   /* data for the hardware experiment */
+        }
         take_semaphore(settings_sem, 0);
         free_buffers();
         restore_bit_depth();
