@@ -27,6 +27,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <fio-ml.h>
+#include <propvalues.h>
 
 /* Reserve MMU pages for the ROM patch (R8 boots with 0 runtime pages; features
  * take them on demand).  Same pattern ogate/mmutest use. */
@@ -145,7 +146,10 @@ static uint32_t lut_cube_addr(void)
     return LUT_AREA + (uint32_t)lut_cube * LUT_CUBE_BYTES;
 }
 
-/* How many bytes the selected .lut should contain for this configuration. */
+/* How many bytes a .lut may contain: 62500 (one cube, which lvlut.cube picks)
+ * or 187500 (all three cubes). This does NOT depend on lut_file_sel - either
+ * file may be written in either size, which is deliberate (clog2.lut ships as
+ * all three so the unknown runtime cube index is covered). */
 static uint32_t lut_expected_size(uint32_t file_size)
 {
     if (file_size == LUT_CUBE_BYTES * LUT_CUBES) return LUT_CUBE_BYTES * LUT_CUBES;
@@ -257,6 +261,15 @@ static void lut_apply_priv(void *priv, int delta)
             }
         }
     }
+    /* Refuse while Canon is recording: the develop engine is streaming the cube
+     * and a mid-take rewrite can show a frame or two with a mixed look. */
+    if (RECORDING)
+    {
+        NotifyBox(3000, "LUT: stop recording first");
+        lut_log("lvlut: refused, recording in progress\n");
+        lut_log_flush();
+        return;
+    }
     if (lut_alloc(payload) != 0 || lut_load_file(payload) != 0)
     {
         NotifyBox(3500, "LUT load failed");
@@ -306,6 +319,11 @@ static void lut_apply_priv(void *priv, int delta)
 
     if (rc == E_PATCH_OK)
     {
+        /* Record how many chunks are live BEFORE anything else can fail:
+         * lut_revert_priv() walks this array, so leaving it at 0 meant "Revert"
+         * un-patched nothing while still reporting success, and a following apply
+         * could free lut_old/lut_new that the active patches still reference. */
+        lut_chunk_count = (int)n;
         const uint32_t *now = (const uint32_t *)(uintptr_t)start;
         uint32_t words = payload / 4u;
         int ok = 0, bad = 0, i;
