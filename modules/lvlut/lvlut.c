@@ -593,7 +593,10 @@ static struct menu_entry log2_menu[] = {
             MENU_EOL,
         },
     },
-    MENU_EOL,
+    /* NO top-level MENU_EOL here: menu_add() only strips the terminator while
+     * the target menu is still empty (menu.c checks `if (!head) count--`), so a
+     * second registration into an already-populated tab would assert on it.
+     * Same convention as every other module in this tree. */
 };
 
 static struct menu_entry lut_menu[] = {
@@ -633,19 +636,26 @@ static struct menu_entry lut_menu[] = {
             MENU_EOL,
         },
     },
-    MENU_EOL,
+    /* No top-level MENU_EOL - see the note on log2_menu above. */
 };
 
-static unsigned int lut_init(void)
+/* Deferred work: MODULE_INIT must not touch the SD card or do heavy work, or
+ * module_load_all() stalls inside Canon's LiveView sensor-init window and trips
+ * "ASSERT: nullptr at Prima::SensorDriverState.c:2858, INT-10h" (the crash seen
+ * on the card, CRASH00.LOG). Do it a few seconds later from a CBR instead. */
+static int lut_boot_work_pending = 1;
+static int lut_boot_ticks;
+
+static unsigned int lut_boot_cbr(unsigned int ctx)
 {
     uint32_t sz = 0;
+    (void)ctx;
+    if (!lut_boot_work_pending) return 0;
+    if (++lut_boot_ticks < 4) return 0;          /* ~4 s after boot */
+    lut_boot_work_pending = 0;
 
-    /* ZERO task_create() in MODULE_INIT. */
-    menu_add("Movie", log2_menu, COUNT(log2_menu));
-    menu_add("Movie", lut_menu, COUNT(lut_menu));
-
-    /* Test hook: an empty ML/SETTINGS/LVLUT.RUN applies the LUT at start, the
-     * same pattern ogprobe uses, so the QEMU regression can drive it. */
+    /* Test hook: ML/SETTINGS/LVLUT.RUN applies the LUT at start, so the QEMU
+     * regression can drive it without menu input. */
     if (FIO_GetFileSize("ML/SETTINGS/LVLUT.RUN", &sz) == 0)
     {
         lut_apply_priv(0, 0);
@@ -657,11 +667,25 @@ static unsigned int lut_init(void)
     return 0;
 }
 
+static unsigned int lut_init(void)
+{
+    /* Register menus only - no FIO, no malloc, no task_create here. */
+    menu_add("Movie", log2_menu, COUNT(log2_menu));
+    menu_add("Movie", lut_menu, COUNT(lut_menu));
+    lut_boot_work_pending = 1;
+    lut_boot_ticks = 0;
+    return 0;
+}
+
 static unsigned int lut_deinit(void)
 {
     if (lut_applied) lut_revert_priv(0, 0);
     return 0;
 }
+
+MODULE_CBRS_START()
+    MODULE_CBR(CBR_SECONDS_CLOCK, lut_boot_cbr, 0)
+MODULE_CBRS_END()
 
 MODULE_INFO_START()
     MODULE_INIT(lut_init)
