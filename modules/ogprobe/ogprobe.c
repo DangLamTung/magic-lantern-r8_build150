@@ -2490,11 +2490,23 @@ static void og_crx_algsmgr_probe(void)
        (unsigned)desc[0], (unsigned)desc[1], (unsigned)desc[2],
        (unsigned)desc[5], (unsigned)desc[6], (unsigned)desc[7]);
 
-    /* 5. clear the "encoder id 0 initialised" flag so Canon re-inits from OUR descriptor */
+    /* 5. clear the "encoder id 0 initialised" flag so Canon re-inits from OUR descriptor.
+     *
+     * SAFETY GATE: only clear it if it already reads like a boolean. algsmgrEncInit
+     * (0xE088280C) does `cmp r0,#0 / bne done`, so a live camera must show 0 or 1 here.
+     * If it shows anything else we have the wrong offset for this mode, and clearing it
+     * would poke an unrelated manager field for the duration of the probe.
+     */
     flag_addr = mgr + ALG_INIT_FLAG_OFS;      /* + 4*id, id = 0 */
     flag_old  = RD32(flag_addr);
-    og("encoder id0 init flag @0x%08X = 0x%08X (saving, then clearing)",
-       (unsigned)flag_addr, (unsigned)flag_old);
+    og("encoder id0 init flag @0x%08X = 0x%08X", (unsigned)flag_addr, (unsigned)flag_old);
+    if (flag_old != 0u && flag_old != 1u)
+    {
+        og("STOP: flag is not 0/1 — wrong offset for this mode, NOT clearing it");
+        NotifyBox(5000, "CRX probe: init flag\nis not 0/1 — aborting\n(nothing changed)");
+        return;
+    }
+    og("  clearing it so Canon re-initialises the encoder from our descriptor");
     RD32(flag_addr) = 0u;
 
     /* 6. fire one lossless encode */
