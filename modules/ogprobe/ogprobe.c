@@ -2701,6 +2701,43 @@ static void og_clog_tone_scan_run(void *priv, int delta)
     NotifyBox(5000, "CLog tone scan: %d candidate(s)\nML/LOGS/OGPROBE.LOG", found);
 }
 
+/* --- delayed tone scan ---------------------------------------------------
+ *
+ * The .RUN hook fires from MODULE_INIT, i.e. long before Canon's develop path
+ * has built its per-session LUTs - that is why scanning there found nothing in
+ * RAM (see analysis/CLOG2_ON_R8.md section 13). This handler fires the scan once
+ * the GUI has been running for a while instead, so the tables exist by then.
+ *
+ * No task_create() in MODULE_INIT (port rule): a property handler is used.
+ */
+static int tone_scan_armed = 0;
+static int tone_scan_wait = 0;
+static int tone_scan_done = 0;
+
+static void og_clog_tone_scan_arm(void)
+{
+    tone_scan_armed = 1;
+    tone_scan_wait = 12;      /* seconds after arming */
+    tone_scan_done = 0;
+    og("tone scan armed; will run ~12 s from now");
+    og_flush();
+}
+
+/* Seconds-clock callback (ogate uses the same CBR_SECONDS_CLOCK pattern).
+ * A PROP_HANDLER was tried first but GUI_STATE stops firing once the camera
+ * settles, so the trigger never came. */
+static unsigned int og_tone_scan_cbr(unsigned int ctx)
+{
+    (void)ctx;
+    if (!tone_scan_armed || tone_scan_done) return 0;
+    if (tone_scan_wait > 0) { tone_scan_wait--; return 0; }
+    tone_scan_done = 1;
+    tone_scan_armed = 0;
+    og("tone scan firing at t=%d ms", (int)get_ms_clock());
+    og_clog_tone_scan_run(0, 0);
+    return 0;
+}
+
 static struct menu_entry og_menu[] = {
     {
         .name   = "CLog 1D tone table scan",
@@ -2803,7 +2840,7 @@ static unsigned int og_init(void)
     if (FIO_GetFileSize("ML/SETTINGS/OGPROBE_MLV.RUN", &sz) == 0)
         og_crx_mlv_selftest_run(0, 0);
     if (FIO_GetFileSize("ML/SETTINGS/OGPROBE_TONE.RUN", &sz) == 0)
-        og_clog_tone_scan_run(0, 0);          /* read-only 1D tone LUT locator */
+        og_clog_tone_scan_arm();              /* read-only 1D tone LUT locator */
 
     /* Prop probes (length table / write test / dry run) are intentionally
      * menu-only: running 2s msleep + sync PropMgr calls + FIO inside MODULE_INIT
@@ -2815,6 +2852,10 @@ static unsigned int og_deinit(void)
 {
     return 0;
 }
+
+MODULE_CBRS_START()
+    MODULE_CBR(CBR_SECONDS_CLOCK, og_tone_scan_cbr, 0)
+MODULE_CBRS_END()
 
 MODULE_INFO_START()
     MODULE_INIT(og_init)
