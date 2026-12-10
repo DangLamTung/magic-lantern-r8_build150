@@ -2595,7 +2595,120 @@ static void og_crx_algsmgr_probe_run(void *priv, int delta)
     NotifyBox(3000, "CRX algsmgr probe written to\nML/LOGS/OGPROBE.LOG");
 }
 
+/* ============ C-Log 3 1D tone table locator (read-only) =====================
+ *
+ * analysis/CLOG3_LUT_APPLY.md (Round 4 §4, Round 11 §1) found a second LUT layer
+ * next to the 25^3 colour cube: `0xE0840C5C(1, ptr, channel)` loops **512 times**,
+ * each iteration calling `0xE08405AC(ptr + i*4)`.
+ *
+ * 0xE08405AC is now disassembled and it is just a packer:
+ *      ldrb r2,[r0,#1]; ldrb r1,[r0,#0]; ldrb r3,[r0,#2]; ldrb r0,[r0,#3]
+ *      orr  r1,r1,r2<<8; orr r1,r1,r3<<16; orr r0,r1,r0<<24
+ * i.e. 4 consecutive BYTES -> one 32-bit register word. With 512 iterations that
+ * is 512 x 4 = **2048 bytes = 2048 one-byte LUT entries**, streamed into the
+ * hardware tone register (3 calls = one per channel, same table).
+ *
+ * So the thing to look for is a 2048-byte monotonic 8-bit ramp, not a 512 x 4
+ * table. Read-only: only reads ROM/RAM, yields between windows.
+ */
+#define TONE_BYTES  2048
+
+static int tone_table_like(uint32_t addr)
+{
+    uint32_t i;
+    int prev = -1, lo = 255, hi = 0, steps = 0;
+
+    /* Fast reject BEFORE the 2048-byte walk. Most of RAM is zero, and an
+     * all-zero window is "monotonic", so without this every offset costs a full
+     * 2048-byte scan and the probe takes forever. */
+    {
+        uint8_t f = *(volatile uint8_t *)(uintptr_t)addr;
+        uint8_t l = *(volatile uint8_t *)(uintptr_t)(addr + TONE_BYTES - 1);
+        if (f > 4 || l < 250) return 0;
+    }
+
+    for (i = 0; i < TONE_BYTES; i++)
+    {
+        uint8_t v = *(volatile uint8_t *)(uintptr_t)(addr + i);
+        if (v < prev) return 0;
+        if (prev >= 0 && v - prev > 2) return 0;   /* smooth: <=2 per step */
+        if (prev >= 0 && v != prev) steps++;
+        prev = v;
+        if (v < lo) lo = v;
+        if (v > hi) hi = v;
+    }
+    if (lo > 2 || hi < 250) return 0;
+    return steps >= 300;
+}
+
+static void og_clog_tone_scan_run(void *priv, int delta)
+{
+    struct { uint32_t lo, hi; const char *name; } win[] = {
+        { 0xE0000000u, 0xE1200000u, "ROM code/tables A" },
+        { 0xE1200000u, 0xE1C00000u, "ROM tables B" },
+        { 0xE1C00000u, 0xE2400000u, "ROM tables C" },
+        { 0x00010000u, 0x00200000u, "low RAM"      },
+        /* Canon keeps its DDL/heap objects in these regions; the port already
+         * touches them (exmem/DRAM windows), so they are mapped on real bodies. */
+        { 0x01000000u, 0x02000000u, "DDL RAM 0x01" },
+        { 0x26000000u, 0x27000000u, "DDL RAM 0x26" },
+        { 0x44000000u, 0x45000000u, "DRAM RAM 0x44" },
+    };
+    char b[200];
+    int found = 0;
+    unsigned w;
+
+    (void)priv; (void)delta;
+    og("==== CLog 1D tone table scan  t=%d ms ====", (int)get_ms_clock());
+    og("looking for a %d-byte monotonic 8-bit ramp (4 entries per 32-bit word)", TONE_BYTES);
+
+    for (w = 0; w < COUNT(win); w++)
+    {
+        uint32_t a;
+        int hits = 0;
+        og("window %s: 0x%08X..0x%08X", win[w].name,
+           (unsigned)win[w].lo, (unsigned)win[w].hi);
+        for (a = win[w].lo; a + TONE_BYTES < win[w].hi; a += 1)
+        {
+            if (tone_table_like(a))
+            {
+                snprintf(b, sizeof(b), "  HIT 0x%08X first8=%02X%02X%02X%02X%02X%02X%02X%02X last4=%02X%02X%02X%02X",
+                         (unsigned)a,
+                         (unsigned)*(volatile uint8_t *)(uintptr_t)(a + 0),
+                         (unsigned)*(volatile uint8_t *)(uintptr_t)(a + 1),
+                         (unsigned)*(volatile uint8_t *)(uintptr_t)(a + 2),
+                         (unsigned)*(volatile uint8_t *)(uintptr_t)(a + 3),
+                         (unsigned)*(volatile uint8_t *)(uintptr_t)(a + 4),
+                         (unsigned)*(volatile uint8_t *)(uintptr_t)(a + 5),
+                         (unsigned)*(volatile uint8_t *)(uintptr_t)(a + 6),
+                         (unsigned)*(volatile uint8_t *)(uintptr_t)(a + 7),
+                         (unsigned)*(volatile uint8_t *)(uintptr_t)(a + TONE_BYTES - 4),
+                         (unsigned)*(volatile uint8_t *)(uintptr_t)(a + TONE_BYTES - 3),
+                         (unsigned)*(volatile uint8_t *)(uintptr_t)(a + TONE_BYTES - 2),
+                         (unsigned)*(volatile uint8_t *)(uintptr_t)(a + TONE_BYTES - 1));
+                og(b);
+                found++;
+                if (++hits >= 6) { og("  (stopping this window at 6 hits)"); break; }
+            }
+        }
+        og("  %s: %d hit(s)", win[w].name, hits);
+        msleep(20);
+    }
+
+    og("RESULT: %d candidate table(s)", found);
+    og("==== end tone scan ====");
+    og_flush();
+    NotifyBox(5000, "CLog tone scan: %d candidate(s)\nML/LOGS/OGPROBE.LOG", found);
+}
+
 static struct menu_entry og_menu[] = {
+    {
+        .name   = "CLog 1D tone table scan",
+        .select = og_clog_tone_scan_run,
+        .help   = "Read-only: find the 512-entry 1D tone LUT the develop path uses.",
+        .help2  = "A log curve belongs in this 1D layer, not in the 25^3 colour cube "
+                  "(see analysis/CLOG2_ON_R8.md section 9).",
+    },
     {
         .name   = "CRX algsmgr probe (Phase 0)",
         .select = og_crx_algsmgr_probe_run,
@@ -2689,6 +2802,8 @@ static unsigned int og_init(void)
         og_crx_dry_run_run(0, 0);
     if (FIO_GetFileSize("ML/SETTINGS/OGPROBE_MLV.RUN", &sz) == 0)
         og_crx_mlv_selftest_run(0, 0);
+    if (FIO_GetFileSize("ML/SETTINGS/OGPROBE_TONE.RUN", &sz) == 0)
+        og_clog_tone_scan_run(0, 0);          /* read-only 1D tone LUT locator */
 
     /* Prop probes (length table / write test / dry run) are intentionally
      * menu-only: running 2s msleep + sync PropMgr calls + FIO inside MODULE_INIT
