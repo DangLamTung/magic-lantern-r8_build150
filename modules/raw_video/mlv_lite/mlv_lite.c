@@ -153,6 +153,7 @@ CONFIG_INT("craw.direct", crx_direct_src, 0);
 static int crx_direct_fallback = 0;      /* runtime, per clip */
 static int crx_direct_slow_hits = 0;
 static int crx_warned_cpu_src = 0;
+static int crx_direct_logged = 0;
 
 #define CARD_COUNT 2
 static int is_card_spanning_possible = 0;
@@ -3575,8 +3576,14 @@ int crx_write_vidf(FILE *f, void *ptr, int dram_ch, int card_index)
         uint32_t ch = region & 0x0Fu;
         src = crx_direct_src_addr();
         if (ch) src = ((uint64_t)ch << 32) | (uint32_t)(src & 0xFFFFFFFFu);
-        printf("C-RAW direct src=0x%08X%08X region=0x%02X\n",
-               (unsigned)(src >> 32), (unsigned)(uint32_t)src, (unsigned)region);
+        /* Log only the first frame and every 300th after it: a printf on every
+         * frame would spam the console during recording. */
+        if (++crx_direct_logged == 1 || (crx_direct_logged % 300) == 0)
+        {
+            printf("C-RAW direct src=0x%08X%08X region=0x%02X frame=%d\n",
+                   (unsigned)(src >> 32), (unsigned)(uint32_t)src,
+                   (unsigned)region, crx_direct_logged);
+        }
     }
     else
     {
@@ -3877,6 +3884,8 @@ void raw_video_rec_task(uint32_t card_index)
             int crx_rc;
             crx_direct_fallback = 0;
             crx_direct_slow_hits = 0;
+            crx_direct_logged = 0;
+            crx_warned_cpu_src = 0;
             crx_rc = craw_crx_start(res_x, res_y, 14, res_x * BPP / 8);
             printf("C-RAW geometry: %dx%d line=%d bpp=14 enc=%d-bit fps=%d.%03d "
                    "direct=%d surface=%d\n",
