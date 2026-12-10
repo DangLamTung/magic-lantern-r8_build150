@@ -53,7 +53,14 @@ int  craw_crx_manager_ok(void);
 /* Encode one RAW frame at `src_ibus` (the ((u64)dram_ch<<32)|phys form) and
  * wait up to `timeout_ms` for the callback. On success fills *out and returns 0.
  * On timeout/error returns <0 and Canon may need a restart (see the plan). */
-int  craw_crx_encode(uint64_t src_ibus, struct craw_crx_frame *out, int timeout_ms);
+/* Returns 0 on success and stores the encoder handle in *handle_out; the caller
+ * MUST call craw_crx_release(*handle_out) AFTER it has finished streaming the
+ * header/chunks. FreeEncBuffer is asynchronous (it posts event 4), so freeing
+ * inside this function lets algsmgr reuse the buffer while the caller is still
+ * writing it out (review finding B1). */
+int  craw_crx_encode(uint64_t src_ibus, struct craw_crx_frame *out, int timeout_ms,
+                     uint32_t *handle_out);
+void craw_crx_release(uint32_t handle);
 
 /* Serialise the CRXV fixed header (192 bytes) into `dst` using `f`. */
 int  craw_crx_pack_header(const struct craw_crx_frame *f, uint8_t *dst);
