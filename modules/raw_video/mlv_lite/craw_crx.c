@@ -32,7 +32,12 @@
 #define ALG_FN_HDR          0xE0A2D656u
 #define ALG_FN_RING         0xE0A2D59Cu
 #define ALG_FN_FREE         0xE0A2D6A2u
+#define ALG_FN_FREEALL      0xE0A2D730u
 #define ALG_INIT_FLAG_OFS   0x1A8u
+/* Sanity bounds for what the encoder hands back (B5): a CMP1 header is small and
+ * one chunk can never exceed the uncompressed frame by much. */
+#define CRAW_CRX_MAX_HDR    (1024u * 1024u)
+#define CRAW_CRX_MAX_CHUNK  (64u * 1024u * 1024u)
 
 typedef uint32_t (*alg_start_t)(const void *desc, uint32_t n,
                                 void (*cb)(void *, uint32_t *), void *ctx);
@@ -134,10 +139,21 @@ void craw_crx_stop(void)
     if (!crx_started) return;
     crx_started = 0;
     crx_handle = 0;
-    if (crx_flag_addr) RD32(crx_flag_addr) = crx_flag_old;   /* hand it back */
+    /* Only hand it back if it is still 0 (the value we wrote). If Canon re-inited
+     * the encoder during the clip the field is 1 again, and clobbering it would
+     * make the next session skip initialisation (B9). */
+    if (crx_flag_addr && RD32(crx_flag_addr) == 0u)
+        RD32(crx_flag_addr) = crx_flag_old;
 }
 
-int craw_crx_encode(uint64_t src_ibus, struct craw_crx_frame *out, int timeout_ms)
+void craw_crx_release(uint32_t handle)
+{
+    if (!handle) return;
+    ((alg_free_t)(ALG_FN_FREE | 1u))(handle, 0, 0);
+}
+
+int craw_crx_encode(uint64_t src_ibus, struct craw_crx_frame *out, int timeout_ms,
+                    uint32_t *handle_out)
 {
     uint32_t desc[22];
     uint32_t rc;
@@ -145,8 +161,9 @@ int craw_crx_encode(uint64_t src_ibus, struct craw_crx_frame *out, int timeout_m
     uint32_t *addrs = 0, *sizes = 0;
     int i, wait_rc;
 
-    if (!crx_started || !out) return -1;
+    if (!crx_started || !out || !handle_out) return -1;
     memset(out, 0, sizeof(*out));
+    *handle_out = 0;
 
     /* descriptor: 0x58 bytes, only the fields we can justify are set */
     memset(desc, 0, sizeof(desc));
@@ -171,7 +188,11 @@ int craw_crx_encode(uint64_t src_ibus, struct craw_crx_frame *out, int timeout_m
     if (!crx_handle)
     {
         (void)wait_rc;
-        return -3;                     /* no callback: restart camera needed */
+        /* No callback: the encoder still owns the buffers we just handed it.
+         * The ring only has a few slots, so leaking them makes every later
+         * encode fail too. Reset the whole ring (event 7) and report hard. */
+        ((alg_free_t)(ALG_FN_FREEALL | 1u))(0, 0, 0);
+        return -3;
     }
 
     rc = ((alg_hdr_t)(ALG_FN_HDR | 1u))(crx_handle, &hdr_addr, &hdr_size);
@@ -179,25 +200,33 @@ int craw_crx_encode(uint64_t src_ibus, struct craw_crx_frame *out, int timeout_m
 
     rc = ((alg_ring_t)(ALG_FN_RING | 1u))(crx_handle, &n, &addrs, &sizes);
     if (rc != 0u || !n || !addrs || !sizes) { goto fail; }
-    if (n > CRAW_CRX_MAX_CHUNKS) n = CRAW_CRX_MAX_CHUNKS;
+    if (n > CRAW_CRX_MAX_CHUNKS)
+    {
+        /* Silently dropping chunks would produce a CRXV header that looks valid
+         * but is missing data. Refuse instead. */
+        goto fail;
+    }
+    if (!hdr_size || hdr_size > CRAW_CRX_MAX_HDR) goto fail;
 
     out->n  = (int)n;
     out->hs = hdr_size;
     out->hdr_fio = crx_ibus_to_fio(hdr_addr);
     for (i = 0; i < (int)n; i++)
     {
+        if (!sizes[i] || sizes[i] > CRAW_CRX_MAX_CHUNK) goto fail;
         out->chunk_fio[i]  = crx_ibus_to_fio(addrs[i]);
         out->chunk_size[i] = sizes[i];
     }
 
-    /* hand the buffer back before returning, so back-to-back frames do not
-     * starve the encoder's 8-slot ring */
-    ((alg_free_t)(ALG_FN_FREE | 1u))(crx_handle, 0, 0);
+    /* Do NOT free here: FreeEncBuffer is asynchronous, so freeing now would let
+     * algsmgr reuse the buffer while the caller is still streaming it (B1).
+     * The caller releases it after the writes. */
+    *handle_out = crx_handle;
     crx_handle = 0;
     return 0;
 
 fail:
-    ((alg_free_t)(ALG_FN_FREE | 1u))(crx_handle, 0, 0);
+    craw_crx_release(crx_handle);
     crx_handle = 0;
     return -4;
 }

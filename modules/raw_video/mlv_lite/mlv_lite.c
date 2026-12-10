@@ -3489,6 +3489,7 @@ int crx_write_vidf(FILE *f, void *ptr, int dram_ch, int card_index)
     mlv_vidf_hdr_t vh;
     uint64_t src;
     uint32_t total;
+    uint32_t crx_handle = 0;      /* released only after the payload is written */
     int i;
 
     src = dram_ch ? (((uint64_t)dram_ch << 32) | (uint32_t)ptr)
@@ -3499,7 +3500,7 @@ int crx_write_vidf(FILE *f, void *ptr, int dram_ch, int card_index)
      * a stalled encode must fail the clip quickly instead of freezing recording. */
     {
         int t0 = get_ms_clock();
-        int erc = craw_crx_encode(src, &fr, 1000);
+        int erc = craw_crx_encode(src, &fr, 1000, &crx_handle);
         int dt  = get_ms_clock() - t0;
 
         if (erc != 0)
@@ -3514,7 +3515,9 @@ int crx_write_vidf(FILE *f, void *ptr, int dram_ch, int card_index)
             int k;
             for (k = 0; k < fr.n; k++) tot += fr.chunk_size[k];
             craw_crx_note_result(0, dt, fr.hs, fr.n,
-                                 fr.chunk_size[0], fr.chunk_size[1], fr.chunk_size[2],
+                                 fr.chunk_size[0],
+                                 fr.n > 1 ? fr.chunk_size[1] : 0,
+                                 fr.n > 2 ? fr.chunk_size[2] : 0,
                                  tot);
         }
     }
@@ -3535,17 +3538,24 @@ int crx_write_vidf(FILE *f, void *ptr, int dram_ch, int card_index)
     memset(hdrbuf, 0, sizeof(hdrbuf));
     memcpy(hdrbuf, &vh, sizeof(vh));
 
-    if ((uint32_t)FIO_WriteFile(f, hdrbuf, VIDF_HDR_SIZE) != (uint32_t)VIDF_HDR_SIZE) return 0;
-    if ((uint32_t)FIO_WriteFile(f, crxv, CRAW_CRX_HDR_SIZE) != (uint32_t)CRAW_CRX_HDR_SIZE) return 0;
-    if ((uint32_t)FIO_WriteFileIBus(f, fr.hdr_fio, fr.hs) != fr.hs) return 0;
+    /* The encoder buffers must stay valid until the last IBus write is done, so
+     * the handle is released only after the payload (review finding B1). */
+    if ((uint32_t)FIO_WriteFile(f, hdrbuf, VIDF_HDR_SIZE) != (uint32_t)VIDF_HDR_SIZE) goto write_fail;
+    if ((uint32_t)FIO_WriteFile(f, crxv, CRAW_CRX_HDR_SIZE) != (uint32_t)CRAW_CRX_HDR_SIZE) goto write_fail;
+    if ((uint32_t)FIO_WriteFileIBus(f, fr.hdr_fio, fr.hs) != fr.hs) goto write_fail;
     for (i = 0; i < fr.n; i++)
         if ((uint32_t)FIO_WriteFileIBus(f, fr.chunk_fio[i], fr.chunk_size[i]) != fr.chunk_size[i])
-            return 0;
+            goto write_fail;
+    craw_crx_release(crx_handle);
 
     written_total[card_index] += total;
     written_chunk[card_index] += total;
     chunk_frame_count[card_index] += 1;
     return (int)total;
+
+write_fail:
+    craw_crx_release(crx_handle);
+    return 0;
 }
 
 static REQUIRES(RawRecTask)
@@ -3752,6 +3762,14 @@ void raw_video_rec_task(uint32_t card_index)
          * it back. Failure is non-fatal: the writer will report encode errors.
          * The frame we encode is exactly the frame that would otherwise be
          * written raw (res_x x res_y at container BPP), with its own line size. */
+        if (OUTPUT_CRX && use_h264_proxy())
+        {
+            /* Canon's movie encoder and the CRX stage share the same algsmgr
+             * manager: starting H.264 would re-initialise the encoder under us
+             * and free the buffers. Refuse instead of corrupting both. */
+            NotifyBox(5000, "C-RAW: turn OFF movie proxy/H.264\n(C-RAW needs the encoder to itself)");
+            goto cleanup;
+        }
         if (OUTPUT_CRX)
         {
             int crx_rc = craw_crx_start(res_x, res_y, 14, res_x * BPP / 8);
