@@ -451,117 +451,266 @@ static void blit_scaled(int x, int y, const unsigned char *px,
   }
 }
 
-static void draw_picture(int x, int y)
+/* ---- the shelf's own palette ------------------------------------------- */
+/*
+ * One table of FSG_PAL_TOTAL (168) entries is programmed every frame, so the
+ * label, the ColorChecker, the scope arrows and the brand colour all coexist:
+ *
+ *   0 .. 93    the label's shared palette, or -- for a film with no label --
+ *              the 16 cassette slots of the stock palette
+ *   94 .. 117  ColorChecker scene colours
+ *   118.. 141  the same 24 patches after this film's cube
+ *   142.. 159  the 18 scope arrow colours (patch colour blended to cream)
+ *   160.. 167  cream, ink, orange rule, scope ring, amber, perf tick, brand,
+ *              halation red
+ *
+ * 94 + 24 + 24 + 18 + 8 = 168 = FSG_PAL_TOTAL. If a label's palette were wider
+ * than 94 the loader refuses the file (FSG_SHELF_MAXPAL).
+ */
+#define SH_I_SCENE  94
+#define SH_I_FILM   118
+#define SH_I_ARROW  142
+#define SH_I_CREAM  160
+#define SH_I_INK    161
+#define SH_I_RULE   162
+#define SH_I_RING   163
+#define SH_I_AMBER  164
+#define SH_I_PERF   165
+#define SH_I_BRAND  166
+#define SH_I_HALRED 167
+
+#define SH_CREAM  0xE9DDBF
+#define SH_INK    0x2A1C10
+#define SH_RULE   0xD8541C
+#define SH_RING   0x584C3A
+#define SH_AMBER  0xF4B21C
+#define SH_PERF   0xCDC0A0
+#define SH_HALRED 0xE6463C
+
+static int sh_pal[FSG_PAL_TOTAL];
+
+static int sh_brand_rgb(int brand)
 {
-  blit(x, y, cur_img.px, cur_img.w, cur_img.h);
+  switch (brand) {
+    case 1:  return 0xF4B21C;   /* Kodak yellow */
+    case 2:  return 0x28BE64;   /* Fujifilm green */
+    case 3:  return 0xF0F0EC;   /* Ilford white */
+    case 4:  return 0x3C96FF;   /* CineStill blue */
+    default: return FSG_AMBER;  /* other / ML: the old amber */
+  }
 }
 
-/* ---- 3D cylinder-shaded 35 mm cassette fallback ------------------------ */
+/* 38 % of the way from the patch colour to cream: the scope arrows keep their
+ * hue but sit in the retro palette instead of shouting. */
+static int sh_blend_cream(int r, int g, int b)
+{
+  const int cr = (SH_CREAM >> 16) & 255, cg = (SH_CREAM >> 8) & 255,
+            cb = SH_CREAM & 255;
+  return fs_rgb((r * 62 + cr * 38) / 100, (g * 62 + cg * 38) / 100,
+                (b * 62 + cb * 38) / 100);
+}
+
+static void shelf_program_palette(const fsg_shelf_t *s,
+                                  const fsg_shelf_art_t *art)
+{
+  const unsigned char *pal = fsg_shelf_pal();
+  const unsigned char *scene = fsg_shelf_scene();
+  int npal = fsg_shelf_npal();
+
+  memset(sh_pal, 0, sizeof sh_pal);
+  if (art && art->px && pal) {
+    for (int i = 0; i < npal && i < SH_I_SCENE; i++)
+      sh_pal[i] = (pal[3 * i] << 16) | (pal[3 * i + 1] << 8) | pal[3 * i + 2];
+  } else {
+    for (int i = 0; i < FSG_NSLOT; i++)
+      sh_pal[i] = s->stock.palette[i];
+  }
+  if (scene)
+    for (int i = 0; i < FSG_SHELF_NSCENE; i++)
+      sh_pal[SH_I_SCENE + i] =
+          (scene[3 * i] << 16) | (scene[3 * i + 1] << 8) | scene[3 * i + 2];
+  if (art) {
+    for (int i = 0; i < FSG_SHELF_NSCENE; i++)
+      sh_pal[SH_I_FILM + i] = (art->film[i][0] << 16) | (art->film[i][1] << 8) |
+                              art->film[i][2];
+    for (int i = 0; i < FSG_SHELF_NSCOPE; i++)
+      sh_pal[SH_I_ARROW + i] =
+          sh_blend_cream(art->film[i][0], art->film[i][1], art->film[i][2]);
+  }
+  sh_pal[SH_I_CREAM]  = SH_CREAM;
+  sh_pal[SH_I_INK]    = SH_INK;
+  sh_pal[SH_I_RULE]   = SH_RULE;
+  sh_pal[SH_I_RING]   = SH_RING;
+  sh_pal[SH_I_AMBER]  = SH_AMBER;
+  sh_pal[SH_I_PERF]   = SH_PERF;
+  sh_pal[SH_I_BRAND]  = sh_brand_rgb(art ? art->brand : 0);
+  sh_pal[SH_I_HALRED] = SH_HALRED;
+  fsg_pal(sh_pal, FSG_PAL_TOTAL);
+}
+
+/* The shelf's header: cream bar, dark ink, a 3 px orange rule and a row of
+ * perforation ticks. top_bar() stays as it was for the darkroom screen. */
+static void shelf_top_bar(const char *title, const char *badge)
+{
+  const int cream = FSG_PIX(SH_I_CREAM);
+  const int ink = FSG_PIX(SH_I_INK);
+
+  fsg_fill(0, 0, FSG_W, 44, cream);
+  for (int x = 8; x + 6 <= FSG_W - 4; x += 16)
+    fsg_fill(x, 38, 6, 3, FSG_PIX(SH_I_PERF));
+  fsg_fill(0, 44, FSG_W, 3, FSG_PIX(SH_I_RULE));
+  fsg_text(18, 8, FSG_T_LARGE, ink, cream, "%s", title);
+  if (badge && badge[0]) {
+    int rx = FSG_W - 20 - (int)strlen(badge) * 8;
+    if (rx < 320) rx = 320;
+    fsg_text(rx, 12, FSG_T_SMALL, ink, cream, "%s", badge);
+  }
+}
+
+/* ---- label / fallback card ---------------------------------------------- */
 
 static void slot_box(int x, int y, int w, int h, int slot)
 {
   fsg_fill(x, y, w, h, FSG_SLOT(slot));
 }
 
-/*
- * Full-scale cylinder-shaded 35 mm cassette in the film's own 16 palette slots.
- * Used whenever a stock has no bitmap in FILMCAN.DAT (e.g. imported LUT stocks
- * or custom user recipes), so the mount always displays a rich 3D canister.
- */
-static void cassette_image(const fsg_shelf_t *s, int x, int y)
+/* A film with no label bitmap: a flat 98 x 98 card in the stock's own 16
+ * colours (brand band, code, speed, "35mm 36EXP"), the old cassette label at
+ * the same native size as a real label so the scope fits under it. */
+#define CARD_W 98
+#define CARD_H 98
+
+static void cassette_card(const fsg_shelf_t *s,
+                          const fsg_shelf_art_t *art, int x, int y)
 {
-  const int cw = 110;     /* canister cylinder width */
-  const int cap = 14;     /* top crimped rim + spool */
-  const int bh = 166;     /* cylinder body height    */
-  const int by = y + cap;
+  /* the camera's printf has no %.Ns precision: cut the strings by hand */
+  char brand[11], code[11];
+  snprintf(brand, sizeof brand, "%s", s->stock.brand ? s->stock.brand : "FILM");
+  snprintf(code, sizeof code, "%s", s->stock.code ? s->stock.code : "");
+  slot_box(x, y, CARD_W, CARD_H, FSG_SL_BORDER);
+  slot_box(x + 2, y + 2, CARD_W - 4, CARD_H - 4, FSG_SL_PAPER);
+  slot_box(x + 2, y + 2, CARD_W - 4, 20, FSG_SL_ACCENT);
+  fsg_text(x + 7, y + 5, FSG_T_SMALL, FSG_SLOT(FSG_SL_PAPER),
+           FSG_SLOT(FSG_SL_ACCENT), "%s", brand);
+  fsg_text(x + 7, y + 27, FSG_T_SMALL, FSG_SLOT(FSG_SL_INK),
+           FSG_SLOT(FSG_SL_PAPER), "%s", code);
+  if (art && art->iso == 0)
+    fsg_text(x + 7, y + 46, FSG_T_LARGE, FSG_SLOT(FSG_SL_INK),
+             FSG_SLOT(FSG_SL_PAPER), "LOOK");
+  else
+    fsg_text(x + 7, y + 46, FSG_T_LARGE, FSG_SLOT(FSG_SL_INK),
+             FSG_SLOT(FSG_SL_PAPER), "%d", art ? art->iso : s->stock.iso);
+  slot_box(x + 7, y + 76, CARD_W - 14, 2, FSG_SL_ACCENT);
+  fsg_text(x + 7, y + 81, FSG_T_SMALL, FSG_SLOT(FSG_SL_INK),
+           FSG_SLOT(FSG_SL_PAPER), "35mm 36EXP");
+}
 
-  /* Floor contact shadow + subtle floor reflection */
-  fsg_fill(x + 6, y + 8, cw + 4, cap + bh, FSG_BLACK);
-  fsg_fill(x + 12, by + bh + 6, cw - 24, 3, FSG_SLOT(FSG_SL_BODY_LO));
-  fsg_fill(x + 24, by + bh + 10, cw - 48, 2, FSG_SLOT(FSG_SL_BORDER));
+/* ---- vector scope ------------------------------------------------------- */
 
-  /* Spool spindle neck at the top */
-  slot_box(x + 32, y - 8, 46, 9, FSG_SL_CAP_LO);
-  slot_box(x + 36, y - 8, 12, 9, FSG_SL_CAP_HI);
-  fsg_fill(x + 42, y - 6, 26, 4, FSG_BLACK);
+static void px1(int x, int y, int c) { fsg_fill(x, y, 1, 1, c); }
 
-  /* Top crimped metal cap with cylindrical specular highlight */
-  slot_box(x - 2, y, cw + 4, cap, FSG_SL_CAP_LO);
-  slot_box(x + 8, y, 24, cap - 3, FSG_SL_CAP_HI);
-  slot_box(x - 2, y + cap - 3, cw + 4, 3, FSG_SL_BORDER);
-
-  /* Cylindrical body with 5-band shading (border -> hi -> body -> lo -> border) */
-  slot_box(x, by, cw, bh, FSG_SL_BODY);
-  slot_box(x, by, 4, bh, FSG_SL_BORDER);
-  slot_box(x + 4, by, 8, bh, FSG_SL_BODY_LO);
-  slot_box(x + 12, by, 18, bh, FSG_SL_BODY_HI);
-  slot_box(x + cw - 22, by, 16, bh, FSG_SL_BODY_LO);
-  slot_box(x + cw - 6, by, 6, bh, FSG_SL_BORDER);
-
-  /*DX barcode silver/black conductive patches on left side of cylinder */
-  for (int i = 0; i < 6; i++) {
-    int dy = by + 18 + i * 20;
-    slot_box(x + 5, dy, 12, 16, (i & 1) ? FSG_SL_CAP_HI : FSG_SL_BORDER);
-  }
-
-  /* Printed wrap-around paper label */
-  {
-    int lx = x + 22, ly = by + 14, lw = cw - 32, lh = bh - 30;
-    slot_box(lx, ly, lw, lh, FSG_SL_PAPER);
-    /* Specular highlight strip on the paper wrap */
-    slot_box(lx, ly, 8, lh, FSG_SL_GLOW);
-    /* Brand colour header band */
-    slot_box(lx, ly, lw, 24, FSG_SL_ACCENT);
-    fsg_text(lx + 6, ly + 5, FSG_T_SMALL, FSG_SLOT(FSG_SL_PAPER),
-             FSG_SLOT(FSG_SL_ACCENT), "%s",
-             s->stock.brand ? s->stock.brand : "FILM");
-
-    /* Emulsion code + large ISO speed + format badge */
-    fsg_text(lx + 6, ly + 32, FSG_T_MED, FSG_SLOT(FSG_SL_INK),
-             FSG_SLOT(FSG_SL_PAPER), "%s",
-             s->stock.code ? s->stock.code : "");
-    fsg_text(lx + 6, ly + 58, FSG_T_LARGE, FSG_SLOT(FSG_SL_INK),
-             FSG_SLOT(FSG_SL_PAPER), "%d", s->stock.iso);
-    slot_box(lx + 6, ly + 94, lw - 12, 2, FSG_SL_ACCENT);
-    fsg_text(lx + 6, ly + 102, FSG_T_SMALL, FSG_SLOT(FSG_SL_INK),
-             FSG_SLOT(FSG_SL_PAPER), "35mm 36EXP");
-  }
-
-  /* Bottom crimped metal rim */
-  slot_box(x - 2, by + bh - 6, cw + 4, 6, FSG_SL_CAP_LO);
-  slot_box(x + 8, by + bh - 6, 24, 4, FSG_SL_CAP_HI);
-  slot_box(x - 2, by + bh - 1, cw + 4, 1, FSG_SL_BORDER);
-
-  /* Film leader tongue emerging from the light trap on the right */
-  {
-    int tx = x + cw - 2, ty = by + bh - 56, tw = 34, th = 36;
-    fsg_fill(tx + 3, ty + 3, tw, th, FSG_BLACK);
-    slot_box(tx, ty, tw, th, FSG_SL_TONGUE);
-    slot_box(tx, ty + 6, tw - 4, 3, FSG_SL_GLOW);
-    for (int i = 0; i < 3; i++) {
-      slot_box(tx + 4 + i * 10, ty + 2, 6, 4, FSG_SL_SPROCKET);
-      slot_box(tx + 4 + i * 10, ty + th - 6, 6, 4, FSG_SL_SPROCKET);
-    }
+static void line1(int x0, int y0, int x1, int y1, int c)
+{
+  int dx = absi(x1 - x0), dy = -absi(y1 - y0);
+  int sx = x0 < x1 ? 1 : -1, sy = y0 < y1 ? 1 : -1;
+  int err = dx + dy;
+  for (;;) {
+    px1(x0, y0, c);
+    if (x0 == x1 && y0 == y1) break;
+    int e2 = 2 * err;
+    if (e2 >= dy) { err += dy; x0 += sx; }
+    if (e2 <= dx) { err += dx; y0 += sy; }
   }
 }
+
+static void circle1(int cx, int cy, int r, int c)
+{
+  int x = r, y = 0, err = 1 - r;
+  while (x >= y) {
+    px1(cx + x, cy + y, c); px1(cx - x, cy + y, c);
+    px1(cx + x, cy - y, c); px1(cx - x, cy - y, c);
+    px1(cx + y, cy + x, c); px1(cx - y, cy + x, c);
+    px1(cx + y, cy - x, c); px1(cx - y, cy - x, c);
+    y++;
+    if (err < 0) err += 2 * y + 1;
+    else { x--; err += 2 * (y - x) + 1; }
+  }
+}
+
+static int isqrt_i(int v)
+{
+  int r = 0;
+  while ((r + 1) * (r + 1) <= v) r++;
+  return r;
+}
+
+#define SCOPE_R 50   /* ring radius in pixels; arrows are in 1/127 of it */
+
+static void arrow(int cx, int cy, int dx, int dy, int c)
+{
+  int len = isqrt_i(dx * dx + dy * dy);
+  int tx = cx + dx, ty = cy + dy;
+  if (len < 2) { px1(tx, ty, c); return; }
+  line1(cx, cy, tx, ty, c);
+  if (len >= 8) {
+    /* head: two 5 px wings 25 degrees either side of the shaft, fixed point */
+    int ux = dx * 256 / len, uy = dy * 256 / len;     /* unit * 256 */
+    int ca = 232, sa = 108;                          /* cos/sin 25 deg * 256 */
+    int bx1 = (ux * ca - uy * sa) >> 8, by1 = (uy * ca + ux * sa) >> 8;
+    int bx2 = (ux * ca + uy * sa) >> 8, by2 = (uy * ca - ux * sa) >> 8;
+    line1(tx, ty, tx - bx1 * 6 / 256, ty - by1 * 6 / 256, c);
+    line1(tx, ty, tx - bx2 * 6 / 256, ty - by2 * 6 / 256, c);
+  }
+}
+
+static void vector_scope(const fsg_shelf_art_t *art, int cx, int cy)
+{
+  /* strings, not "%c": the camera's printf is not trusted with a bare char */
+  static const struct { const char *ch; int cos256, sin256; } hue[6] = {
+    { "R", 256, 0 },  { "Y", 128, 222 }, { "G", -128, 222 },
+    { "C", -256, 0 }, { "B", -128, -222 }, { "M", 128, -222 },
+  };
+  const int ring = FSG_PIX(SH_I_RING);
+
+  circle1(cx, cy, SCOPE_R, ring);
+  circle1(cx, cy, SCOPE_R / 2, ring);
+  fsg_fill(cx - SCOPE_R, cy, 2 * SCOPE_R + 1, 1, ring);
+  fsg_fill(cx, cy - SCOPE_R, 1, 2 * SCOPE_R + 1, ring);
+  for (int i = 0; i < 6; i++) {
+    int lx = cx + hue[i].cos256 * (SCOPE_R + 9) / 256;
+    int ly = cy - hue[i].sin256 * (SCOPE_R + 9) / 256;
+    fsg_text(lx - 4, ly - 7, FSG_T_SMALL, FSG_PIX(SH_I_AMBER), FSG_PANEL_DARK,
+             "%s", hue[i].ch);
+  }
+  if (!art) return;
+  for (int k = 0; k < FSG_SHELF_NSCOPE; k++) {
+    int dx = art->scope[k][0] * SCOPE_R / 127;
+    int dy = -art->scope[k][1] * SCOPE_R / 127;       /* y is up in the data */
+    arrow(cx, cy, dx, dy, FSG_PIX(SH_I_ARROW + k));
+  }
+  fsg_fill(cx - 1, cy - 1, 3, 3, FSG_PIX(SH_I_CREAM));
+}
+
+/* ---- the mount: label on top, scope underneath -------------------------- */
 
 #define PICT_W FSG_CAN_MAXW
 #define PICT_H FSG_CAN_MAXH
 
-static void shelf_picture(const fsg_shelf_t *s, int x, int y)
+static void shelf_picture(const fsg_shelf_t *s, const fsg_shelf_art_t *art,
+                          int x, int y)
 {
   const int w = PICT_W, h = PICT_H;
 
   fsg_fill(x + 4, y + 4, w, h, FSG_BLACK);
-  fsg_fill(x, y, w, h, FSG_BG_DEEP);
-  /* Subtle vertical stage backdrop behind the canister */
-  fsg_fill(x + 18, y + 6, w - 36, h - 12, FSG_PANEL_DARK);
+  fsg_fill(x, y, w, h, FSG_PANEL_DARK);
 
-  if (cur_img.px) {
-    draw_picture(x + (w - cur_img.w) / 2, y + (h - cur_img.h) / 2);
+  if (art && art->px) {
+    /* native size, never scaled */
+    blit(x + (w - art->w) / 2, y + 6, art->px, art->w, art->h);
   } else {
-    cassette_image(s, x + 16, y + 28);
+    cassette_card(s, art, x + (w - CARD_W) / 2, y + 6);
   }
+  vector_scope(art, x + w / 2, y + 175);
 
   rect_outline(x, y, w, h, FSG_LINE);
   corners(x, y, w, h, FSG_AMBER, 14);
@@ -569,11 +718,32 @@ static void shelf_picture(const fsg_shelf_t *s, int x, int y)
 
 /* ---- shelf ------------------------------------------------------------- */
 
+/* ColorChecker: 12 x 2 patches, each split into the scene colour (top half)
+ * and what this film's cube makes of it (bottom half). */
+#define CC_W 23
+#define CC_H 28
+
+static void colorchecker(int x, int y, int have_film)
+{
+  for (int row = 0; row < 2; row++) {
+    for (int col = 0; col < 12; col++) {
+      int k = row * 12 + col;
+      int px = x + col * CC_W, py = y + row * (CC_H + 3);
+      fsg_fill(px, py, CC_W, CC_H / 2, FSG_PIX(SH_I_SCENE + k));
+      fsg_fill(px, py + CC_H / 2, CC_W, CC_H - CC_H / 2,
+               have_film ? FSG_PIX(SH_I_FILM + k) : FSG_PANEL_DARK);
+    }
+  }
+}
+
 void fsg_draw_shelf(const fsg_shelf_t *s)
 {
+  const fsg_shelf_art_t *art = fsg_shelf_art(s->stem);
+  const int brand_c = (art && art->brand) ? FSG_PIX(SH_I_BRAND) : FSG_AMBER;
+
+  shelf_program_palette(s, art);
   vgrad(0, 0, FSG_W, FSG_H, 0, 0);
-  top_bar(s->title && s->title[0] ? s->title : "FILM SHELF", s->badge,
-          s->counter, s->tick);
+  shelf_top_bar(s->title && s->title[0] ? s->title : "FILM SHELF", s->badge);
 
   /* Main content card (rows 54..341) */
   const int px = 20, py = 54, pw = 680, ph = 288;
@@ -587,27 +757,40 @@ void fsg_draw_shelf(const fsg_shelf_t *s)
   fsg_fill(div1, py + 14, 1, ph - 28, FSG_LINE_DIM);
   fsg_fill(div2, py + 14, 1, ph - 28, FSG_LINE_DIM);
 
-  /* ---- Left Column: Emulsion Identity, Description & Response Strip ---- */
+  /* ---- Left Column: Emulsion identity, description, ColorChecker -------- */
   {
     const int lx = px + 18, lw = div1 - lx - 14;
     fsg_text(lx, py + 12, FSG_T_SMALL, FSG_GREY_DIM, FSG_PANEL, "EMULSION");
 
-    /* ISO pill in top-right of left column */
+    /* ISO pill in top-right of left column, in the brand colour */
+    if (!(art && art->kind == 4 && art->iso == 0))   /* OM looks: no speed */
     {
       char iso_buf[16];
-      snprintf(iso_buf, sizeof iso_buf, "ISO %d", s->stock.iso);
+      snprintf(iso_buf, sizeof iso_buf, "ISO %d",
+               (art && art->iso) ? art->iso : s->stock.iso);
       int bw = (int)strlen(iso_buf) * 8 + 14;
       int bx = div1 - 14 - bw;
       fsg_fill(bx, py + 10, bw, 18, FSG_BG_DEEP);
-      rect_outline(bx, py + 10, bw, 18, FSG_AMBER_DIM);
-      fsg_text(bx + 7, py + 13, FSG_T_SMALL, FSG_AMBER, FSG_BG_DEEP, "%s", iso_buf);
+      rect_outline(bx, py + 10, bw, 18, brand_c);
+      fsg_text(bx + 7, py + 13, FSG_T_SMALL, brand_c, FSG_BG_DEEP, "%s", iso_buf);
     }
 
-    fsg_text(lx, py + 30, FSG_T_LARGE, FSG_AMBER, FSG_PANEL, "%s",
+    /* Stock name straight onto the panel colour: no band behind the text */
+    fsg_text(lx, py + 30, FSG_T_LARGE, brand_c, FSG_PANEL, "%s",
              s->stock.name ? s->stock.name : "-");
-    fsg_text(lx, py + 62, FSG_T_SMALL, FSG_WHITE, FSG_PANEL, "%s  -  %s",
-             s->stock.brand ? s->stock.brand : "",
-             s->stock.kind ? s->stock.kind : "");
+    {
+      static const char *const bn[] = { NULL, "Kodak", "Fujifilm", "Ilford",
+                                        "CineStill" };
+      static const char *const kn[] = { NULL, "COLOUR NEG", "SLIDE", "B&W",
+                                        "COLOUR LOOK" };
+      const char *b = (art && art->brand >= 1 && art->brand <= 4)
+                          ? bn[art->brand]
+                          : (art ? "Custom" : (s->stock.brand ? s->stock.brand : ""));
+      const char *k = (art && art->kind >= 1 && art->kind <= 4)
+                          ? kn[art->kind]
+                          : (s->stock.kind ? s->stock.kind : "");
+      fsg_text(lx, py + 62, FSG_T_SMALL, FSG_WHITE, FSG_PANEL, "%s  -  %s", b, k);
+    }
 
     if (s->photo && s->photo[0]) {
       fsg_fill(lx, py + 82, lw, 20, FSG_RED_DEEP);
@@ -623,73 +806,50 @@ void fsg_draw_shelf(const fsg_shelf_t *s)
     fsg_fill(lx, py + 108, lw, 1, FSG_LINE_DIM);
     fsg_text(lx, py + 116, FSG_T_SMALL, FSG_GREY_DIM, FSG_PANEL, "CHARACTER & RESPONSE");
     {
-      char lines[4][48];
-      int l = fsg_wrap(s->stock.desc ? s->stock.desc : "", lines, 4, lw / 8);
+      char lines[3][48];
+      int l = fsg_wrap(s->stock.desc ? s->stock.desc : "", lines, 3, lw / 8);
       for (int i = 0; i < l; i++)
         fsg_text(lx, py + 134 + i * 19, FSG_T_SMALL, FSG_WHITE, FSG_PANEL,
                  "%s", lines[i]);
     }
 
-    /* Bottom of Left Column: 6-Step Tone / Chromatic Latitude Ladder */
-    {
-      int ty = py + 216;
-      int sw = (lw - 15) / 6;
-      fsg_text(lx, ty, FSG_T_SMALL, FSG_GREY_DIM, FSG_PANEL,
-               "TONE LATITUDE (SHADOW -> HIGHLIGHT)");
-      ty += 16;
-      if (!cur_img.px) {
-        /* 16-slot stock palette is active: show the stock's actual tonal swatches */
-        static const int slots[6] = {
-          FSG_SL_BORDER, FSG_SL_SHADOW, FSG_SL_TONGUE,
-          FSG_SL_MID,    FSG_SL_LIGHT,  FSG_SL_PAPER
-        };
-        for (int i = 0; i < 6; i++) {
-          int sx = lx + i * (sw + 3);
-          slot_box(sx, ty, sw, 26, slots[i]);
-          rect_outline(sx, ty, sw, 26, FSG_LINE);
-        }
-      } else {
-        /* Canister photograph owns slots 80..254: draw exposure step wedge */
-        static const int greys[6] = {
-          FSG_BG_DEEP, FSG_PANEL_DARK, FSG_LINE_DIM,
-          FSG_GREY_DIM, FSG_GREY, FSG_WHITE
-        };
-        for (int i = 0; i < 6; i++) {
-          int sx = lx + i * (sw + 3);
-          fsg_fill(sx, ty, sw, 26, greys[i]);
-          rect_outline(sx, ty, sw, 26, i == 3 ? FSG_AMBER : FSG_LINE);
-        }
-      }
-      fsg_text(lx, ty + 30, FSG_T_SMALL, FSG_GREY_DIM, FSG_PANEL,
-               "-2 EV                    0 EV                   +2 EV");
+    /* Bottom of the left column: 24-patch ColorChecker, scene over film */
+    fsg_text(lx, py + 202, FSG_T_SMALL, FSG_GREY_DIM, FSG_PANEL,
+             "COLORCHECKER  scene / film");
+    if (fsg_shelf_scene()) {
+      colorchecker(lx, py + 220, art != NULL);
+    } else {
+      fsg_text(lx, py + 230, FSG_T_SMALL, FSG_GREY_DIM, FSG_PANEL,
+               "(ML/FILMSIM/SHELF.DAT not on card)");
     }
   }
 
-  /* ---- Middle Column: Grain & Strength Meters + Recipe Telemetry ------- */
+  /* ---- Middle Column: Grain, Halation, Strength + Recipe telemetry ------ */
   {
     const int mx = div1 + 14, mw = div2 - mx - 14;
     int y = py + 12;
 
+    /* Grain and halation are set outside the shelf (ML menu "Grain +
+     * Halation"); here they are only shown. */
     fsg_text(mx, y, FSG_T_SMALL, FSG_GREY_DIM, FSG_PANEL, "GRAIN");
-    fsg_text(mx + mw - 36, y, FSG_T_SMALL, FSG_WHITE, FSG_PANEL, "%d%%", s->grain);
-    meter_bar(mx, y + 16, mw, 12, s->grain, 40, FSG_AMBER);
-    y += 40;
+    fsg_text(mx + mw - (int)(s->grain >= 100 ? 32 : s->grain >= 10 ? 24 : 16) - 8,
+             y, FSG_T_SMALL, FSG_WHITE, FSG_PANEL, "%d%%", s->grain);
+    meter_bar(mx, y + 16, mw, 12, s->grain, 100, FSG_AMBER);
+    y += 42;
+
+    fsg_text(mx, y, FSG_T_SMALL, FSG_GREY_DIM, FSG_PANEL, "HALATION");
+    fsg_text(mx + mw - (int)(s->halation >= 100 ? 32 : s->halation >= 10 ? 24 : 16) - 8,
+             y, FSG_T_SMALL, FSG_WHITE, FSG_PANEL, "%d%%", s->halation);
+    meter_bar(mx, y + 16, mw, 12, s->halation, 100, FSG_PIX(SH_I_HALRED));
+    y += 42;
 
     fsg_text(mx, y, FSG_T_SMALL, FSG_GREY_DIM, FSG_PANEL, "STRENGTH");
-    fsg_text(mx + mw - 42, y, FSG_T_SMALL, FSG_WHITE, FSG_PANEL, "%d%%", s->strength);
+    fsg_text(mx + mw - (int)(s->strength >= 100 ? 32 : s->strength >= 10 ? 24 : 16) - 8,
+             y, FSG_T_SMALL, FSG_WHITE, FSG_PANEL, "%d%%", s->strength);
     meter_bar(mx, y + 16, mw, 12, s->strength, 100, FSG_GREEN);
     y += 42;
 
-    fsg_text(mx, y, FSG_T_SMALL, FSG_GREY_DIM, FSG_PANEL, "ROLL SLOT");
-    {
-      char a[4], b[4];
-      fs_pad_num(a, sizeof a, s->sel + 1, 2);
-      fs_pad_num(b, sizeof b, s->count, 2);
-      fsg_text(mx, y + 16, FSG_T_MED, FSG_AMBER, FSG_PANEL, "%s / %s", a, b);
-    }
-    y += 44;
-
-    /* Recessed Recipe Box */
+    /* Recessed Recipe Box (rows py+138 .. py+224) */
     fsg_fill(mx, y, mw, 86, FSG_BG_DEEP);
     rect_outline(mx, y, mw, 86, FSG_LINE_DIM);
     fsg_text(mx + 8, y + 8, FSG_T_SMALL, FSG_AMBER, FSG_BG_DEEP, "RECIPE");
@@ -704,16 +864,16 @@ void fsg_draw_shelf(const fsg_shelf_t *s)
     /* Active status pill */
     fsg_fill(mx, y, mw, 24, FSG_GREEN_DARK);
     rect_outline(mx, y, mw, 24, FSG_GREEN);
-    fsg_text(mx + 10, y + 6, FSG_T_SMALL, FSG_GREEN, FSG_GREEN_DARK,
+    fsg_text(mx + 10, y + 6, FSG_T_SMALL, FSG_WHITE, FSG_GREEN_DARK,
              s->photo && s->photo[0] ? "SET = DEVELOP" : "ACTIVE LOOK");
   }
 
-  /* ---- Right Column: Canister Slide Mount ------------------------------ */
+  /* ---- Right Column: label + vector scope ------------------------------- */
   {
     const int rx = div2 + 14;
     fsg_text(rx, py + 12, FSG_T_SMALL, FSG_GREY_DIM, FSG_PANEL,
              "CANISTER MOUNT");
-    shelf_picture(s, rx, py + 30);
+    shelf_picture(s, art, rx, py + 30);
   }
 
   film_strip(s);
@@ -726,8 +886,7 @@ void fsg_draw_shelf(const fsg_shelf_t *s)
 
 void fsg_draw_shelf_header(const fsg_shelf_t *s)
 {
-  top_bar(s->title && s->title[0] ? s->title : "FILM SHELF", s->badge,
-          s->counter, s->tick);
+  shelf_top_bar(s->title && s->title[0] ? s->title : "FILM SHELF", s->badge);
 }
 
 void fsg_draw_shelf_strip(const fsg_shelf_t *s)
