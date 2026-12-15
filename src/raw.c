@@ -2726,6 +2726,20 @@ int raw_lv_bpp(void)
     return raw_lv_bpp_current;
 }
 
+
+/* Hardware readback for the bit-depth experiment: raw_lv_bpp() and
+ * raw_info.bits_per_pixel are only what ML ASKED for, so they cannot show whether
+ * the pack unit accepted it. These two read the registers back. */
+uint32_t raw_lv_hw_pack_ctrl(void)
+{
+    return shamem_read(RAW_LV_PACK_CTRL);
+}
+
+uint32_t raw_lv_hw_stride(void)
+{
+    return raw_lv_edmac->xb;
+}
+
 void raw_lv_request_bpp(int bpp)
 {
     raw_lv_bpp_current = bpp;
