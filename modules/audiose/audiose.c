@@ -74,7 +74,12 @@ static int se_id_for_slot(uint32_t slot)
     }
 }
 
-#define AUDIOSE_MAX_CLIP        96000u        /* 2.0 s @ 24 kHz 16-bit mono  */
+/* Longest clip we accept. It used to be 2.0 s, which silently cut anything longer:
+ * the viral "mambo" sound is ~17 s, so the shutter played only its first 1.85 s and
+ * sounded wrong. Clips that do not fit Canon's 24 KB AudioSE work buffer are played
+ * from our own buffer (see audiose_arm_from_locked), so the ceiling is RAM, not that
+ * buffer. 10 s @ 24 kHz 16-bit mono = 480 000 B. */
+#define AUDIOSE_MAX_CLIP        480000u       /* 10 s @ 24 kHz 16-bit mono  */
 
 /* ------------------------------------------------------------------ */
 /* Config                                                              */
@@ -99,8 +104,14 @@ static uint32_t audiose_slot_value(void)
     return audiose_slot_map[i];
 }
 static CONFIG_INT("audiose.gain", audiose_gain, 100);   /* percent */
-/* Index into audiose_clips[]: default 2 = COIN.WAV (shipped on SD card). */
+/* Per-category clip choice. Indices refer to the scanned ML/SOUNDS list (or the
+ * built-in fallback table when the scan has not run); -1 means "category default":
+ *   startup : ML/SOUNDS/STARTUP.WAV
+ *   half    : whatever the shutter clip is
+ * audiose.clip is the shutter clip (kept under its old name for cfg compat). */
 static CONFIG_INT("audiose.clip", audiose_clip, 2);
+static CONFIG_INT("audiose.startup_clip", audiose_startup_clip, -1);
+static CONFIG_INT("audiose.half_clip",    audiose_half_clip, -1);
 /* Half-shutter triggers, incremented by the key handler and flushed to
  * ML/LOGS/AUDIOSE.LOG by the clock CBR (keeps file I/O out of the AF path). */
 static int audiose_half_count;
@@ -111,6 +122,11 @@ static int audiose_half_count;
 
 /* Play the startup chime on first clock tick after boot (1 = on by default). */
 static CONFIG_INT("audiose.startup", audiose_startup, 1);
+/* 1 = read STARTUP.WAV at module init even while LiveView streams. Default 0
+ * because synchronous FAT32 I/O during LV 50fps has been the documented cause of
+ * SensorDriverState.c:2858 (INT-10h) crashes; with 0 the chime is skipped
+ * entirely when the body boots straight into LiveView (the R8 always does). */
+static CONFIG_INT("audiose.startup_lv", audiose_startup_lv, 0);
 /* Play the armed custom clip on half-shutter press (BGMT_PRESS_HALFSHUTTER). */
 static CONFIG_INT("audiose.halfshutter", audiose_halfshutter, 0);
 /* Verification hook: play once from MODULE_INIT when ML/SOUNDS/TEST.PLAY is on
@@ -124,10 +140,7 @@ static const struct
     const char *label;
 } audiose_clips[] = {
     { "ML/SOUNDS/SHUTTER.WAV",  "SHUTTER.WAV (custom)" },
-    { "ML/SOUNDS/VINEBOOM.WAV", "Vine Boom"            },
-    { "ML/SOUNDS/COIN.WAV",     "Arcade Coin"          },
     { "ML/SOUNDS/BONK.WAV",     "Cartoon Bonk"         },
-    { "ML/SOUNDS/QUACK.WAV",    "Rubber Duck"          },
     { "ML/SOUNDS/WINDOWS.WAV",  "Retro PC Ding"        },
     { "ML/SOUNDS/LEICA_M.WAV",  "Leica M Shutter"      },
     { "ML/SOUNDS/MEOW.WAV",     "Cat Meow"             },
@@ -136,16 +149,168 @@ static const struct
     { "ML/SOUNDS/AIRHORN.WAV",  "MLG Airhorn"          },
     { "ML/SOUNDS/PEW.WAV",      "Laser Pew"            },
     { "ML/SOUNDS/STOCK_SE3.WAV","Canon R8 stock"       },
+    { "ML/SOUNDS/MAMBO.WAV",    "Mambo"               },
 };
 #define AUDIOSE_NCLIPS ((int)COUNT(audiose_clips))
+
+/* ---- dynamic clip list -------------------------------------------------
+ * The built-in table above is only a fallback: at boot (or on the user's
+ * explicit "Rescan") ML/SOUNDS/ is listed and every .WAV becomes selectable,
+ * so dropping a new file on the card needs no rebuild and no cfg editing.
+ * The scan itself is SD I/O, so it only runs while !lv, or on an explicit press.
+ */
+#define AUDIOSE_MAX_SCAN 24
+static const char *snd_fallback[AUDIOSE_NCLIPS];   /* labels của bảng builtin */
+static char        snd_path[AUDIOSE_MAX_SCAN][48];
+static char        snd_label[AUDIOSE_MAX_SCAN][28];
+static const char *snd_choices[AUDIOSE_MAX_SCAN];
+/* Same list with a leading "Default" entry: value -1 must be reachable in the menu,
+ * so entry->min = -1 maps to index 0 (pickbox_string uses choices[i - min]). */
+static const char *snd_choices_def[AUDIOSE_MAX_SCAN + 1];
+static const char *snd_fallback_def[AUDIOSE_NCLIPS + 1];
+static int         snd_count;
+
+static int audiose_ends_wav(const char *n)
+{
+    size_t l = n ? strlen(n) : 0;
+    if (l < 4) return 0;
+    return (n[l-4] == '.' &&
+            (n[l-3] == 'W' || n[l-3] == 'w') &&
+            (n[l-2] == 'A' || n[l-2] == 'a') &&
+            (n[l-1] == 'V' || n[l-1] == 'v'));
+}
+
+/* Case-insensitive compare, so the pick list order does not depend on the FAT
+ * directory order. Without this the index stored in audiose.cfg pointed at a
+ * different file as soon as a sound was added to ML/SOUNDS (MAMBO.WAV made the
+ * shutter play the wrong clip and the startup chime play UIA.WAV). */
+static int audiose_ci_cmp(const char *a, const char *b)
+{
+    while (*a && *b)
+    {
+        int ca = (*a >= 'A' && *a <= 'Z') ? *a + 32 : *a;
+        int cb = (*b >= 'A' && *b <= 'Z') ? *b + 32 : *b;
+        if (ca != cb) return ca - cb;
+        a++; b++;
+    }
+    return (unsigned char)*a - (unsigned char)*b;
+}
+
+static void audiose_scan_clips(void)
+{
+    struct fio_file *file;
+    int count = 0;
+    int i;
+
+    /* The built-in labels are always valid choices, so the picker can never be
+     * drawn with choices == NULL (menu.c:843/2307/2544 dereference it blindly,
+     * which is what froze the camera when the module loaded with LiveView up and
+     * the scan had therefore never run). */
+    for (i = 0; i < AUDIOSE_NCLIPS; i++) snd_fallback[i] = audiose_clips[i].label;
+
+    file = alloc_fio_file();
+    if (!file) return;
+    snd_count = 0;
+
+    struct fio_dirent *dirent = FIO_FindFirstEx("ML/SOUNDS/", file);
+    if (!IS_ERROR(dirent))
+    {
+        do
+        {
+            struct file_info fi = convert_fio_file_info(file);
+            size_t len;
+            if (fi.name[0] == 0 || fi.name[0] == '.') continue;
+            if (fi.mode & ATTR_DIRECTORY) continue;
+            if (!audiose_ends_wav(fi.name)) continue;
+            if (count >= AUDIOSE_MAX_SCAN) break;
+
+            snprintf(snd_path[count], sizeof(snd_path[count]), "ML/SOUNDS/%s", fi.name);
+            len = strlen(fi.name);
+            if (len > 4) len -= 4;                       /* strip .WAV */
+            if (len >= sizeof(snd_label[count])) len = sizeof(snd_label[count]) - 1;
+            memcpy(snd_label[count], fi.name, len);
+            snd_label[count][len] = '\0';
+            snd_choices[count] = snd_label[count];
+            count++;
+        }
+        while (FIO_FindNextEx(dirent, file) == 0);
+        FIO_FindClose(dirent);
+    }
+    free(file);
+
+    /* Deterministic, name-sorted indices: the cfg stores an index, so the order
+     * must not depend on how the files happen to sit in the directory. */
+    for (int i = 1; i < count; i++)
+    {
+        char tpath[48], tlabel[40];
+        int j = i - 1;
+        snprintf(tpath, sizeof tpath, "%s", snd_path[i]);
+        snprintf(tlabel, sizeof tlabel, "%s", snd_label[i]);
+        while (j >= 0 && audiose_ci_cmp(snd_label[j], tlabel) > 0)
+        {
+            snprintf(snd_path[j + 1], sizeof snd_path[j + 1], "%s", snd_path[j]);
+            snprintf(snd_label[j + 1], sizeof snd_label[j + 1], "%s", snd_label[j]);
+            j--;
+        }
+        snprintf(snd_path[j + 1], sizeof snd_path[j + 1], "%s", tpath);
+        snprintf(snd_label[j + 1], sizeof snd_label[j + 1], "%s", tlabel);
+    }
+    for (int i = 0; i < count; i++) snd_choices[i] = snd_label[i];
+
+    snd_count = count;
+    snd_choices_def[0] = "Default";
+    for (i = 0; i < count; i++) snd_choices_def[i + 1] = snd_choices[i];
+}
+
+/* Fill the fallback table without touching the SD card (safe at MODULE_INIT). */
+
+static void audiose_init_fallback_choices(void)
+{
+    int i;
+    for (i = 0; i < AUDIOSE_NCLIPS; i++) snd_fallback[i] = audiose_clips[i].label;
+    snd_fallback_def[0] = "Default";
+    for (i = 0; i < AUDIOSE_NCLIPS; i++) snd_fallback_def[i + 1] = audiose_clips[i].label;
+}
 
 static const char *audiose_clip_path(void)
 {
     int i = audiose_clip;
 
+    if (snd_count > 0)
+    {
+        if (i < 0) i = 0;
+        if (i >= snd_count) i = snd_count - 1;
+        return snd_path[i];
+    }
     if (i < 0) i = 0;
     if (i >= AUDIOSE_NCLIPS) i = AUDIOSE_NCLIPS - 1;
     return audiose_clips[i].file;
+}
+
+/* Resolve one category's index to a path; `fallback` is used when idx < 0. */
+static const char *audiose_path_for(int idx, const char *fallback)
+{
+    int i = idx;
+
+    if (i < 0) return fallback;
+    if (snd_count > 0)
+    {
+        if (i >= snd_count) i = snd_count - 1;
+        return snd_path[i];
+    }
+    if (i >= AUDIOSE_NCLIPS) i = AUDIOSE_NCLIPS - 1;
+    return audiose_clips[i].file;
+}
+
+static const char *audiose_shutter_path(void)  { return audiose_clip_path(); }
+static const char *audiose_startup_path(void)
+{
+    return audiose_path_for(audiose_startup_clip, "ML/SOUNDS/STARTUP.WAV");
+}
+static const char *audiose_half_path(void)
+{
+    if (audiose_half_clip < 0) return audiose_clip_path();
+    return audiose_path_for(audiose_half_clip, audiose_clip_path());
 }
 
 /* ------------------------------------------------------------------ */
@@ -159,8 +324,49 @@ struct audiose_slot_backup
     uint32_t valid;
 };
 
-static void *pcm_buf;              /* our samples, 32-byte aligned */
+static void *pcm_buf;              /* shutter clip (and chime transiently) */
 static uint32_t pcm_len;
+static void *chime_buf;            /* startup chime (kept apart from the shutter clip) */
+static uint32_t chime_len;
+static void *half_buf;             /* half-shutter clip when it differs */
+static uint32_t half_len;
+static int   half_loaded;          /* 1 = half_buf holds the half clip */
+static char  audiose_half_loaded_path[48];
+
+/* AU7: arm()/disarm()/play() touch Canon's per-slot records and our buffer
+ * pointers from three contexts (menu action, clock CBR, half-shutter key CBR).
+ * A half press followed by a shot could interleave a disarm with a play and
+ * throw away the stock backup for good, so every one of those paths takes this
+ * lock. Created lazily: creating a semaphore in MODULE_INIT is not needed and
+ * this way the lock only exists once the module actually does something. */
+static struct semaphore *audiose_lock;
+
+/* Created once in MODULE_INIT (creating it lazily from a PropMgr/CBR context was
+ * not atomic). When the semaphore is unavailable the code runs without a lock
+ * and says so once in the log instead of silently pretending to be protected. */
+static void audiose_log_pending_txt(const char *txt);
+
+static void audiose_lock_init(void)
+{
+    if (!audiose_lock)
+        audiose_lock = create_named_semaphore("audiose_lock", SEM_CREATE_UNLOCKED);
+    if (!audiose_lock) audiose_log_pending_txt("lock: semaphore create failed - running unlocked\n");
+}
+
+/* Bounded wait: a lock held by a higher-priority context must never turn a
+ * shutter press or a property callback into a system-wide hang (PropMgr and the
+ * GUI task call in here). 50 ms is longer than any legitimate critical section
+ * here (arm/disarm are a few word writes plus one memcpy). */
+static int audiose_lock_take(void)
+{
+    if (!audiose_lock) return 1;
+    return take_semaphore(audiose_lock, 50) == 0;
+}
+
+static void audiose_lock_give(void)
+{
+    if (audiose_lock) give_semaphore(audiose_lock);
+}
 
 static int _is_movie_mode_for_audiose(void);
 
@@ -169,6 +375,7 @@ static uint32_t *ctx_base(void)
     return *(uint32_t **)AUDIOSE_CTX_GLOBAL;
 }
 
+static void audiose_disarm_locked(void);
 static void audiose_disarm(void);
 
 static struct audiose_slot_backup *ctx_slot(uint32_t slot)
@@ -292,7 +499,16 @@ static int wav_payload(const uint8_t *d, uint32_t n, uint32_t *off, uint32_t *le
     return -4;
 }
 
+static int audiose_load_to(const char *path, void **pbuf, uint32_t *plen);
 static int audiose_load(const char *path)
+{
+    return audiose_load_to(path, &pcm_buf, &pcm_len);
+}
+
+/* Load `path` into the buffer *pbuf (replacing whatever it held). Canon's AudioSE
+ * slots are disarmed first so no DMA can be reading the old buffer while it is
+ * freed. */
+static int audiose_load_to(const char *path, void **pbuf, uint32_t *plen)
 {
     uint32_t size = 0;
     FILE *f;
@@ -339,22 +555,30 @@ static int audiose_load(const char *path)
 
     /* The Canon slot may still point at the old buffer: restore it BEFORE the
      * memory is released, otherwise a shutter press would DMA from freed RAM. */
-    audiose_disarm();
-    if (pcm_buf) { fio_free(pcm_buf); pcm_buf = 0; }
-    pcm_len = len;
-    pcm_buf = fio_malloc(pcm_len);
-    if (!pcm_buf)
+    /* Swap the buffer and fill it INSIDE the lock: half-shutter / shutter can be
+     * playing from the old pointer, and a reader that sees the new *plen before
+     * the samples are written would play a half-filled buffer. */
+    if (!audiose_lock_take())
     {
         fio_free(raw);
-        pcm_len = 0;
+        return -6;                       /* busy: never run the swap unprotected */
+    }
+    audiose_disarm_locked();
+    if (*pbuf) { fio_free(*pbuf); *pbuf = 0; *plen = 0; }
+    *pbuf = fio_malloc(len);
+    if (!*pbuf)
+    {
+        audiose_lock_give();
+        fio_free(raw);
         return -4;
     }
+    *plen = len;
 
     /* Optional software gain (percent) */
     {
         int16_t *src = (int16_t *)(raw + off);
-        int16_t *dst = (int16_t *)pcm_buf;
-        uint32_t i, ns = pcm_len / 2;
+        int16_t *dst = (int16_t *)*pbuf;
+        uint32_t i, ns = *plen / 2;
         int32_t g = audiose_gain;
 
         if (g < 0) g = 0;
@@ -368,7 +592,8 @@ static int audiose_load(const char *path)
         }
     }
 
-    AUDIOSE_FLUSH(pcm_buf, pcm_len);
+    AUDIOSE_FLUSH(*pbuf, *plen);
+    audiose_lock_give();          /* release before returning: every path balances */
     fio_free(raw);
 
     return 0;
@@ -399,12 +624,34 @@ static int audiose_arm_one(int idx, uint32_t dma_ptr, uint32_t dma_len)
     return 0;
 }
 
+static int audiose_arm_from_locked(void *buf, uint32_t len);
+
+static int audiose_arm_from(void *buf, uint32_t len)
+{
+    int rc;
+    if (!audiose_lock_take()) return audiose_arm_from_locked(buf, len);
+    rc = audiose_arm_from_locked(buf, len);
+    audiose_lock_give();
+    return rc;
+}
+
 static int audiose_arm(void)
 {
-    if (!pcm_buf || !pcm_len) return -1;
+    return audiose_arm_from(pcm_buf, pcm_len);
+}
 
-    /* Restore any previously armed slots cleanly before re-arming. */
-    audiose_disarm();
+/* Arm Canon's AudioSE slots with the PCM in `buf` (copied into Canon's own DMA
+ * work buffer when one is published, so the source buffer may be swapped/freed
+ * afterwards - that is what lets each sound category keep its own PCM). */
+static int audiose_arm_from_locked(void *buf, uint32_t len)
+{
+    if (!buf || !len) return -1;
+
+    /* Restore any previously armed slots cleanly before re-arming.
+     * MUST be the *_locked variant: this function already runs under the lock,
+     * and DryOS semaphores are not recursive - calling the locking wrapper here
+     * deadlocks every arm/play path (boot, PropMgr, keypress). */
+    audiose_disarm_locked();
 
     /* Copy into Canon's dedicated AudioSE DMA work buffer (ctx+0x104, size at
      * ctx+0x108, typically 24576 B) when available so the speaker DMA engine
@@ -413,13 +660,18 @@ static int audiose_arm(void)
     if (!ctx) return -2;
     uint32_t work_ptr = *(volatile uint32_t *)(ctx + 0x104u);
     uint32_t work_sz  = *(volatile uint32_t *)(ctx + 0x108u);
-    uint32_t dma_ptr  = (uint32_t)pcm_buf;
-    uint32_t dma_len  = pcm_len;
+    uint32_t dma_ptr  = (uint32_t)buf;
+    uint32_t dma_len  = len;
 
-    if ((work_ptr & ~0x40000000u) >= 0x100000u && work_sz >= 1024u)
+    /* Copy into Canon's AudioSE work buffer only when the clip actually fits.
+     * Truncating a longer clip there used to cut every sound to ~0.51 s (the work
+     * buffer is typically 24 576 B) and also overwrote Canon's own stock PCM.
+     * When it does not fit we point the slot at our buffer instead - the same
+     * path that is already used when no work buffer is published - and keep that
+     * buffer alive until the next disarm. */
+    if ((work_ptr & ~0x40000000u) >= 0x100000u && work_sz >= 1024u && dma_len <= work_sz)
     {
-        if (dma_len > work_sz) dma_len = work_sz & ~1u;
-        memcpy((void *)work_ptr, pcm_buf, dma_len);
+        memcpy((void *)work_ptr, buf, dma_len);
         AUDIOSE_FLUSH((void *)work_ptr, dma_len);
         dma_ptr = work_ptr;
     }
@@ -440,6 +692,13 @@ static int audiose_arm(void)
 }
 
 static void audiose_disarm(void)
+{
+    if (!audiose_lock_take()) { audiose_disarm_locked(); return; }
+    audiose_disarm_locked();
+    audiose_lock_give();
+}
+
+static void audiose_disarm_locked(void)
 {
     for (int i = 0; i < (int)COUNT(audiose_slot_map); i++)
     {
@@ -464,25 +723,39 @@ static int _is_movie_mode_for_audiose(void) { return is_movie_mode() ? 1 : 0; }
 /* Playback                                                            */
 /* ------------------------------------------------------------------ */
 
+static int audiose_play_from(uint32_t slot, void *buf, uint32_t len);
+
 static int audiose_play(uint32_t slot)
 {
+    return audiose_play_from(slot, pcm_buf, pcm_len);
+}
+
+/* Same as audiose_play() but for an arbitrary PCM buffer (per-category sound). */
+static int audiose_play_from(uint32_t slot, void *buf, uint32_t len)
+{
     typedef int (*beep_start_t)(int);
-    int se_id;
+    int se_id, rc;
 
     if (!ctx_base()) return -1;
-    if (!pcm_buf || !pcm_len) return -2;
+    if (!buf || !len) return -2;
 
     /* AudioSE_GetDataInfo() takes an SE id, not a WAV slot index. */
     se_id = se_id_for_slot(slot);
     if (se_id < 0) return -4;
 
-    /* Point the slot at our PCM before Canon resolves (ptr, len) from it. */
-    if (audiose_arm()) return -3;
+    if (!audiose_lock_take()) { rc = -5; goto out; }
+
+    /* Point the slot at this PCM before Canon resolves (ptr, len) from it. */
+    if (audiose_arm_from_locked(buf, len)) { rc = -3; goto out_unlock; }
 
     /* SE_BeepStart() re-reads the slot, queues a type-1 (PCM WAV) job on the
      * ABeepObject task and returns immediately. The buffer stays armed because
      * the speaker DMA reads it asynchronously. */
-    return ((beep_start_t)AUDIOSE_BEEP_START)(se_id);
+    rc = ((beep_start_t)AUDIOSE_BEEP_START)(se_id);
+out_unlock:
+    audiose_lock_give();
+out:
+    return rc;
 }
 
 /* ------------------------------------------------------------------ */
@@ -497,6 +770,74 @@ static int audiose_play(uint32_t slot)
 static int audiose_boot_phase;
 /* 1 when pcm_buf holds the shutter clip (not the one-shot startup chime). */
 static int audiose_clip_loaded;
+
+/* Startup chime state. The chime is READ in MODULE_INIT (the only SD-safe
+ * window) but PLAYED from the first CBR tick, because at MODULE_INIT the module
+ * cfg has not been parsed yet (audiose_startup was always its default there -
+ * documented failure mode in analysis/R8_MENU_CLEANUP_PLAN.md 7.1) and because
+ * Canon's ABeepObject may not be ready that early. Every decision is logged to
+ * ML/AUDIOSE.LOG so a silent boot can be diagnosed instead of guessed. */
+static int audiose_have_startup;    /* STARTUP.WAV exists and was loaded      */
+static int audiose_armed_ok;        /* shutter clip already armed this boot   */
+static int audiose_startup_tries;   /* play attempts so far                   */
+
+/* One line of startup diagnostics, kept in RAM. Writing it to the card from a
+ * CBR while LiveView streams is exactly the FAT32 stall that makes Canon miss
+ * the INT-10h deadline (SensorDriverState.c:2858), so the SD write only happens
+ * on a tick where LiveView is off. */
+static char audiose_log_ring[3][192];
+static int  audiose_log_slot;
+static int  audiose_log_pending;
+
+static void audiose_log_flush(void)
+{
+    FILE *f;
+    int i, n = 0;
+    char out[3 * 192];
+
+    if (!audiose_log_pending || lv) return;
+    /* Rewrite the file with the last three lines instead of only the newest one:
+     * the boot decision sequence (init -> first tick -> arm) is what makes a
+     * silent boot diagnosable, and FIO_CreateFile truncates. */
+    for (i = 0; i < 3; i++)
+    {
+        const char *s = audiose_log_ring[(audiose_log_slot + i) % 3];
+        size_t l = strlen(s);
+        if (!l || n + (int)l + 1 > (int)sizeof(out)) continue;
+        memcpy(out + n, s, l); n += (int)l;
+    }
+    if (n <= 0) { audiose_log_pending = 0; return; }
+    f = FIO_CreateFile("ML/AUDIOSE.LOG");
+    if (f)
+    {
+        FIO_WriteFile(f, out, n);
+        FIO_CloseFile(f);
+        audiose_log_pending = 0;
+    }
+}
+
+static void audiose_log_line(const char *txt)
+{
+    snprintf(audiose_log_ring[audiose_log_slot], sizeof(audiose_log_ring[0]), "%s", txt);
+    audiose_log_slot = (audiose_log_slot + 1) % 3;
+    audiose_log_pending = 1;
+    audiose_log_flush();
+}
+
+static void audiose_log_pending_txt(const char *txt)
+{
+    audiose_log_line(txt);
+}
+
+static void audiose_log_startup(const char *tag, int a, int b, int c)
+{
+    char line[192];
+    snprintf(line, sizeof(line),
+        "startup: %s lv=%d file=%d cfg=%d phase=%d a=%d b=%d c=%d\n",
+        tag, (int)lv, audiose_have_startup, (int)audiose_startup,
+        audiose_boot_phase, a, b, c);
+    audiose_log_line(line);
+}
 
 /* Loads the shutter clip into pcm_buf. Sets audiose_clip_loaded on success. */
 static int audiose_load_clip(void)
@@ -517,24 +858,93 @@ static unsigned int audiose_tick_cbr(unsigned int ctx)
      * Canon's FAT32 driver for ~20-30 ms, which makes SensorDriverState miss the
      * INT-10h deadline and ASSERT (CRASH77/78). The startup chime is loaded and
      * played from audiose_init() instead, where R8 boot has fps=0 (no LV yet). */
-    if (audiose_boot_phase == 1)
+    audiose_log_flush();
+
+    /* AU6: if the configured half clip changed, drop the cached PCM so the next
+     * press/preview loads the new file (SD read only happens when !lv). */
+    if (audiose_halfshutter && !lv)
     {
-        if (!audiose_enabled)
+        const char *hp = audiose_half_path();
+        if (!half_loaded || (half_loaded && strcmp(hp, audiose_half_loaded_path) != 0))
         {
+            if (audiose_load_to(hp, &half_buf, &half_len) == 0)
+            {
+                half_loaded = 1;
+                snprintf(audiose_half_loaded_path, sizeof(audiose_half_loaded_path), "%s", hp);
+            }
+        }
+    }
+
+    /* Lazy one-shot scan: if the module was loaded while LiveView was already
+     * streaming, init could not read the SD. Do it on the first tick where LV is
+     * off, so the Clip picker shows the real file list without a reboot. */
+    if (snd_count == 0 && !lv) audiose_scan_clips();
+
+    /* Arm the shutter clip as soon as it can be loaded, independently of the
+     * chime: the chime may have to wait for LiveView to stop (its WAV cannot be
+     * read while LV streams), and that must not delay the shutter sound. */
+    if (!audiose_armed_ok && audiose_enabled)
+    {
+        if (audiose_clip_loaded && pcm_buf && pcm_len) { audiose_arm(); audiose_armed_ok = 1; }
+        else if (!lv && audiose_load_clip() == 0) { audiose_arm(); audiose_armed_ok = 1; }
+    }
+
+    /* Startup chime: one shot, on the first tick where the WAV can be read.
+     * MODULE_INIT often runs with LiveView already streaming, so the file is
+     * loaded late here (only when !lv) and played in the same tick; if LV never
+     * stops within ~60 s the chime is skipped with a logged reason. */
+    if (audiose_boot_phase == 0)
+    {
+        if (!audiose_startup)
+        {
+            audiose_log_startup("cfg_off", 0, 0, 0);
             audiose_boot_phase = 2;
         }
-        else if (audiose_clip_loaded && pcm_buf && pcm_len)
+        else if (!audiose_have_startup)
         {
-            audiose_arm();
-            audiose_boot_phase = 2;
+            if (!lv)
+            {
+                uint32_t ssz = 0;
+                const char *sp = audiose_startup_path();
+                if (FIO_GetFileSize(sp, &ssz) == 0 && ssz > 44 &&
+                    audiose_load_to(sp, &chime_buf, &chime_len) == 0)
+                {
+                    audiose_have_startup = 1;
+                    audiose_log_startup("loaded_late", (int)ssz, 0, 0);
+                }
+                else
+                {
+                    audiose_log_startup("no_file", 0, (int)ssz, 0);
+                    audiose_boot_phase = 2;
+                }
+            }
+            else
+            {
+                if (audiose_startup_tries == 0) audiose_log_startup("wait_lv", 0, 0, 0);
+                if (++audiose_startup_tries > 60)     /* ~60 s at 1 Hz */
+                {
+                    audiose_log_startup("giveup_lv", audiose_startup_tries, 0, 0);
+                    audiose_boot_phase = 2;
+                }
+            }
         }
-        else if (!lv && audiose_load_clip() == 0)
+        if (audiose_boot_phase == 0 && audiose_have_startup && chime_buf && chime_len)
         {
-            audiose_arm();
-            audiose_boot_phase = 2;
+            int prc = audiose_play_from(audiose_slot_value(), chime_buf, chime_len);
+            if (prc == 0)
+            {
+                audiose_have_startup = 0;      /* one-shot */
+                if (audiose_clip_loaded) audiose_arm();   /* shutter clip back */
+                audiose_boot_phase = 2;
+                audiose_log_startup("played", prc, 0, 0);
+            }
+            else if (++audiose_startup_tries >= 5)
+            {
+                audiose_have_startup = 0;
+                audiose_boot_phase = 2;
+                audiose_log_startup("play_fail", prc, audiose_startup_tries, 0);
+            }
         }
-        /* else: LiveView is streaming - retry on a later tick, never on this one. */
-        return 0;
     }
 
     if (audiose_half_count)
@@ -572,8 +982,10 @@ static unsigned int audiose_keypress_raw_cbr(unsigned int ctx)
     last_ms = now;
 
     audiose_half_count++;
-    audiose_half_count++;
-    audiose_play(audiose_slot_value());
+    if (half_loaded && half_buf && half_len)
+        audiose_play_from(audiose_slot_value(), half_buf, half_len);
+    else
+        audiose_play(audiose_slot_value());
     return 1;
 }
 
@@ -584,7 +996,14 @@ static unsigned int audiose_keypress_raw_cbr(unsigned int ctx)
 static void audiose_load_shutter(void *priv, int delta)
 {
     (void)priv; (void)delta;
-    int err = audiose_load(audiose_clip_path());
+    int err;
+
+    if (lv && !(pcm_buf && pcm_len))
+    {
+        NotifyBox(2500, "Dang LiveView: tat LV roi Load & arm\n(tranh INT-10h)");
+        return;
+    }
+    err = audiose_load(audiose_clip_path());
 
     if (err)
         NotifyBox(2000, "AudioSE: %s\n%s (err %d)", audiose_clip_path(),
@@ -643,77 +1062,194 @@ static void audiose_test(void *priv, int delta)
         NotifyBox(1500, "AudioSE: played %d ms", (int)(pcm_len / 2 / 24));
 }
 
-/* Everything about picking/tuning the clip lives one level down, so the Audio
- * menu stays at three readable lines. */
-static struct menu_entry audiose_clip_menu[] = {
+/* ------------------------------------------------------------------ */
+/* Menu                                                                */
+/* ------------------------------------------------------------------ */
+
+static void audiose_rescan(void *priv, int delta)
+{
+    (void)priv; (void)delta;
+    int was = snd_count;
+    /* A directory walk is synchronous FAT32 I/O. While LiveView streams that can
+     * make Canon miss the INT-10h deadline (SensorDriverState.c:2858), so refuse
+     * and let the automatic !lv scan pick it up instead. */
+    if (lv)
     {
-        .name = "Sound clip",
-        .priv = &audiose_clip,
-        .min = 0, .max = AUDIOSE_NCLIPS - 1,
-        .choices = (const char *[]) {
-            "SHUTTER.WAV (custom)", "Vine Boom", "Arcade Coin", "Cartoon Bonk",
-            "Rubber Duck", "Retro PC Ding", "Leica M Shutter", "Cat Meow",
-            "Kitten Mew", "Cat UIA (OIIA)", "MLG Airhorn", "Laser Pew",
-            "Canon R8 stock"
-        },
-        .help = "Which ML/SOUNDS clip the shutter sound uses (24 kHz/16-bit/mono).",
-    },
+        NotifyBox(2500, "Dang LiveView: hay tat LV roi Rescan\n(hoac reboot - tu quet khi !lv)");
+        return;
+    }
+    audiose_scan_clips();
+    if (audiose_clip >= snd_count) audiose_clip = 0;
+    NotifyBox(2000, "ML/SOUNDS: %d clip%s (truoc %d)",
+              snd_count, snd_count == 1 ? "" : "s", was);
+}
+
+static int fsg_str_has_ci(const char *hay, const char *needle)
+{
+    size_t i, j, hl, nl;
+    if (!hay || !needle) return 0;
+    hl = strlen(hay); nl = strlen(needle);
+    if (nl == 0 || hl < nl) return 0;
+    for (i = 0; i + nl <= hl; i++)
     {
-        .name = "Preview (play now)",
-        .select = audiose_test,
-        .help = "Play the selected clip through the camera speaker.",
-    },
+        for (j = 0; j < nl; j++)
+        {
+            char a = hay[i + j], b = needle[j];
+            if (a >= 'A' && a <= 'Z') a = (char)(a + 32);
+            if (b >= 'A' && b <= 'Z') b = (char)(b + 32);
+            if (a != b) break;
+        }
+        if (j == nl) return 1;
+    }
+    return 0;
+}
+
+/* Pick-list entries: label list + max come from the ML/SOUNDS scan; a negative
+ * configured value means "category default" and is mapped into the list here. */
+static MENU_UPDATE_FUNC(audiose_pick_update)
+{
+    int *val = (int *)entry->priv;
+    /* -1 means "category default" (startup chime / same clip as shutter). It has to
+     * be a real, selectable value: the old code rewrote it to 0 on every redraw,
+     * which both pinned the picker at 0 (so the value could only move forward) and
+     * silently replaced the startup chime with whatever sound sat at index 0. */
+    int has_default = (entry->priv != &audiose_clip);
+
+    entry->min = has_default ? -1 : 0;
+    if (snd_count > 0)
     {
-        .name = "Apply & save",
-        .select = audiose_load_shutter,
-        .help = "Read the selected clip and arm Canon's AudioSE slots now.",
-    },
+        entry->choices = has_default ? snd_choices_def : snd_choices;
+        entry->max = snd_count - 1;
+    }
+    else
     {
-        .name = "AudioSE slot",
-        .priv = &audiose_slot_idx,
-        .min = 0, .max = 4,
-        .choices = (const char *[]) {"1 (50 ms)", "2 (62 ms)", "3 (112 ms)", "8 (32 ms)", "ALL (1+2+3+8)"},
-        .help = "Which Canon AudioSE WAV slot(s) to replace in RAM (ALL recommended).",
-    },
+        /* Never NULL: menu.c indexes choices[value] without a NULL check. */
+        entry->choices = has_default ? snd_fallback_def : snd_fallback;
+        entry->max = AUDIOSE_NCLIPS - 1;
+    }
+
+    if (val)
     {
-        .name = "Gain (%)",
-        .priv = &audiose_gain,
-        .min = 0, .max = 400,
-        .help = "Software gain applied when loading the clip.",
-    },
+        if (*val > entry->max) *val = entry->max;
+        if (*val < entry->min) *val = entry->min;
+    }
+}
+
+static void audiose_play_retry(const char *path, void **pbuf, uint32_t *plen, int *loaded)
+{
+    int rc = audiose_load_to(path, pbuf, plen);
+    if (loaded) *loaded = (rc == 0);
+    if (rc)
+        NotifyBox(2000, "AudioSE: %s\n(khong doc duoc, rc=%d)", path, rc);
+    else
+        NotifyBox(1500, "AudioSE: %d ms\n%.24s", (int)(*plen / 2 / 24), path);
+}
+
+static void audiose_preview_startup(void *priv, int delta)
+{
+    (void)priv; (void)delta;
+    if (!(chime_buf && chime_len))
+    {
+        if (lv) { NotifyBox(2500, "Dang LiveView: tat LV roi Preview\n(tranh INT-10h)"); return; }
+        if (audiose_load_to(audiose_startup_path(), &chime_buf, &chime_len) != 0)
+        { NotifyBox(2000, "AudioSE: khong doc duoc startup clip"); return; }
+    }
+    audiose_play_from(audiose_slot_value(), chime_buf, chime_len);
+    NotifyBox(1200, "AudioSE: startup %d ms", (int)(chime_len / 2 / 24));
+}
+
+static void audiose_preview_shutter(void *priv, int delta)
+{
+    (void)priv; (void)delta;
+    if (!(pcm_buf && pcm_len) || !audiose_clip_loaded)
+    {
+        if (lv) { NotifyBox(2500, "Dang LiveView: tat LV roi Preview\n(tranh INT-10h)"); return; }
+        if (audiose_load_clip() != 0) { NotifyBox(2000, "AudioSE: khong doc duoc clip"); return; }
+    }
+    audiose_play(audiose_slot_value());
+    NotifyBox(1200, "AudioSE: shutter %d ms", (int)(pcm_len / 2 / 24));
+}
+
+static void audiose_preview_half(void *priv, int delta)
+{
+    (void)priv; (void)delta;
+    const char *hp = audiose_half_path();
+    if (!(half_loaded && half_buf && half_len) ||
+        strcmp(hp, audiose_half_loaded_path) != 0)
+    {
+        if (lv) { NotifyBox(2500, "Dang LiveView: tat LV roi Preview\n(tranh INT-10h)"); return; }
+        if (audiose_load_to(hp, &half_buf, &half_len) == 0)
+        {
+            half_loaded = 1;
+            snprintf(audiose_half_loaded_path, sizeof(audiose_half_loaded_path), "%s", hp);
+        }
+    }
+    if (half_loaded && half_buf && half_len)
+    {
+        audiose_play_from(audiose_slot_value(), half_buf, half_len);
+        NotifyBox(1500, "AudioSE: half %.24s", hp);
+    }
+    else
+    {
+        NotifyBox(2000, "AudioSE: %s\n(khong doc duoc)", hp);
+    }
+}
+
+static struct menu_entry audiose_startup_menu[] =
+{
+    { .name = "Enabled", .priv = &audiose_startup, .max = 1,
+      .choices = (const char *[]) {"OFF", "ON"},
+      .help = "Phat clip khi bat may (doc tu SD luc boot, phat o tick dau)." },
+    { .name = "Clip", .priv = &audiose_startup_clip, .update = audiose_pick_update,
+      .help = "Chon file .WAV trong ML/SOUNDS cho startup." },
+    { .name = "Preview", .select = audiose_preview_startup,
+      .help = "Nghe thu clip startup." },
     MENU_EOL
 };
 
-static struct menu_entry audiose_menu[] = {
-    {
-        .name = "Custom shutter sound",
-        .priv = &audiose_enabled,
-        .max  = 1,
-        .choices = (const char *[]) {"OFF", "ON"},
-        .help = "Play the selected ML/SOUNDS clip instead of Canon's stock SE.",
-    },
-    {
-        .name = "Shutter clip",
-        .select = menu_open_submenu,
-        .children = audiose_clip_menu,
-        .help = "Pick / preview the clip, arm the AudioSE slot, set gain.",
-    },
-    {
-        .name = "Play at startup",
-        .priv = &audiose_startup,
-        .max = 1,
-        .choices = (const char *[]) {"OFF", "ON"},
-        .help = "Play ML/SOUNDS/STARTUP.WAV on power-on (~0.5-1s after boot).",
-    },
-    {
-        .name = "Half-shutter sound",
-        .priv = &audiose_halfshutter,
-        .max = 1,
-        .choices = (const char *[]) {"OFF", "ON"},
-        .help = "Play the armed custom sound clip when half-pressing shutter.",
-    },
+static struct menu_entry audiose_shutter_menu[] =
+{
+    { .name = "Enabled", .priv = &audiose_enabled, .max = 1,
+      .choices = (const char *[]) {"OFF", "ON"},
+      .help = "Thay tieng man trap cua Canon bang clip ML/SOUNDS." },
+    { .name = "Clip", .priv = &audiose_clip, .update = audiose_pick_update,
+      .help = "Chon file .WAV trong ML/SOUNDS cho man trap." },
+    { .name = "Preview", .select = audiose_preview_shutter,
+      .help = "Nghe thu clip man trap." },
+    { .name = "Load & arm now", .select = audiose_load_shutter,
+      .help = "Nap clip va thay slot AudioSE ngay (khong can reboot)." },
+    MENU_EOL
 };
 
+static struct menu_entry audiose_half_menu[] =
+{
+    { .name = "Enabled", .priv = &audiose_halfshutter, .max = 1,
+      .choices = (const char *[]) {"OFF", "ON"},
+      .help = "Phat clip khi nhan nua shutter (AF)." },
+    { .name = "Clip", .priv = &audiose_half_clip, .update = audiose_pick_update,
+      .help = "Chon file .WAV cho nua shutter; mac dinh = clip man trap." },
+    { .name = "Preview", .select = audiose_preview_half,
+      .help = "Nghe thu clip nua shutter." },
+    MENU_EOL
+};
+
+/* Top-level array: NO MENU_EOL here (menu_add_internal walks COUNT(..) entries
+ * and would ASSERT on a NULL name - the same bug that crashed fshook). */
+static struct menu_entry audiose_menu[] = {
+    { .name = "Startup sound", .select = menu_open_submenu,
+      .children = audiose_startup_menu,
+      .help = "Bat/tat va chon clip phat khi khoi dong may." },
+    { .name = "Shutter sound", .select = menu_open_submenu,
+      .children = audiose_shutter_menu,
+      .help = "Bat/tat va chon clip cho man trap." },
+    { .name = "Half-shutter sound", .select = menu_open_submenu,
+      .children = audiose_half_menu,
+      .help = "Bat/tat va chon clip cho nua shutter (AF)." },
+    { .name = "Gain (%)", .priv = &audiose_gain, .min = 0, .max = 400,
+      .help = "Tang/giam am luong khi nap clip." },
+    { .name = "Rescan ML/SOUNDS", .select = audiose_rescan,
+      .help = "Quet lai thu muc ML/SOUNDS sau khi copy them file .WAV." },
+};
 
 /* Verification hook: when ML/SOUNDS/TEST.PLAY exists on the card, the clip is
  * loaded and handed to Canon's audio engine right from MODULE_INIT (config
@@ -758,32 +1294,70 @@ static unsigned int audiose_init(void)
      *               LiveView not streaming yet, so no INT-10h deadline to miss).
      *   tick 1..  : arm the shutter clip (SD I/O only while !lv).
      */
+    /* Lock first: everything below may play/arm audio. */
+    audiose_lock_init();
+
+    /* Fallback labels first (no SD I/O), then the real scan only when it is safe. */
+    audiose_init_fallback_choices();
+    if (!lv || audiose_startup_lv) audiose_scan_clips();
+
     aud_selftest_at_init();
     /* Only do boot-time SD WAV reads when LiveView is NOT streaming yet (!lv).
      * When module_load_all() runs after LV 50fps has started, synchronous FAT32
-     * I/O here stalls Canon's INT-10h pipeline (SensorDriverState.c:2858). */
-    if (!lv && audiose_startup && audiose_boot_phase == 0)
+     * I/O here stalls Canon's INT-10h pipeline (SensorDriverState.c:2858).
+     * The chime is only READ here; it is played from the first tick so the cfg
+     * (audiose_startup) has been parsed by then. */
+    audiose_boot_phase = 0;
+    audiose_have_startup = 0;
+    audiose_startup_tries = 0;
+    if (!lv || audiose_startup_lv)
     {
         uint32_t ssz = 0;
-        int loaded = -1;
-        if (FIO_GetFileSize("ML/SOUNDS/STARTUP.WAV", &ssz) == 0 && ssz > 44)
-            loaded = audiose_load("ML/SOUNDS/STARTUP.WAV");
-        if (loaded != 0)
-            loaded = audiose_load(audiose_clip_path());
-        if (loaded == 0 && pcm_buf && pcm_len)
-            audiose_play(audiose_slot_value());
-    }
-    else if (!lv && audiose_enabled && audiose_boot_phase == 0)
-    {
-        /* Startup chime disabled: preload & arm shutter clip safely when !lv. */
-        if (audiose_load_clip() == 0)
+        const char *sp = audiose_startup_path();
+        if (FIO_GetFileSize(sp, &ssz) == 0 && ssz > 44)
         {
-            audiose_arm();
-            audiose_boot_phase = 2;
+            int lrc = audiose_load_to(sp, &chime_buf, &chime_len);
+            if (lrc == 0)
+            {
+                audiose_have_startup = 1;
+                audiose_log_startup("loaded", lrc, (int)ssz, 0);
+            }
+            else
+            {
+                audiose_log_startup("load_fail", lrc, (int)ssz, 0);
+            }
+        }
+        else
+        {
+            audiose_log_startup("no_file", 0, (int)ssz, 0);
+        }
+
+        /* Half-shutter clip: preload its own PCM when it is a different file,
+         * so the AF path never touches the SD card. */
+        if (audiose_halfshutter)
+        {
+            const char *hp = audiose_half_path();
+            if (strcmp(hp, audiose_clip_path()) != 0 &&
+                audiose_load_to(hp, &half_buf, &half_len) == 0)
+            {
+                half_loaded = 1;
+            }
+        }
+
+        /* Always preload & arm the shutter clip while the SD is safe: it must not
+         * depend on whether a chime exists, otherwise a shutter press plays the
+         * chime (they no longer share a buffer, but the slots must be armed). */
+        if (audiose_enabled)
+        {
+            if (audiose_load_clip() == 0) audiose_arm();
         }
     }
-    if (audiose_boot_phase == 0)
-        audiose_boot_phase = 1;
+    else
+    {
+        /* LiveView already streaming at module load: SD reads are unsafe, so the
+         * chime is skipped (the clip is armed later from a tick when !lv). */
+        audiose_log_startup("deferred_lv", 0, 0, 0);
+    }
     menu_add("Audio", audiose_menu, COUNT(audiose_menu));
     return 0;
 }
@@ -793,7 +1367,9 @@ static unsigned int audiose_deinit(void)
     /* Give the stock pointer/length back to Canon before releasing our buffer,
      * otherwise a later shutter press would DMA from freed RAM. */
     audiose_disarm();
-    if (pcm_buf) { fio_free(pcm_buf); pcm_buf = 0; pcm_len = 0; }
+    if (pcm_buf)  { fio_free(pcm_buf);  pcm_buf = 0;  pcm_len = 0; }
+    if (half_buf)  { fio_free(half_buf);  half_buf = 0;  half_len = 0;  half_loaded = 0; }
+    if (chime_buf) { fio_free(chime_buf); chime_buf = 0; chime_len = 0; }
     return 0;
 }
 
@@ -811,7 +1387,10 @@ MODULE_CONFIGS_START()
     MODULE_CONFIG(audiose_slot_idx)
     MODULE_CONFIG(audiose_gain)
     MODULE_CONFIG(audiose_clip)
+    MODULE_CONFIG(audiose_startup_clip)
+    MODULE_CONFIG(audiose_half_clip)
     MODULE_CONFIG(audiose_startup)
+    MODULE_CONFIG(audiose_startup_lv)
     MODULE_CONFIG(audiose_halfshutter)
     MODULE_CONFIG(audiose_selftest)
 MODULE_CONFIGS_END()

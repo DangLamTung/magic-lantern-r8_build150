@@ -460,12 +460,49 @@ static void xpan_lv_select(void *priv, int delta)
               xpan_lv_mode == 1 ? "Main rows (1/6/11/16/21/26)" : "off");
 }
 
-static struct menu_entry xpan_menu[] = {
+
+/* ---- Canon cropping slot picker -------------------------------------------
+ * Ratios the MMU window cannot produce (4:3, 1:1) come from Canon's own
+ * "Cropping/aspect ratio" setting. The PropMgr id is not proven on R8 1.5.0, so
+ * the choice is recorded in ML/SETTINGS/aspect.cfg and the user sets the Canon
+ * menu to the matching slot - same contract fsgui used on its own screen. */
+static void xpan_crop_write(int sel)
+{
+    static const char *labels[] = { "3:2  Full Frame", "XPan 2.71:1", "16:9 Cinema",
+                                    "4:3  Medium", "1:1  Square" };
+    FILE *f;
+    if (sel < 0 || sel >= (int)(sizeof labels / sizeof labels[0])) return;
+    f = FIO_CreateFile("ML/SETTINGS/aspect.cfg");
+    if (f)
+    {
+        FIO_WriteFile(f, (void *)labels[sel], (uint32_t)strlen(labels[sel]));
+        FIO_CloseFile(f);
+    }
+    NotifyBox(2500, "Stills crop: %s\n(use Canon menu for this ratio)", labels[sel]);
+}
+static void xpan_crop_32(void *p, int s)  { (void)p; (void)s; xpan_crop_write(0); }
+static void xpan_crop_xpan(void *p, int s){ (void)p; (void)s; xpan_crop_write(1); }
+static void xpan_crop_169(void *p, int s) { (void)p; (void)s; xpan_crop_write(2); }
+static void xpan_crop_43(void *p, int s)  { (void)p; (void)s; xpan_crop_write(3); }
+static void xpan_crop_11(void *p, int s)  { (void)p; (void)s; xpan_crop_write(4); }
+
+static struct menu_entry xpan_crop_menu[] = {
+    { .name = "3:2  Full Frame",  .select = xpan_crop_32,   .help = "Canon 16:9 slot = OFF" },
+    { .name = "XPan 2.71:1",      .select = xpan_crop_xpan, .help = "Needs the ROM ratio patch; recorded only" },
+    { .name = "16:9 Cinema",      .select = xpan_crop_169,  .help = "Canon 16:9 slot, stock ratio" },
+    { .name = "4:3  Medium",      .select = xpan_crop_43,   .help = "Canon 4:3 slot" },
+    { .name = "1:1  Square",      .select = xpan_crop_11,   .help = "Canon 1:1 slot" },
+    MENU_EOL,
+};
+
+static struct menu_entry xpan_sub_menu[] = {
     {
         .name   = "Native Aspect (MMU)",
         .select = xpan_select,
         .update = xpan_update,
-        .help   = "65:24 / 2.39 / 2.35 / 2:1 / 1.85 / 3:1 on Canon's 16:9 slot.",
+        .help   = "Pick the shooting ratio: 3:1 / 2.39 / 2.35 / 2.00 / 1.85 / "
+                  "65:24 XPan. Only ratios wider than 16:9 fit the stock window; "
+                  "taller ones (4:3, 1:1) need Open Gate.",
     },
     {
         .name    = "LiveView Native",
@@ -474,6 +511,24 @@ static struct menu_entry xpan_menu[] = {
         .choices = (const char *[]) { "OFF", "Main rows", "Alt rows" },
         .select  = xpan_lv_select,
         .help    = "Native letterbox in Canon's frame-row table (no overlay, no ISR).",
+    },
+    {
+        .name    = "Canon cropping slot",
+        .select  = menu_open_submenu,
+        .children = xpan_crop_menu,
+        .help    = "Ratios the MMU window cannot make (4:3, 1:1): record the choice, then set "
+                   "Canon's Cropping/aspect ratio menu to that slot.",
+    },
+    MENU_EOL,
+};
+
+static struct menu_entry xpan_menu[] = {
+    {
+        .name = "Aspect Ratio",
+        .select = menu_open_submenu,
+        .help = "Native aspect (MMU) + LiveView letterbox: 3:1 / 2.39 / 2.35 / "
+                "2.00 / 1.85 / 65:24 / 16:9.",
+        .children = xpan_sub_menu,
     },
 };
 
@@ -515,6 +570,9 @@ static unsigned int xpan_init(void)
     }
 
     xpan_selftest();
+    /* xpan_mmu patches the LiveView window and the JPEG path, i.e. it is a STILLS
+     * feature: it belongs in the Film menu next to Film Sim. Video aspect is a
+     * different mechanism and is not this module. */
     menu_add("Film", xpan_menu, (int)(sizeof(xpan_menu) / sizeof(xpan_menu[0])));
     return 0;
 }
