@@ -11,6 +11,7 @@
 #include <dryos.h>
 #include <menu.h>
 #include <config.h>
+#include <propvalues.h>
 #include <fio-ml.h>
 #include <mem.h>
 #include <stdio.h>
@@ -24,7 +25,16 @@
 /* Aspect presets:
  * 0=3:2 (full), 1=65:24 XPan, 2=2.39:1 Cine, 3=2.00:1 Univ,
  * 4=16:9 Wide,  5=4:3 MF,     6=6:7 Mamiya,  7=1:1 Square */
-static CONFIG_INT("fspost.auto",     fp_auto,     1); /* 1=Auto crop+grain+hal after every shot */
+static CONFIG_INT("fspost.auto",     fp_auto,     1);
+/* 0 = never run the conversion while LiveView is streaming at all (safe default:
+ * CRASH05 was INT-10h while a 3 MB decode ran during LV 50p). 1 = allow it, only
+ * for knowingly experimenting. The job is a plain file-to-file JPEG conversion;
+ * it has nothing to do with LiveView except that both want the SD card. */
+static CONFIG_INT("fspost.lvrun",    fp_lvrun,    0);
+/* Output resolution: 1 = full (24 MP, slow: the software JPEG decode+encode on a
+ * Cortex-A9 dominates), 2 = decode at half size (4x less work, 3000x2000 out).
+ * Anything else falls back to 1. */
+static CONFIG_INT("fspost.scale",    fp_scale,    1); /* 1=Auto crop+grain+hal after every shot */
 static CONFIG_INT("fspost.aspect",   fp_aspect,   1);
 static CONFIG_INT("fspost.grain",    fp_grain,    1); /* 0=OFF, 1=Fine, 2=Med, 3=Coarse */
 static CONFIG_INT("fspost.halation", fp_halation, 1); /* 0=OFF, 1=Subtle, 2=CineStill, 3=Strong */
@@ -133,6 +143,8 @@ typedef struct
     int          cur_y;
     se_look_run *lrun;
     se_jpeg     *jenc;
+    uint32_t     t_look;        /* ms spent inside se_look_rows   */
+    uint32_t     t_enc;         /* ms spent inside the JPEG writer */
 } fp_ctx_t;
 
 static int fp_rd_cb(void *v, uint32_t off, void *dst, uint32_t n)
@@ -179,8 +191,12 @@ static int fp_enc_sink(void *v, const uint8_t *data, size_t n)
 static int fp_look_emit(void *v, const uint8_t *row, int w)
 {
     fp_ctx_t *c = (fp_ctx_t *)v;
+    uint32_t t = get_ms_clock();
+    int rc;
     (void)w;
-    return (se_jpeg_write_rows(c->jenc, row, 1) == SE_OK) ? 0 : -1;
+    rc = (se_jpeg_write_rows(c->jenc, row, 1) == SE_OK) ? 0 : -1;
+    c->t_enc += get_ms_clock() - t;
+    return rc;
 }
 
 static int fp_dec_sink(void *v, const uint8_t *rgb, int nrows, int stride_w)
@@ -195,7 +211,10 @@ static int fp_dec_sink(void *v, const uint8_t *rgb, int nrows, int stride_w)
         const uint8_t *src = rgb + (size_t)r * (size_t)stride_w * 3u + (size_t)c->crop_x0 * 3u;
         if (c->lrun)
         {
-            if (se_look_rows(c->lrun, src, 1, fp_look_emit, c) != SE_OK) return -1;
+            uint32_t tl = get_ms_clock();
+            int lr = se_look_rows(c->lrun, src, 1, fp_look_emit, c);
+            c->t_look += get_ms_clock() - tl;
+            if (lr != SE_OK) return -1;
         }
         else
         {
@@ -242,12 +261,25 @@ static int fp_process_file(const char *in_path, const char *out_path,
         goto done;
     }
 
+    int sc = fp_scale;
+    if (sc != 2) sc = 1;                 /* decoder supports 1 or 2 only */
+    int dec_w = in_w, dec_h = in_h;
+    if (sc > 1) se_jpeg_scaled_size(in_w, in_h, sc, &dec_w, &dec_h);
+
     int cx0, cy0, cw, ch;
-    fp_calc_crop(in_w, in_h, fp_aspect, &cx0, &cy0, &cw, &ch);
+    fp_calc_crop(dec_w, dec_h, fp_aspect, &cx0, &cy0, &cw, &ch);
 
     /* arena chain: R8's free RAM after hours of LiveView is fragmented, so try
      * progressively smaller arenas instead of failing outright. */
-    static const size_t arena_chain[] = { 1024u*1024u, 768u*1024u, 640u*1024u, 512u*1024u };
+    /* Một ảnh 24 MP (6000x4000) cần: decoder giữ 1 MCU-row mỗi component
+     * (~3x48KB) + rgb MCU row (~288KB) + JD_WINDOW 32KB + look (fit 256KB) +
+     * strip của encoder (SE_JPEG_MCU_ROWS*cw*3, ~288KB) => ~1 MB. Với 1024KB
+     * arena là SÁT TRẦN, thiếu một chút là `SE_E_NOMEM` giữa lúc decode và
+     * pipeline chết (đúng hiện tượng XP_*.JPG bị cắt). Thử lớn trước. */
+    static const size_t arena_chain[] = {
+        2048u*1024u, 1536u*1024u, 1280u*1024u,
+        1024u*1024u, 768u*1024u, 640u*1024u, 512u*1024u
+    };
     size_t arena_sz = 0;
     abuf = NULL;
     for (unsigned ai = 0; ai < COUNT(arena_chain); ai++)
@@ -317,16 +349,34 @@ static int fp_process_file(const char *in_path, const char *out_path,
     }
 
     se_jdec_info info;
+    { char t[80]; snprintf(t, sizeof(t), "step7 dec begin fsz=%d hdrgot=%d", (int)fsz, (int)hgot); fp_log_line(t); }
     uint32_t t_dec0 = get_ms_clock();
-    err = se_jpeg_decode_stream(hdr, (size_t)hgot, fsz, fp_rd_cb, &c, &ar, fp_dec_sink, &c, &info);
+    if (sc > 1)
+        err = se_jpeg_decode_stream_scaled(hdr, (size_t)hgot, fsz, fp_rd_cb, &c,
+                                           sc, &ar, fp_dec_sink, &c, &info);
+    else
+        err = se_jpeg_decode_stream(hdr, (size_t)hgot, fsz, fp_rd_cb, &c, &ar, fp_dec_sink, &c, &info);
     uint32_t t_dec = get_ms_clock() - t_dec0;
+    { char t[80]; snprintf(t, sizeof(t), "step7 dec done err=%d %dx%d", (int)err, (int)info.width, (int)info.height); fp_log_line(t); }
     uint32_t t_flush = 0;
-    if (err == SE_OK && c.lrun) { uint32_t t0 = get_ms_clock(); err = se_look_end(c.lrun, fp_look_emit, &c); t_flush = get_ms_clock() - t0; }
+    if (err == SE_OK && c.lrun)
+    {
+        uint32_t t0 = get_ms_clock();
+        fp_log_line("step8 look flush begin");
+        err = se_look_end(c.lrun, fp_look_emit, &c);
+        t_flush = get_ms_clock() - t0;
+        { char t[64]; snprintf(t, sizeof(t), "step8 look flush err=%d %dms", (int)err, (int)t_flush); fp_log_line(t); }
+    }
     uint32_t t_end0 = get_ms_clock();
     if (err == SE_OK) err = se_jpeg_end(c.jenc);
     uint32_t t_end = get_ms_clock() - t_end0;
-    { char t[96]; snprintf(t, sizeof(t), "timing decode=%dms look_flush=%dms enc_end=%dms total=%dms",
-                           (int)t_dec, (int)t_flush, (int)t_end, (int)(get_ms_clock() - t0)); fp_log_line(t); }
+    { char t[160]; snprintf(t, sizeof(t),
+        "timing scale=%d decode=%dms (look=%dms enc=%dms) dec_phases blocks=%d color=%d sink=%d "
+        "look_flush=%dms enc_end=%dms total=%dms out=%dx%d",
+        sc, (int)t_dec, (int)c.t_look, (int)c.t_enc,
+        (int)se_jd_t_blocks, (int)se_jd_t_color, (int)se_jd_t_sink,
+        (int)t_flush, (int)t_end, (int)(get_ms_clock() - t0), cw, ch);
+      fp_log_line(t); }
     if (err == SE_OK && fp_flush_out(&c) != 0) err = SE_E_IO;
     { char t[64]; snprintf(t, sizeof(t), "step9 done err=%d outlen=%d", (int)err, (int)c.out_len); fp_log_line(t); }
 
@@ -343,7 +393,14 @@ static int fp_process_file(const char *in_path, const char *out_path,
     }
 
 done:
-    if (fout)    FIO_CloseFile(fout);
+    if (fout)
+    {
+        if (rc == 0 && c.out_buf && c.out_len)
+            (void)fp_flush_out(&c);
+        FIO_CloseFile(fout);
+        if (rc != 0)
+            FIO_RemoveFile(out_path);
+    }
     if (fin)     FIO_CloseFile(fin);
     if (out_buf) fio_free(out_buf);
     if (abuf)    fio_free(abuf);
@@ -491,8 +548,18 @@ static void fp_sel_run(void *priv, int delta)
         NotifyBox(1500, "Post-Shot busy...");
         return;
     }
+    /* A 24 MP software JPEG decode+look+encode needs the CPU for itself. With
+     * LiveView streaming the background task is starved by Canon's real-time
+     * tasks (measured: minutes instead of seconds) and the SD I/O also risks the
+     * INT-10h assert, so refuse and say how to proceed. */
+    if (lv)
+    {
+        fp_log_line("select refused: LiveView is streaming - turn LV off first");
+        NotifyBox(3500, "Tat LiveView roi chay lai\n\nLV chiem CPU -> cham nhieu lan\nva de INT-10h");
+        return;
+    }
     fp_busy = 1;                 /* claim before the task exists */
-    void *t = task_create("fspost_run", 0x1e, 0x2000, fp_worker_task, 0);
+    void *t = (void *)(uintptr_t)task_create("fspost_run", 0x1e, 0x2000, fp_worker_task, (void *)0);
     if (!t)
     {
         /* Fallback: run in the menu callback. The menu is already closing, so
@@ -531,6 +598,30 @@ static void fp_selftest(void)
     (void)n; (void)f;
 }
 
+/* N5: the DCIM directory was being listed every second for the whole time
+ * LiveView streams, which is exactly the kind of synchronous FAT32 I/O that
+ * makes Canon miss the INT-10h deadline. The shutter counter property tells us
+ * when a picture was actually taken, so the scan now only runs after a shot. */
+static volatile int fp_shot_pending;
+static volatile uint32_t fp_shot_ms;
+static int fp_logged_defer;      /* one log line per shot for the safety gate */
+
+PROP_HANDLER(0x12000001)   /* PROP_MECHA_COUNTER */
+{
+    static int have, last;
+    int shots = (int)buf[0];
+
+    if (!have) { have = 1; last = shots; return; }
+    /* Only a real change counts; the property is re-broadcast on setting changes. */
+    if (shots != last)
+    {
+        last = shots;
+        fp_shot_ms = get_ms_clock();
+        fp_shot_pending = 1;
+        fp_logged_defer = 0;     /* a new shot may log its deferral again */
+    }
+}
+
 static unsigned int fp_shoot_cbr(unsigned int ctx)
 {
     static uint32_t last_poll_ms = 0;
@@ -541,19 +632,55 @@ static unsigned int fp_shoot_cbr(unsigned int ctx)
 
     if (!fp_auto || fp_busy) return 0;
     if (fp_aspect == 0 && fp_grain == 0 && fp_halation == 0) return 0;
-    if (now - last_poll_ms < 1000u) return 0;
+
+    /* CRASH05 (2026-12-12 01:12): INT-10h while fspost read a 3 MB JPEG and wrote
+     * its result during LiveView at 50 fps (SensorDriverState.c:2858, miss=42).
+     * A full photo decode+encode is far too much synchronous SD I/O for that
+     * deadline, so the job is only started when Canon is not streaming fast:
+     * recording always defers, and LV above 30 fps defers unless explicitly
+     * allowed. The pending flag stays set, so the job still runs at the next
+     * safe moment instead of being lost. */
+    if (RECORDING)
+    {
+        if (!fp_logged_defer) { fp_log_line("auto shot deferred: RECORDING"); fp_logged_defer = 1; }
+        return 0;
+    }
+    if (lv && !fp_lvrun)
+    {
+        if (!fp_logged_defer)
+        {
+            fp_log_line("auto shot deferred: LiveView is streaming (file job, no LV work)");
+            fp_logged_defer = 1;
+        }
+        return 0;                       /* pending stays set; retried when LV stops */
+    }
+    /* No shot since the last pass -> nothing to look for, no SD access at all. */
+    if (!fp_shot_pending) return 0;
+    if (now - last_poll_ms < 400u) return 0;
     last_poll_ms = now;
+    /* Do NOT clear the flag yet: the JPG may not be on the card when the shutter
+     * counter changes (review N11). It is cleared when a newer file is seen, or
+     * after 5 s so a failed write cannot leave the module retrying forever. */
+    if ((uint32_t)(now - fp_shot_ms) > 5000u)
+    {
+        fp_log_line("auto shot: no newer JPG after 5 s - giving up");
+        fp_shot_pending = 0;
+        return 0;
+    }
 
     dir = fp_dcim_dir();
     if (fp_find_latest_jpg(dir, latest, sizeof(latest)) != 0)
         return 0;
 
-    /* First scan after boot: remember existing newest file, don't reprocess old shots */
+    /* Baseline is taken in MODULE_INIT when !lv (review N10), so a not-yet-seen
+     * state here means the card was not readable then: adopt the current newest
+     * file as baseline once, so old pictures are not reprocessed. */
     if (!fp_seen_init)
     {
         strncpy(fp_last_seen, latest, sizeof(fp_last_seen) - 1);
         fp_last_seen[sizeof(fp_last_seen) - 1] = '\0';
         fp_seen_init = 1;
+        fp_log_line("auto shot: baseline adopted (no init scan)");
         return 0;
     }
 
@@ -561,10 +688,11 @@ static unsigned int fp_shoot_cbr(unsigned int ctx)
     {
         strncpy(fp_last_seen, latest, sizeof(fp_last_seen) - 1);
         fp_last_seen[sizeof(fp_last_seen) - 1] = '\0';
+        fp_shot_pending = 0;
         fp_busy = 1;
         fp_log_line("auto_shot triggered (bg)");
         /* Non-blocking background task (prio 0x1e) so shooting & LiveView stay 100% responsive */
-        void *t = task_create("fspost_bg", 0x1e, 0x3000, fp_worker_task, (void *)1);
+        void *t = (void *)(uintptr_t)task_create("fspost_bg", 0x1e, 0x3000, fp_worker_task, (void *)(uintptr_t)1);
         if (!t)
         {
             fp_log_line("auto_shot bg task_create FAILED - running inline");
@@ -574,7 +702,7 @@ static unsigned int fp_shoot_cbr(unsigned int ctx)
     return 0;
 }
 
-static struct menu_entry fspost_menu[] = {
+static struct menu_entry fspost_sub_menu[] = {
     {
         .name   = "Auto after shot",
         .priv   = &fp_auto,
@@ -608,12 +736,46 @@ static struct menu_entry fspost_menu[] = {
         .update = fp_upd_run,
         .help   = "Crop + Grain + Halation on newest IMG_*.JPG -> XP_*.JPG.",
     },
+    MENU_EOL,
 };
+
+static struct menu_entry fspost_menu[] = {
+    {
+        .name = "Film Post",
+        .select = menu_open_submenu,
+        .help = "XP_xxxx.JPG post-processing: aspect, grain, halation.",
+        .children = fspost_sub_menu,
+    },
+};
+
+/* CPU identity probe (safe on any ARMv5+): MIDR tells us the core, which decides
+ * whether NEON optimisations are allowed. Logged once at boot so one card cycle
+ * answers "is this an A9/A53 (NEON) or something without it". */
+static uint32_t fp_cpuid_midr(void)
+{
+    uint32_t v = 0;
+    __asm__ volatile("mrc p15, 0, %0, c0, c0, 0" : "=r"(v));
+    return v;
+}
 
 static unsigned int fspost_init(void)
 {
-    /* ZERO task_create() in MODULE_INIT! */
-    fp_selftest();
+    {
+        uint32_t m = fp_cpuid_midr();
+        char b[96];
+        snprintf(b, sizeof(b), "cpuid midr=%08X imp=%02X var=%X part=%03X rev=%X",
+                 (unsigned)m, (unsigned)((m >> 24) & 0xFFu), (unsigned)((m >> 20) & 0xFu),
+                 (unsigned)((m >> 4) & 0xFFFu), (unsigned)(m & 0xFu));
+        fp_log_line(b);
+    }
+    /* ZERO task_create() in MODULE_INIT; never touch SD when LV is already up! */
+    if (!lv)
+    {
+        const char *dir = fp_dcim_dir();
+        if (fp_find_latest_jpg(dir, fp_last_seen, sizeof(fp_last_seen)) == 0)
+            fp_seen_init = 1;      /* baseline: old shots are not reprocessed (N10) */
+        fp_selftest();
+    }
     menu_add("Film", fspost_menu, COUNT(fspost_menu));
     return 0;
 }
@@ -632,8 +794,14 @@ MODULE_CBRS_START()
     MODULE_CBR(CBR_SHOOT_TASK, fp_shoot_cbr, 0)
 MODULE_CBRS_END()
 
+MODULE_PROPHANDLERS_START()
+    MODULE_PROPHANDLER(0x12000001)   /* PROP_MECHA_COUNTER */
+MODULE_PROPHANDLERS_END()
+
 MODULE_CONFIGS_START()
     MODULE_CONFIG(fp_auto)
+    MODULE_CONFIG(fp_lvrun)
+    MODULE_CONFIG(fp_scale)
     MODULE_CONFIG(fp_aspect)
     MODULE_CONFIG(fp_grain)
     MODULE_CONFIG(fp_halation)
