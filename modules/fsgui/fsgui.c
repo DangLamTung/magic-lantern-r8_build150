@@ -26,8 +26,18 @@
 #include "gui/fsg_wb.h"
 #include "gui/fs_spring.h"
 
+/* The camera-side bake chain: the same engine fspost grades with, plus the
+ * Canon User Def blob builder, so a wheel dialled on the camera can become a
+ * Picture Style without a computer in the loop. */
+#include "../fspost/se/se.h"
+#include "../fspost/se/stock.h"
+#include "../fspost/se/look.h"
+#include "../fspost/se/se_bake.h"
+#include "r8_blob.h"
+
 #define FSGUI_FILM_DIR    "ML/FILM/"
 #define FSGUI_CAN_PATH    "ML/DATA/FILMCAN.DAT"
+/* Shelf art (brand, ColorChecker, scope arrows, label) is FSG_SHELF_PATH, see gui/fsg.h */
 #define FSGUI_AUTO_FLAG   "ML/SETTINGS/fsgui.auto"
 #define FSGUI_AUTO_WB     "ML/SETTINGS/fsgui.auto.wb"
 #define FSGUI_AUTO_LENS   "ML/SETTINGS/fsgui.auto.lens"
@@ -63,7 +73,40 @@ static char           fsg_names[FSG_MAX_LABELS][36];
 static int            fsg_real_files;
 
 static volatile int   fsg_run;
-static volatile int   fsg_screen;        /* 0 shelf, 1 creator, 2 wb */
+static volatile int   fsg_screen;        /* 0 shelf, 1 aspect, 2 wb,
+                                          * 3 tools, 4 colour creator      */
+static fs_creator_t   fsg_cr;             /* the 12-wedge wheel's state     */
+/* In-shutter grain/halation switch. Lives in the menu only: yuvhook re-reads the
+ * bridge file on demand, so persisting it here is not required. */
+static int            fsg_photo_look_on;
+static int            fsg_hal_radius_from_recipe = 16;
+static int            fsg_cr_ready;
+static volatile int   fsg_cr_save_req;    /* PLAY pressed on the wheel      */
+static char           fsg_slot_names[FS_CREATOR_SLOTS][24];
+
+/* Cheap signature of everything the creator screen draws, so the 30 ms loop can
+ * skip a full 720x480 repaint when nothing changed (review F22). A periodic
+ * refresh still happens in case Canon's overlay drew over us. */
+static uint32_t fsgui_creator_sig(void)
+{
+    uint32_t h = 2166136261u;
+    int i;
+#define YH_MIX(v) do { h ^= (uint32_t)(v); h *= 16777619u; } while (0)
+    YH_MIX(fsg_cr.sel); YH_MIX(fsg_cr.field); YH_MIX(fsg_cr.screen);
+    YH_MIX(fsg_cr.slot_cur); YH_MIX(fsg_cr.slot_pick);
+    YH_MIX(fsg_cr.dirty); YH_MIX(fsg_cr.saved); YH_MIX(fsg_cr.save_err);
+    for (i = 0; i < FS_CREATOR_WEDGES; i++)
+    {
+        YH_MIX(fsg_cr.sat[i]); YH_MIX(fsg_cr.rot[i]); YH_MIX(fsg_cr.lum[i]);
+    }
+#undef YH_MIX
+    return h;
+}
+
+static uint32_t fsg_cr_sig_last;
+static int      fsg_cr_sig_valid;
+static int      fsg_cr_refresh;
+
 static volatile int   fsg_sel_req = -1;  /* requested selection from keys */
 static volatile int   fsg_apply_req;     /* 1 = SET pressed, apply selected */
 static volatile int   fsg_apply_busy;
@@ -145,22 +188,13 @@ static const char    *fsg_tool_labels[FSGUI_TOOL_N] =
 /* Static 83,036-byte capture buffer in module .bss (ZERO malloc inside PropMgr
  * task, 100% crash-safe!). Captures the full PROP_PC_FLAVOR1_PARAM blob when
  * DryOS delivers it on module registration. */
+/* Reuse ML core's r8_flavor1_hdr (populated by src/propvalues.c) instead of
+ * keeping a duplicate 83 KB BSS copy or second PROP_HANDLER in fsgui.mo. */
 #define FSGUI_FULL_MAX 83036u
-static uint8_t        fsg_flavor1_full[FSGUI_FULL_MAX];
-static uint32_t       fsg_flavor1_len;
 extern uint8_t        r8_flavor1_hdr[83036];
 extern uint32_t       r8_flavor1_len;
-
-PROP_HANDLER(PROP_PC_FLAVOR1_PARAM)
-{
-    if (!buf || len == 0)
-    {
-        return;
-    }
-    fsg_flavor1_len = len;
-    uint32_t n = (len < FSGUI_FULL_MAX) ? len : FSGUI_FULL_MAX;
-    memcpy(fsg_flavor1_full, buf, n);
-}
+#define fsg_flavor1_full r8_flavor1_hdr
+#define fsg_flavor1_len  r8_flavor1_len
 
 /* Diagnostic: PTP_SetPictureStylePCFlavorParam (0xE048E45E) posts msg[0] =
  * 0x04010000, while ML names the property 0x04010001. Watch BOTH so the
@@ -428,6 +462,23 @@ static void fsgui_update_stock_meta(void)
 
     fsg_film_t fm = { pal_brand, iso, kelvin, 0, 0, mono };
     fsg_stock_palette(&fm, fsg_shelf.stock.palette);
+
+    /* The ML/FILM stem keys the shelf art in SHELF.DAT ("ML/FILM/P800.BIN" ->
+     * "P800"). The display name cannot: a .REC NAME= may be anything. */
+    {
+        static char stem[16];
+        const char *path = fsg_paths[idx];
+        const char *base = strrchr(path, '/');
+        size_t n;
+        base = base ? base + 1 : path;
+        n = strlen(base);
+        if (n > 4) n -= 4;                  /* ".BIN" */
+        else n = 0;
+        if (n >= sizeof stem) n = sizeof stem - 1;
+        memcpy(stem, base, n);
+        stem[n] = '\0';
+        fsg_shelf.stem = stem[0] ? stem : NULL;
+    }
 }
 
 /* TEST ONLY: push a synthetic PROP_LENS_STATIC_DATA payload (exactly the size
@@ -841,8 +892,52 @@ static void fsgui_write_probe(const char *path)
 }
 
 static void fsgui_open(int screen);
+static void fsgui_creator_ensure(void);
+static int  fsgui_creator_save(void);
+static int  fsgui_creator_load_slot(void);
+static int fsgui_bake_wheel(char *msg, int cap);
+static void fsgui_bake_task(void *unused);
 static volatile int fsgui_boot_done;
 static volatile int fsgui_probe_ticks = -1;
+
+/* Menu state must match the hook that yuvhook restored from its own cfg: read
+ * apply= from the bridge file once, otherwise the switch shows OFF while the hook
+ * is armed and the next Save would silently write apply=0 (review c-3). */
+static void fsgui_sync_look_switch(void)
+{
+    char buf[96];
+    FILE *f = FIO_OpenFile("ML/SETTINGS/yuvhook.fs", O_RDONLY);
+    int n, i;
+    if (!f) return;
+    n = FIO_ReadFile(f, buf, (int)sizeof buf - 1);
+    FIO_CloseFile(f);
+    if (n <= 0) return;
+    buf[n] = 0;
+    /* Sync the values too, not just apply=: the switch now always writes grain/hal, so a
+     * stale 0/0 in RAM would wipe the recipe's grain on the first toggle after boot
+     * (review round 4). */
+    for (i = 0; i + 4 < n; i++)
+    {
+        int *dst = 0, v = 0;
+        unsigned j = (unsigned)i;
+        if (!strncmp(buf + i, "grain=", 6))           dst = &fsg_cr.grain;
+        else if (!strncmp(buf + i, "hal=", 4))        dst = &fsg_cr.halation;   /* /4 below */
+        else if (!strncmp(buf + i, "hal_radius=", 11)) dst = &fsg_hal_radius_from_recipe;
+        else if (!strncmp(buf + i, "apply=", 6))      dst = &fsg_photo_look_on;
+        if (!dst) { while (j < (unsigned)n && buf[j] != '\n') j++; i = (int)j; continue; }
+        while (j < (unsigned)n && buf[j] != '=') j++;
+        j++;
+        while (j < (unsigned)n && buf[j] >= '0' && buf[j] <= '9') v = v * 10 + (buf[j++] - '0');
+        if (v < 0) v = 0;
+        if (v > 1000) v = 1000;
+        *dst = v;
+        if (dst == &fsg_photo_look_on) fsg_photo_look_on = (v != 0) ? 1 : 0;
+        if (dst == &fsg_cr.halation) fsg_cr.halation = v / 4;   /* bridge stores 4x */
+        if (dst == &fsg_cr.grain && fsg_cr.grain > 100) fsg_cr.grain = 100;
+        if (dst == &fsg_cr.halation && fsg_cr.halation > 100) fsg_cr.halation = 100;
+        i = (int)j;
+    }
+}
 
 static unsigned int fsgui_probe_cbr(unsigned int ctx)
 {
@@ -858,6 +953,11 @@ static unsigned int fsgui_probe_cbr(unsigned int ctx)
         fsgui_scan_films();
         fsgui_update_stock_meta();
         fsgui_cfg_load();
+        /* Order matters: fsgui_creator_ensure() runs fs_creator_defaults() (memset 0) the
+         * first time, which would wipe the grain/hal we just synced from the bridge
+         * (review round 5, b.1). */
+        fsgui_creator_ensure();
+        fsgui_sync_look_switch();
 
         if (FIO_GetFileSize(FSGUI_AUTO_LENS, &sz) == 0)
         {
@@ -1031,6 +1131,23 @@ static void fsgui_draw_task(void *unused)
     fsg_shelf.hint_r = "SET apply  MENU exit";
 
     fsgui_scan_films();
+
+    /* One-shot bake trigger, run from this task rather than a clock callback:
+     * CBR_SECONDS_CLOCK does not tick in the QEMU model, and file writes belong
+     * in a task either way. ML/SETTINGS/FSGUI_BAKE.RUN is consumed. */
+    {
+        uint32_t bsz = 0;
+        if (FIO_GetFileSize("ML/SETTINGS/FSGUI_BAKE.RUN", &bsz) == 0)
+        {
+            char msg[64];
+            int brc;
+            msg[0] = 0;
+            brc = fsgui_bake_wheel(msg, sizeof msg);
+            fsgui_log_line("bake rc=%d %s", brc, msg);
+            FIO_RemoveFile("ML/SETTINGS/FSGUI_BAKE.RUN");
+        }
+    }
+
     /* Restore the currently active film whenever Film Shelf opens (memset above
      * cleared fsg_shelf.sel to 0). If active_name wasn't loaded yet, load cfg. */
     if (!fsg_active_name[0])
@@ -1059,6 +1176,7 @@ static void fsgui_draw_task(void *unused)
 
     /* Optional canister artwork pack */
     fsg_can_load(FSGUI_CAN_PATH);
+    fsg_shelf_load(FSG_SHELF_PATH);
 
     /* Put Canon into the EXACT same piggyback GUI mode as ML Menu
      * (menu.c:5642: GUIMODE_ML_MENU = 0xC053 in LV, 0x2003 otherwise) so
@@ -1109,8 +1227,36 @@ static void fsgui_draw_task(void *unused)
         case 3:
             fsgui_draw_tools();
             break;
+        case 4:
+        {
+            uint32_t sig;
+            fsgui_creator_ensure();
+            sig = fsgui_creator_sig();
+            if (!fsg_cr_sig_valid || sig != fsg_cr_sig_last || ++fsg_cr_refresh >= 15)
+            {
+                fsg_cr_refresh = 0;
+                fsg_cr_sig_valid = 1;
+                fsg_cr_sig_last = sig;
+                fsg_draw_creator(&fsg_cr);
+            }
+            if (fsg_cr_save_req)
+            {
+                fsg_cr_save_req = 0;
+                fsgui_creator_save();
+            }
+            if (fsg_cr.slot_request)
+            {
+                fsg_cr.slot_request = 0;
+                fsgui_creator_load_slot();
+            }
+            break;
+        }
         default:
             fsg_pal(fsg_shelf.stock.palette, FSG_NSLOT);
+            /* Grain and halation are set in the ML menu ("Grain + Halation");
+             * the shelf only displays the live values. */
+            fsg_shelf.grain = fsg_cr.grain;
+            fsg_shelf.halation = fsg_cr.halation;
             if (fsg_active_name[0])
             {
                 static char badge_buf[48];
@@ -1120,13 +1266,6 @@ static void fsgui_draw_task(void *unused)
             fsg_shelf.hint_l = "< > / Wheel: Browse";
             fsg_shelf.hint_r = "SET: Apply   MENU: Close";
             fsg_draw_shelf(&fsg_shelf);
-            if (fsg_last_raw_key >= 0)
-            {
-                bmp_printf(FONT(FONT_SMALL, COLOR_YELLOW, COLOR_BLACK), 576, 456,
-                           "K:%02X %02X %02X %02X",
-                           fsg_key_hist[0] & 0xFF, fsg_key_hist[1] & 0xFF,
-                           fsg_key_hist[2] & 0xFF, fsg_key_hist[3] & 0xFF);
-            }
             break;
         }
 
@@ -1273,6 +1412,7 @@ static void fsgui_draw_task(void *unused)
 
     ml_ui_capture_inputs = 0;   /* hand the camera back to Canon */
     fsg_can_unload();
+    fsg_shelf_unload();
     fsg_pal_reset();
     fsg_chrome_reset();
     clrscr();
@@ -1492,6 +1632,24 @@ static unsigned int fsgui_keypress(unsigned int key)
 
     fsg_last_key = (int)key;
 
+    /* Colour Creator: the arrows/dial are handled in fsgui_keypress_raw(), which
+     * runs first and would otherwise swallow them. Only SET/MENU arrive here. */
+    if (fsg_screen == 4)
+    {
+        fsgui_creator_ensure();
+        if (key == MODULE_KEY_PRESS_SET)
+        {
+            fs_creator_step(&fsg_cr, 5);          /* A_SET */
+            return FSGUI_KEY_EATEN;
+        }
+        if (key == MODULE_KEY_MENU)
+        {
+            fsg_run = 0;
+            return FSGUI_KEY_EATEN;
+        }
+        return FSGUI_KEY_PASS;                    /* INFO handled below */
+    }
+
     switch (key)
     {
     case MODULE_KEY_PRESS_RIGHT:
@@ -1582,8 +1740,27 @@ static unsigned int fsgui_keypress(unsigned int key)
         }
         return FSGUI_KEY_PASS;
 
+    case MODULE_KEY_PLAY:
+        if (fsg_screen == 4)
+        {
+            fsg_cr_save_req = 1;      /* the draw loop does the file I/O */
+            return FSGUI_KEY_EATEN;
+        }
+        return FSGUI_KEY_PASS;
+
     case MODULE_KEY_Q:
     case MODULE_KEY_INFO:
+        if (fsg_screen == 4)
+        {
+            /* R8 has no BGMT_Q, so INFO acts as the creator's "next panel"
+             * (wheel / tone / fx / slots); MENU closes the overlay, as the
+             * creator's own footer has always said. */
+            fsgui_creator_ensure();
+            fs_creator_step(&fsg_cr, 6);               /* A_Q */
+            return FSGUI_KEY_EATEN;
+        }
+        /* screen 4 is only reachable from the menu, so INFO keeps cycling the
+         * original four screens */
         fsg_screen = (fsg_screen + 1) % 4;
         return FSGUI_KEY_EATEN;
 
@@ -1696,6 +1873,31 @@ static unsigned int fsgui_keypress_raw(unsigned int ctx)
             return FSGUI_KEY_EATEN;
         }
     }
+    else if (fsg_screen == 4)
+    {
+        /* The Colour Creator has to be driven from HERE: the raw handler runs
+         * before fsgui_keypress() and swallows every button below 0x9F.
+         *
+         * The first mapping sent UP/DOWN (0x40/0x42) and the thumb wheel
+         * (0x01/0x00) to LEFT/RIGHT, so those keys only moved the wedge
+         * selection and the value never changed -- exactly what the camera
+         * showed. Left/right + top dial select the wedge; UP/DOWN and the thumb
+         * wheel change the value, as the creator's own footer says. */
+        int act = 0;
+        if (p == 0x3E || p == 0x79 || p == 0x7D || p == 0x08)       act = 1; /* left  */
+        else if (p == 0x3C || p == 0x78 || p == 0x7C || p == 0x09)  act = 2; /* right */
+        else if (p == 0x40 || p == 0x01)                            act = 3; /* up    */
+        else if (p == 0x42)                                         act = 4; /* down  */
+        if (act)
+        {
+            fsgui_creator_ensure();
+            fs_creator_step(&fsg_cr, act);
+            return FSGUI_KEY_EATEN;
+        }
+        if (p == 0x12)              /* PLAY: save the wheel (see fsgui_keypress) */
+            return FSGUI_KEY_PASS;
+        return FSGUI_KEY_PASS;     /* SET / MENU / INFO reach fsgui_keypress */
+    }
     else if (fsg_screen == 1)
     {
         if (p == 0x3E || p == 0x08 || p == 0x01)
@@ -1759,14 +1961,505 @@ static unsigned int fsgui_keypress_raw(unsigned int ctx)
     return FSGUI_KEY_PASS;
 }
 
+
+/* ------------------------------------------------------------------ *
+ *  Colour Creator: state, keys, and baking it into a Picture Style
+ * ------------------------------------------------------------------ */
+
+static void fsgui_creator_ensure(void)
+{
+    const char *stock = fsg_active_name[0] ? fsg_active_name : "WHEEL";
+    if (!fsg_cr_ready)
+    {
+        fs_creator_defaults(&fsg_cr, stock);
+        fsg_cr_ready = 1;
+        return;
+    }
+    /* the header should name the film that is actually active now (review F23) */
+    if (fsg_cr.stock != stock)
+    {
+        fsg_cr.stock = stock;
+        fsg_cr.dirty = 1;
+    }
+}
+
+
+/* ---- Colour Creator: save / load the wheel recipe (.fs) --------------------
+ *
+ * The creator's own footer promises "PLAY save" and the slots screen promises
+ * "SET load", but the module never did either, so a dialled wheel could not
+ * leave the camera. Both live here now; the keys only raise flags because key
+ * handlers must not touch the card, and the draw loop calls these. */
+
+
+/* ---- Film-sim bridge: hand the recipe's GRAIN/HALATION to yuvhook --------
+ *
+ * The .fs recipe already carries GRAIN, GRAIN_SIZE and HALATION, but nothing
+ * consumed them for the actual photo: they only ever fed the PC-side baked
+ * engine. yuvhook (which grades the YUV plane in-shutter) now watches this tiny
+ * file, so saving or loading a film sim also sets the grain/halation that ends
+ * up in the JPEG.
+ *
+ * Scale: the recipe speaks 0..100 for both; yuvhook's halation level is 0..400
+ * where 120 is a normal CineStill-style glow, so it gets 4x.
+ */
+static int fsgui_push_film_look(int grain, int halation, int radius)
+{
+    char txt[96];
+    int n;
+    FILE *f;
+
+    if (grain < 0) grain = 0;
+    if (halation < 0) halation = 0;
+    if (radius <= 0) radius = 16;
+    /* apply follows the switch, not a hardcoded 1: saving a recipe used to arm the
+     * hook silently while the Grain+Halation switch still read OFF (review c-3). */
+    n = snprintf(txt, sizeof txt,
+                 "grain=%d\nhal=%d\nhal_radius=%d\napply=%d\n",
+                 grain, halation * 4, radius, fsg_photo_look_on ? 1 : 0);
+    if (n <= 0) return -1;
+    f = FIO_CreateFile("ML/SETTINGS/yuvhook.fs");
+    if (!f) return -1;
+    FIO_WriteFile(f, txt, n);
+    FIO_CloseFile(f);
+    return 0;
+}
+
+static const char *fsgui_creator_slot_path(void)
+{
+    static char path[32];
+    const char *f = fsg_cr.slot_file[fsg_cr.slot_cur]
+                        ? fsg_cr.slot_file[fsg_cr.slot_cur] : "WHEEL";
+    snprintf(path, sizeof path, "ML/FILM/%s.fs", f);
+    return path;
+}
+
+static int fsgui_creator_save(void)
+{
+    char *recipe = malloc(4096);
+    const char *name = fsg_cr.look_name ? fsg_cr.look_name : "WHEEL";
+    const char *path = fsgui_creator_slot_path();
+    int len, wrote;
+    FILE *f;
+
+    if (!recipe) { fsg_cr.save_err = 1; return -1; }
+    len = fs_creator_write(&fsg_cr, recipe, 4096, name);
+    if (len <= 0) { free(recipe); fsg_cr.save_err = 1; return -1; }
+
+    f = FIO_CreateFile(path);
+    if (!f) { free(recipe); fsg_cr.save_err = 1; return -1; }
+    wrote = FIO_WriteFile(f, recipe, len);
+    FIO_CloseFile(f);
+    free(recipe);
+    if (wrote != len) { fsg_cr.save_err = 1; return -1; }
+
+    fsg_cr.save_err = 0;
+    fsg_cr.saved = 1;
+    fsg_cr.dirty = 0;
+    fsg_cr.saved_name = name;
+    snprintf(fsg_slot_names[fsg_cr.slot_cur],
+             sizeof fsg_slot_names[fsg_cr.slot_cur], "%s", name);
+    fsg_cr.slot_label[fsg_cr.slot_cur] = fsg_slot_names[fsg_cr.slot_cur];
+    fsgui_log_line("creator: saved %s (%d B)", path, len);
+    fsgui_push_film_look(fsg_cr.grain, fsg_cr.halation, 16);
+    return 0;
+}
+
+/* Parse the part of a .fs recipe the creator owns: NAME and the three hue
+ * vectors. Tone/FX keys are ignored -- the creator's tone screen is its own. */
+static int fsgui_creator_parse(const char *txt, int len)
+{
+    const char *p = txt, *end = txt + len;
+    int sat = 0, rot = 0, lum = 0;
+
+    while (p < end)
+    {
+        const char *nl = p;
+        while (nl < end && *nl != '\n') nl++;
+        if (!strncmp(p, "NAME", 4))
+        {
+            const char *v = p + 4;
+            int n = 0;
+            while (v < nl && (*v == ' ' || *v == '\t')) v++;
+            while (v < nl && n < (int)sizeof fsg_slot_names[0] - 1)
+                fsg_slot_names[fsg_cr.slot_pick][n++] = *v++;
+            while (n > 0 && (fsg_slot_names[fsg_cr.slot_pick][n-1] == ' ' ||
+                             fsg_slot_names[fsg_cr.slot_pick][n-1] == '\r'))
+                n--;
+            fsg_slot_names[fsg_cr.slot_pick][n] = 0;
+            if (n) fsg_cr.slot_label[fsg_cr.slot_pick] = fsg_slot_names[fsg_cr.slot_pick];
+        }
+        else if (!strncmp(p, "HUE_SAT", 7) || !strncmp(p, "HUE_ROT", 7) ||
+                 !strncmp(p, "HUE_LUM", 7))
+        {
+            int *dst = (p[4] == 'S') ? fsg_cr.sat : (p[4] == 'R') ? fsg_cr.rot : fsg_cr.lum;
+            const char *v = p + 7;
+            int i;
+            (void)sat; (void)rot; (void)lum;
+            for (i = 0; i < FS_CREATOR_WEDGES && v < nl; i++)
+            {
+                int sign = 1, val = 0, any = 0;
+                while (v < nl && (*v == ',' || *v == ' ' || *v == '\t')) v++;
+                if (v < nl && (*v == '-' || *v == '+')) { sign = (*v == '-') ? -1 : 1; v++; }
+                while (v < nl && *v >= '0' && *v <= '9') { val = val * 10 + (*v - '0'); v++; any = 1; }
+                if (any) dst[i] = sign * val;
+                while (v < nl && *v != ',') v++;
+            }
+        }
+        else if (!strncmp(p, "GRAIN_SIZE", 10))
+        {
+            const char *v = p + 10;
+            int val = 0;
+            while (v < nl && (*v == ' ' || *v == '\t')) v++;
+            while (v < nl && *v >= '0' && *v <= '9') val = val * 10 + (*v++ - '0');
+            fsg_cr.grain_size = val;
+        }
+        else if (!strncmp(p, "GRAIN", 5))
+        {
+            const char *v = p + 5;
+            int val = 0;
+            while (v < nl && (*v == ' ' || *v == '\t')) v++;
+            while (v < nl && *v >= '0' && *v <= '9') val = val * 10 + (*v++ - '0');
+            fsg_cr.grain = val;
+        }
+        else if (!strncmp(p, "HALATION", 8))
+        {
+            const char *v = p + 8;
+            int k = 0, val;
+            /* HALATION <amount> <hue> <radius> */
+            while (k < 3 && v < nl)
+            {
+                while (v < nl && (*v == ' ' || *v == '\t')) v++;
+                val = 0;
+                while (v < nl && *v >= '0' && *v <= '9') val = val * 10 + (*v++ - '0');
+                if (k == 0) fsg_cr.halation = val;
+                if (k == 2) fsg_hal_radius_from_recipe = val;
+                k++;
+                while (v < nl && *v != ' ') v++;
+            }
+        }
+        p = (nl < end) ? nl + 1 : end;
+    }
+    return 0;
+}
+
+static int fsgui_creator_load_slot(void)
+{
+    char *buf = malloc(4096);
+    const char *fname = fsg_cr.slot_file[fsg_cr.slot_pick]
+                            ? fsg_cr.slot_file[fsg_cr.slot_pick] : "WHEEL";
+    char path[32];
+    FILE *f;
+    int n;
+
+    if (!buf) { NotifyBox(3000, "Creator: out of memory"); return -1; }
+    snprintf(path, sizeof path, "ML/FILM/%s.fs", fname);
+    f = FIO_OpenFile(path, O_RDONLY);
+    if (!f) { free(buf); NotifyBox(3000, "Creator: %s not on card", path); return -1; }
+    n = FIO_ReadFile(f, buf, 4095);
+    FIO_CloseFile(f);
+    if (n <= 0) { free(buf); NotifyBox(3000, "Creator: empty recipe"); return -1; }
+
+    buf[n] = 0;
+    fsgui_creator_parse(buf, n);
+    free(buf);
+    fsg_cr.slot_cur = fsg_cr.slot_pick;
+    fsg_cr.saved = 1;
+    fsg_cr.dirty = 0;
+    fsg_cr.saved_name = fsg_cr.look_name;
+    fsgui_push_film_look(fsg_cr.grain, fsg_cr.halation, fsg_hal_radius_from_recipe);
+    fsgui_log_line("creator: loaded %s", path);
+    NotifyBox(2500, "Creator: loaded %s", path);
+    return 0;
+}
+
+
+/* ---- Film-sim switch: grain + halation on the photo ---------------------- */
+
+static void fsgui_push_look_switch(void)
+{
+    char txt[96];
+    int n;
+    FILE *f;
+    /* Always write grain/hal: writing them only when non-zero meant dragging a slider
+     * back to 0 never reached yuvhook, so the JPEG kept the old grain (review N2). The
+     * values are synced from this same file at boot, so they cannot be stale. */
+    n = snprintf(txt, sizeof txt,
+                 "grain=%d\nhal=%d\nhal_radius=%d\napply=%d\n",
+                 fsg_cr.grain, fsg_cr.halation * 4, fsg_hal_radius_from_recipe,
+                 fsg_photo_look_on ? 1 : 0);
+    if (n <= 0) return;
+    f = FIO_CreateFile("ML/SETTINGS/yuvhook.fs");
+    if (!f) return;
+    FIO_WriteFile(f, txt, n);
+    FIO_CloseFile(f);
+}
+
+/* Called when the grain/halation sliders change. menu.c invokes entry->select INSTEAD
+ * of its own numeric toggle whenever .select is present (menu.c:4427/4525), so this
+ * has to move the value itself or the slider freezes (review round 2, N2). The bridge
+ * file is pushed even when the value reaches 0, otherwise turning grain off never
+ * reaches yuvhook (N2 second half). */
+static void fsgui_sel_look_push(void *p, int s)
+{
+    menu_numeric_toggle((int *)p, s, 0, 100);
+    fsgui_push_look_switch();
+}
+
+static void fsgui_sel_look_toggle(void *p, int s)
+{
+    (void)p; (void)s;
+    fsg_photo_look_on = !fsg_photo_look_on;
+    fsgui_push_look_switch();
+    NotifyBox(2000, "Grain+halation in photo: %s", fsg_photo_look_on ? "ON" : "OFF");
+}
+
+static void fsgui_sel_creator_save(void *p, int s)
+{
+    (void)p; (void)s;
+    fsgui_creator_ensure();
+    if (fsgui_creator_save() == 0)
+        NotifyBox(3000, "Saved %s", fsgui_creator_slot_path());
+    else
+        NotifyBox(3000, "Save failed (see FSGUI.LOG)");
+}
+
+static void fsgui_sel_creator_load(void *p, int s)
+{
+    (void)p; (void)s;
+    fsgui_creator_ensure();
+    fsgui_creator_load_slot();
+}
+
+/* Receives n rows of the engine's output and keeps the first n*n pixels. */
+static int fsgui_bake_emit(void *vc, const uint8_t *row, int width)
+{
+    struct
+    {
+        uint8_t *px;
+        int row;
+    } *c = (void *)vc;
+
+    if (c->row >= 17 || width != se_bake_width(17)) return 1;
+    memcpy(c->px + (size_t)c->row * (size_t)(17 * 17) * 3u, row,
+           (size_t)(17 * 17) * 3u);
+    c->row++;
+    return 0;
+}
+
+/* The creator writes a .fs recipe; this turns that recipe into the 83,036-byte
+ * Canon User Def blob the shelf already knows how to install, and leaves both on
+ * the card. Everything runs through the camera's own engine, so no desktop step
+ * is needed. */
+static volatile int fsg_bake_busy;
+
+static int fsgui_bake_wheel(char *msg, int cap)
+{
+    enum { N = 17, SIZE = N * N * N * 3 };
+    char *fs_text = NULL;
+    uint8_t *cube = NULL;
+    static uint8_t rowbuf[1024];
+    /* .bss, not stack: with the blob builder this call already sat at ~28 KB and
+     * a camera task stack is 8-12 KB (review F1). */
+    static se_stock st;
+    static se_look lk;
+    se_arena ar;
+    se_look_run *run = NULL;
+    uint8_t *arena = NULL, *tpl = NULL;
+    uint32_t tsz = 0;
+    uint8_t *blob = NULL;
+    struct { uint8_t *px; int row; } ctx;
+    const char *name;
+    int len, rc = 0;
+    FILE *f;
+
+    {
+        uint32_t fl = cli();
+        int was_busy = fsg_bake_busy;
+        if (!was_busy) fsg_bake_busy = 1;
+        sei(fl);
+        if (was_busy) { snprintf(msg, cap, "bake already running"); return -1; }
+    }
+#define BLOB_FAIL(...) do { free(fs_text); free(cube); fsg_bake_busy = 0; snprintf(msg, cap, __VA_ARGS__); return -1; } while (0)
+
+    fs_text = malloc(4096);
+    cube = malloc(SIZE);
+    if (!fs_text || !cube) BLOB_FAIL("out of memory");
+
+    fsgui_creator_ensure();
+    name = fsg_cr.look_name ? fsg_cr.look_name : "WHEEL";
+
+    len = fs_creator_write(&fsg_cr, fs_text, 4096, name);
+    if (len <= 0) BLOB_FAIL("recipe too long");
+
+    f = FIO_CreateFile("ML/FILM/BAKED.fs");
+    if (!f) BLOB_FAIL("cannot write BAKED.fs");
+    FIO_WriteFile(f, fs_text, len);
+    FIO_CloseFile(f);
+
+    /* the template carries the 252-byte tone block that cannot be derived from
+     * the engine; any film blob on the card has the same bytes there */
+    tpl = (uint8_t *)fio_malloc(FSGUI_FULL_MAX);
+    if (!tpl) BLOB_FAIL("no heap for template");
+    /* Fallbacks, because the user may have deleted the film we first picked
+     * (review F11); last resort is the PROP snapshot the module already holds. */
+    {
+        static const char *const tpl_paths[] = {
+            "ML/FILM/KCHROME64.BIN", "ML/FILM/ACROS100.BIN", "ML/FILM/E100.BIN"
+        };
+        int ti, got = -1;
+        for (ti = 0; ti < (int)(sizeof tpl_paths / sizeof tpl_paths[0]) && got != (int)FSGUI_FULL_MAX; ti++)
+        {
+            FILE *tf = FIO_OpenFile(tpl_paths[ti], O_RDONLY);
+            got = tf ? FIO_ReadFile(tf, tpl, (int)FSGUI_FULL_MAX) : -1;
+            if (tf) FIO_CloseFile(tf);
+        }
+        if (got != (int)FSGUI_FULL_MAX && fsg_flavor1_len >= FSGUI_FULL_MAX)
+        {
+            memcpy(tpl, fsg_flavor1_full, FSGUI_FULL_MAX);
+            got = (int)FSGUI_FULL_MAX;
+        }
+        tsz = (uint32_t)got;
+    }
+    if ((int)tsz != (int)FSGUI_FULL_MAX)
+    {
+        fio_free(tpl);
+        BLOB_FAIL("no usable template on card");
+    }
+
+    if (se_stock_parse(fs_text, (size_t)len, &st) != SE_OK)
+    {
+        fio_free(tpl);
+        BLOB_FAIL("recipe parse failed");
+    }
+    se_look_from_stock(&st, 1, &lk);
+    lk.grain = 0;
+    lk.hal_amount = 0;
+
+    {
+        size_t need = se_bake_arena_bytes(&lk, N) + 4096;
+        arena = (uint8_t *)fio_malloc(need);
+        if (!arena) { fio_free(tpl); BLOB_FAIL("no heap for engine"); }
+        se_arena_init(&ar, arena, need);
+    }
+    if (se_look_begin(&run, &lk, se_bake_width(N), &ar) != SE_OK)
+    {
+        rc = -1;
+    }
+    else
+    {
+        ctx.px = cube;
+        ctx.row = 0;
+        if (se_bake_cube(run, N, rowbuf, fsgui_bake_emit, &ctx) != SE_OK) rc = -1;
+        else if (se_look_end(run, fsgui_bake_emit, &ctx) != SE_OK) rc = -1;
+        else if (ctx.row != N) rc = -1;
+    }
+
+    if (rc == 0)
+    {
+        r8_blob_keys_from_rom();
+        /* in place: the template buffer becomes the blob */
+        blob = tpl;
+        if (r8_blob_build(blob, tpl, name, cube) != 0) rc = -1;
+    }
+    if (rc == 0)
+    {
+        f = FIO_CreateFile("ML/FILM/BAKED.BIN");
+        if (!f) rc = -1;
+        else
+        {
+            /* A short write (card full) used to be reported as success and the
+             * shelf then refused the file without saying why (review F10). */
+            int wrote = FIO_WriteFile(f, blob, FSGUI_FULL_MAX);
+            FIO_CloseFile(f);
+            if (wrote != (int)FSGUI_FULL_MAX)
+            {
+                FIO_RemoveFile("ML/FILM/BAKED.BIN");
+                fio_free(tpl);
+                if (arena) { fio_free(arena); arena = 0; }
+                BLOB_FAIL("write failed (%d/%d)", wrote, (int)FSGUI_FULL_MAX);
+            }
+            f = FIO_CreateFile("ML/FILM/BAKED.REC");
+            if (f)
+            {
+                char rec[96];
+                int rn = snprintf(rec, sizeof rec, "NAME=%s\nBRAND=ML\nWB_BA=0\nWB_GM=0\nASPECT=-1\n", name);
+                FIO_WriteFile(f, rec, rn);
+                FIO_CloseFile(f);
+            }
+            fsg_cr.saved = 1;
+            fsg_cr.saved_name = name;
+            fsg_cr.save_err = 0;
+            snprintf(msg, cap, "baked ML/FILM/BAKED.BIN");
+        }
+    }
+
+    if (arena) fio_free(arena);
+    if (tpl) fio_free(tpl);
+    free(fs_text);
+    free(cube);
+    /* Clearing the flag on the success path as well: it used to be cleared only by
+     * BLOB_FAIL, so from the second bake on the menu always answered "bake already
+     * running" until the camera was rebooted (review c-2). */
+    fsg_bake_busy = 0;
+    if (rc != 0)
+    {
+        fsg_cr.save_err = 1;
+        if (msg[0] == 0) snprintf(msg, cap, "bake failed");
+    }
+    return rc;
+}
+
 /* The three things that are genuinely "look" tuning, kept one level down so the
  * Film menu is a two-line, icon-led entry point. */
+static void fsgui_sel_creator_wheel(void *p, int s)
+{
+    (void)p; (void)s;
+    fsgui_creator_ensure();
+    fsg_cr_sig_valid = 0;      /* force a full repaint when the screen opens */
+    fsgui_open(4);
+}
+
+static void fsgui_sel_bake(void *p, int s)
+{
+    char msg[64];
+    (void)p; (void)s;
+    msg[0] = 0;
+    if (fsgui_bake_wheel(msg, sizeof msg) == 0)
+        NotifyBox(4000, "fsgui: %s\nFilm Shelf > BAKED to apply.", msg);
+    else
+        NotifyBox(5000, "fsgui: %s", msg);
+}
+
+
+/* Test-only one-shot bake task.
+ *
+ * The normal trigger lives in the draw task, but this module's draw task runs at
+ * priority 0x1e and the QEMU model never schedules it, so the bake path could
+ * not be exercised at all there. A file-gated task at a normally-scheduled
+ * priority lets one card cycle (or the model) prove recipe -> engine -> cube ->
+ * blob -> SD without a key press. No such file on a normal card, so nothing runs.
+ */
+static void fsgui_bake_task(void *unused)
+{
+    char msg[64];
+    int rc;
+    (void)unused;
+    msg[0] = 0;
+    rc = fsgui_bake_wheel(msg, sizeof msg);
+    fsgui_log_line("bake(task) rc=%d %s", rc, msg);
+    FIO_RemoveFile("ML/SETTINGS/FSGUI_BAKE.RUN");
+}
+
 static struct menu_entry fsgui_look_menu[] =
 {
     { .name = "LiveView film badge",        .select = fsgui_sel_badge  },
     { .name = "XPan 65:24 guide",           .select = fsgui_sel_xpan   },
     { .name = "Reload ML/FILM/ from SD",    .select = fsgui_sel_reload },
     { .name = "Backup User Def 1 -> SD",    .select = fsgui_sel_dump2  },
+    { .name = "Save wheel recipe (.fs)",    .select = fsgui_sel_creator_save },
+    { .name = "Load wheel recipe slot",     .select = fsgui_sel_creator_load },
+    { .name = "Bake wheel -> BAKED.BIN",    .select = fsgui_sel_bake },
     { .name = "Advanced: aspect / WB / tools", .select = fsgui_sel_creator },
     MENU_EOL
 };
@@ -1778,6 +2471,36 @@ static MENU_UPDATE_FUNC(fsgui_sel_update)
     MENU_SET_HELP("Open the film shelf: browse, apply, and grade in one place.");
 }
 
+/* Grain + halation live next to Film Sim, same menu level: they are part of the
+ * look, not a debug switch. Values write the yuvhook bridge file. */
+static struct menu_entry fsg_gh_menu[] =
+{
+    {
+        .name   = "In-shutter grain + halation",
+        .priv   = &fsg_photo_look_on,
+        .min    = 0, .max = 1,
+        .choices = (const char *[]) { "OFF", "ON" },
+        .select = fsgui_sel_look_toggle,
+        .help   = "ON grades the YUV plane of the photo as it is taken (grain + halation "
+                  "from the film recipe). OFF removes the hook from Canon's JPEG path.",
+    },
+    {
+        .name   = "Grain level",
+        .priv   = &fsg_cr.grain,
+        .min    = 0, .max = 100,
+        .select = fsgui_sel_look_push,
+        .help   = "0..100, same scale as GRAIN in the .fs recipe. Applied immediately.",
+    },
+    {
+        .name   = "Halation level",
+        .priv   = &fsg_cr.halation,
+        .min    = 0, .max = 100,
+        .select = fsgui_sel_look_push,
+        .help   = "0..100. yuvhook gets 4x this value (120 = normal glow). Applied immediately.",
+    },
+    MENU_EOL,
+};
+
 static struct menu_entry fsgui_menu[] =
 {
     {
@@ -1787,12 +2510,24 @@ static struct menu_entry fsgui_menu[] =
         .help   = "Visual film shelf: pick a stock and apply it to the pipeline.",
     },
     {
+        .name   = "Colour Wheel",
+        .select = fsgui_sel_creator_wheel,
+        .help   = "12-wedge colour creator: rotate/saturate/lift each hue, then save it as a .fs look.",
+    },
+    {
+        .name   = "Grain + Halation",
+        .select = menu_open_submenu,
+        .children = fsg_gh_menu,
+        .help   = "Grain and halation baked into the photo while it is taken.",
+    },
+    {
         .name   = "Look",
         .select = menu_open_submenu,
         .children = fsgui_look_menu,
         .help   = "Badge, XPan guide, reload films, backup, advanced tools.",
     },
 };
+
 
 static unsigned int fsgui_init(void)
 {
@@ -1801,12 +2536,37 @@ static unsigned int fsgui_init(void)
      * SensorDriverState INT-10h (CRASH31.LOG). Film scan + cfg load run in
      * fsgui_probe_cbr() once boot settles, and also on demand when opening the
      * Film Shelf. Only QEMU test flags (never present on real card) auto-open. */
-    uint32_t sz = 0;
-    menu_add("Film", fsgui_menu, COUNT(fsgui_menu));
-    if (FIO_GetFileSize(FSGUI_AUTO_FLAG, &sz) == 0)
+    /* ZERO FIO in MODULE_INIT: even a file-size probe here runs while Canon is
+     * initialising the sensor (INT-10h, Prima::SensorDriverState.c:2858). The
+     * AUTO-flag check and the film scan live in fsgui_probe_cbr(), which also
+     * handles FSGUI_AUTO_LENS / FSGUI_AUTO_WB. */
+#ifdef FSGUI_QEMU_TEST
+    /* Test-only one-shot bake, gated on a file the user creates on purpose.
+     * This is the only context the QEMU model runs inside a module (it never
+     * schedules module tasks), and it is how the whole chain - recipe -> engine
+     * -> cube -> Canon blob -> SD - was proven there. A normal card has no such
+     * file. ML forbids FIO in MODULE_INIT for good reason (see above), so this
+     * is test scaffolding, not part of the feature. `FIO_RemoveFile` is not
+     * implemented in the model (-1), hence the .DONE marker instead of deleting
+     * the trigger: delete both files on the card when done testing. */
     {
-        fsgui_open(0);
+        uint32_t bsz = 0, dsz = 0;
+        if (FIO_GetFileSize("ML/SETTINGS/FSGUI_BAKE.RUN", &bsz) == 0 &&
+            FIO_GetFileSize("ML/SETTINGS/FSGUI_BAKE.DONE", &dsz) != 0)
+        {
+            char msg[64];
+            int brc;
+            FILE *df;
+            msg[0] = 0;
+            brc = fsgui_bake_wheel(msg, sizeof msg);
+            fsgui_log_line("bake(init) rc=%d %s", brc, msg);
+            df = FIO_CreateFile("ML/SETTINGS/FSGUI_BAKE.DONE");
+            if (df) FIO_CloseFile(df);
+        }
     }
+#endif
+
+    menu_add("Film", fsgui_menu, COUNT(fsgui_menu));
     return 0;
 }
 
@@ -1830,6 +2590,5 @@ MODULE_CBRS_START()
 MODULE_CBRS_END()
 
 MODULE_PROPHANDLERS_START()
-    MODULE_PROPHANDLER(PROP_PC_FLAVOR1_PARAM)
     MODULE_PROPHANDLER(0x04010000)
 MODULE_PROPHANDLERS_END()

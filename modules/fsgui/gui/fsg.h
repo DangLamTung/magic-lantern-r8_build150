@@ -61,6 +61,11 @@
  */
 #define FSG_PAL_BASE   80
 #define FSG_PAL_N      175             /* 80..254; 255 is ClearScreen */
+/* What fsg_pal() can really program: 80..239 (160 entries) plus 247..254 (8).
+ * 240..246 are the chrome entries below, 255 is ClearScreen. Indices 0..159 map
+ * to entry 80+i, indices 160..167 to entry 247+(i-160); FSG_PIX()/FSG_SLOT()
+ * take such an index. */
+#define FSG_PAL_TOTAL  168
 #define FSG_NSLOT      16
 #define FSG_SLOT(n)    (0x01000000 | ((n) & 0xFF))
 #define FSG_PIX(i)     (0x01000000 | ((i) & 0xFF))
@@ -173,6 +178,43 @@ void fsg_can_hide(void);      /* keep the file, drop the current record */
 int fsg_can_ready(void);      /* a record is loaded and is the current picture */
 void fsg_can_reprogram(void); /* re-program its palette (call once per frame) */
 
+/* ---- shelf art (gui/fsg_dat.c) ----------------------------------------
+ *
+ * ML/FILMSIM/SHELF.DAT carries everything the redesigned shelf needs per film
+ * that the camera cannot derive: the brand, the 24 ColorChecker patches after
+ * this film's cube, the 18 vector-scope arrows and the label picture. The file
+ * layout is documented in tools/shelf_art/make_shelf_dat.py (the generator).
+ *
+ * fsg_shelf_load() validates the file (exact size, bounded header) and keeps it
+ * open; fsg_shelf_art(stem) finds the film by its ML/FILM stem and reads its
+ * label into a heap buffer. Both report "nothing" when the file is absent, so a
+ * card without it simply draws the shelf without the checker, scope and label.
+ */
+#define FSG_SHELF_PATH     "ML/FILMSIM/SHELF.DAT"
+#define FSG_SHELF_NSCENE   24
+#define FSG_SHELF_NSCOPE   18
+#define FSG_SHELF_MAXPAL   94   /* palette entries the shelf can give the labels */
+
+typedef struct {
+  int brand;                          /* 0 other/ML 1 Kodak 2 Fuji 3 Ilford 4 CineStill */
+  int iso;                            /* real box speed, 0 = unknown */
+  int kind;                           /* 0 none 1 neg 2 slide 3 b&w 4 look */
+  int w, h;                           /* label size, 0 = no label for this film */
+  const unsigned char *px;            /* w*h indices into fsg_shelf_pal(), or NULL */
+  unsigned char film[FSG_SHELF_NSCENE][3];       /* patches after the cube, RGB */
+  signed char scope[FSG_SHELF_NSCOPE][2];        /* x,y in 1/127 ring radius, y up */
+} fsg_shelf_art_t;
+
+int fsg_shelf_load(const char *path);
+void fsg_shelf_unload(void);
+int fsg_shelf_ready(void);
+int fsg_shelf_npal(void);
+const unsigned char *fsg_shelf_pal(void);     /* npal * RGB bytes */
+const unsigned char *fsg_shelf_scene(void);   /* 24 * RGB bytes */
+/* Art for the ML/FILM stem (case-insensitive), or NULL when the file is not
+ * loaded or has no such film. The pointer stays valid until the next call. */
+const fsg_shelf_art_t *fsg_shelf_art(const char *stem);
+
 /* File access, implemented per backend: FIO on the camera, stdio on the host.
  * read() must fill the whole request or report a short count. */
 void *fsg_alloc(int n);       /* heap block for the thumbnails, or NULL */
@@ -211,6 +253,8 @@ typedef struct {
 
 typedef struct {
   int grain;           /* 0..100, shown on the right of the panel */
+  int halation;        /* 0..100, shown under grain (display only) */
+  const char *stem;    /* ML/FILM file stem, keys the SHELF.DAT art; may be NULL */
   int strength;        /* 0..100 */
   const char *title;   /* "FILM SHELF" / "DARKROOM" */
   const char *photo;   /* frame the darkroom will develop, or NULL */
@@ -267,7 +311,7 @@ void fsg_draw_develop(const fsg_dev_t *d);
 void fsg_draw_shelf_header(const fsg_shelf_t *s);
 void fsg_draw_shelf_strip(const fsg_shelf_t *s);
 
-#define FSG_HEADER_H 46   /* rows 0..45: the red bar and its sweep    */
+#define FSG_HEADER_H 47   /* rows 0..46: the cream bar and its orange rule */
 #define FSG_STRIP_Y  352  /* the strip band, self-clearing             */
 #define FSG_STRIP_H  94
 

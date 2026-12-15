@@ -31,6 +31,15 @@
  */
 static int fsg_pal_saved;
 
+/* FSG_PIX()/FSG_SLOT() index -> overlay entry. 0..159 are 80..239; the last
+ * eight indices live in 247..254, above the chrome entries (240..246). */
+#define FSG_PAL_LOW  (FSG_CHROME_BASE - FSG_PAL_BASE)   /* 160 */
+#define FSG_PAL_HIGH 247
+static uint8_t fsg_pal_entry(int i)
+{
+  return (uint8_t)(i < FSG_PAL_LOW ? FSG_PAL_BASE + i : FSG_PAL_HIGH + (i - FSG_PAL_LOW));
+}
+
 static void fsg_pal_write(int entry, int rgb, uint32_t alpha)
 {
   (void)alpha;
@@ -77,11 +86,11 @@ void fsg_pal(const int *rgb, int n)
     return;
   /* Keep clear of the chrome entries at the top of the range. A canister
    * record carries 40 colours, so 160 is more than the artwork ever asks for. */
-  if (n > FSG_CHROME_BASE - FSG_PAL_BASE)
-    n = FSG_CHROME_BASE - FSG_PAL_BASE;
+  if (n > FSG_PAL_TOTAL)
+    n = FSG_PAL_TOTAL;
   fsg_pal_saved = 1;
   for (int i = 0; i < n; i++)
-    fsg_pal_write(FSG_PAL_BASE + i, rgb[i], 0xFF000000u);
+    fsg_pal_write(fsg_pal_entry(i), rgb[i], 0xFF000000u);
 }
 
 void fsg_pal_reset(void)
@@ -89,15 +98,15 @@ void fsg_pal_reset(void)
   if (!fsg_pal_saved)
     return;
   fsg_pal_saved = 0;
-  for (int i = 0; i < FSG_CHROME_BASE - FSG_PAL_BASE; i++) {
-    bmp_set_palette_rgba((uint8_t)(FSG_PAL_BASE + i), 0);
+  for (int i = 0; i < FSG_PAL_TOTAL; i++) {
+    bmp_set_palette_rgba(fsg_pal_entry(i), 0);
   }
 }
 
 static uint8_t ml_color(int rgb)
 {
   if (FSG_IS_SLOT(rgb))
-    return (uint8_t)(FSG_PAL_BASE + (rgb & 0xFF));
+    return fsg_pal_entry(rgb & 0xFF);
   switch (rgb) {
     /* Chrome: our own entries, programmed opaque by fsg_chrome_init(). */
     case FSG_BLACK:      return FSG_CHROME_BASE + 0;
