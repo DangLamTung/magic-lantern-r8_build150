@@ -1,0 +1,23 @@
+# OGATE.PRV excerpt (card ML/LOGS/OGATE.PRV, read 2026-12-15) - 4K50 10-bit HEVC + C-Log3 Open Gate run
+# Model: Canon EOS R8, firmware 1.5.0; ogate.c at commit 5414605; card ogate.mo sha256 561af6ad...; repo HEAD 2621700 at export
+# NOTE: lines copied verbatim; only long HEAP lines are kept in full.
+preset: Open Gate 50/60p 10-bit (ring7/cme10, SuiteA 0x80 heap5=166M, M2..M4 heap5)
+encpool apply OK (14 slots, ring=5/cme=10): M1..M4/S8..R1/R2/B1/B2/P11/CVrm + H264/HEVC L6.1+bps
+==== OGATE VERIFY (5 patch groups) ====
+  encpool: R2=0xF8C42107 C2=0x220AFAA6 M1=0x06980000 h11=0x9814348C B1=0x900370C8 sl=0x1ADBC8C0 cvrm=0x6F34F5B6 hevc=61  stock
+==== VERIFY: 4/5 groups PATCHED ====
+HEAP RS0 r=1 t=24406 ctx=1407d04 refA=2 refB=1 sA=e0f3fb28 sB=e0f3e2f8 m5=63764931 m11=72654932 b5sz=a615400 b11sz=1e261000 h5=OK h5u=7d5b000 h5s=a615400 h5b=3e2ce000 h11=OK h11u=1dfc88c0 h11s=1e261000 h11b=14d94000
+RSTART beat r=1 t=24406 fps=50
+HEAP RS1 r=1 t=25398 ctx=1407d04 refA=2 refB=1 sA=e0f3fb28 sB=e0f3e2f8 m5=63764931 m11=72654932 b5sz=a615400 b11sz=1e261000 h5=OK h5u=7d5b000 h5s=a615400 h5b=3e2ce000 h11=OK h11u=1dfc88c0 h11s=1e261000 h11b=14d94000
+HEAP RS2 r=1 t=26190 ctx=1407d04 refA=2 refB=1 sA=e0f3fb28 sB=e0f3e2f8 m5=63764931 m11=72654932 b5sz=a615400 b11sz=1e261000 h5=OK h5u=7d5b000 h5s=a615400 h5b=3e2ce000 h11=OK h11u=1dfc88c0 h11s=1e261000 h11b=14d94000
+HEAP ST1 r=1 t=110279 ctx=1407d04 refA=1 refB=0 sA=e0f3fb28 sB=0 m5=63764931 m11=72654932 b5sz=a615400 b11sz=1e261000 h5=OK h5u=7d5b000 h5s=a615400 h5b=3e2ce000 h11=FREED h11u=0 h11s=0 h11b=0
+REC stop after 86s (fps=50 lv=1)
+HEAP ST1 r=1 t=111024 ctx=1407d04 refA=1 refB=0 sA=e0f3fb28 sB=0 m5=63764931 m11=72654932 b5sz=a615400 b11sz=1e261000 h5=OK h5u=7d5b000 h5s=a615400 h5b=3e2ce000 h11=FREED h11u=0 h11s=0 h11b=0
+HEAP ST3 r=1 t=112020 ctx=1407d04 refA=1 refB=0 sA=e0f3fb28 sB=0 m5=63764931 m11=72654932 b5sz=a615400 b11sz=1e261000 h5=OK h5u=7d5b000 h5s=a615400 h5b=3e2ce000 h11=FREED h11u=0 h11s=0 h11b=0
+dmlog: auto dumpf saved after REC stop
+HEAP RS0 r=2 t=125688 ctx=1407d04 refA=2 refB=1 sA=e0f3fb28 sB=e0f3e2f8 m5=63764931 m11=72654932 b5sz=a615400 b11sz=1e261000 h5=OK h5u=7d5b000 h5s=a615400 h5b=3e2ce000 h11=OK h11u=1dfc88c0 h11s=1e261000 h11b=14d94000
+RSTART beat r=2 t=125688 fps=50
+HEAP ST1 r=2 t=462887 ctx=1407d04 refA=1 refB=0 sA=e0f3fb28 sB=0 m5=63764931 m11=72654932 b5sz=a615400 b11sz=1e261000 h5=OK h5u=7d5b000 h5s=a615400 h5b=3e2ce000 h11=FREED h11u=0 h11s=0 h11b=0
+REC stop after 337s (fps=50 lv=1)
+HEAP ST1 r=2 t=463002 ctx=1407d04 refA=1 refB=0 sA=e0f3fb28 sB=0 m5=63764931 m11=72654932 b5sz=a615400 b11sz=1e261000 h5=OK h5u=7d5b000 h5s=a615400 h5b=3e2ce000 h11=FREED h11u=0 h11s=0 h11b=0
+dmlog: auto dumpf saved after REC stop
