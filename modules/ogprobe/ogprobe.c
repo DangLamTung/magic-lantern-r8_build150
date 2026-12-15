@@ -2391,7 +2391,11 @@ static void og_menu_run(void *priv, int delta)
 typedef uint32_t (*alg_start_t)(const void *desc, uint32_t n,
                                 void (*cb)(void *, uint32_t *), void *ctx);
 typedef uint32_t (*alg_hdr_t)(uint32_t h, uint32_t *addr, uint32_t *size);
-typedef uint32_t (*alg_ring_t)(uint32_t h, uint32_t *n, uint32_t **addrs, uint32_t **sizes);
+/* GetRingList: addresses are 8-byte entries, sizes are 4-byte (ROM: alloc
+ * 0xE0883C70 = count*8+8, sizes 0xE0883C80 = count*4+4, copies strd at
+ * 0xE0883CDC). Reading them as u32 gives a wrong address for every entry after
+ * the first - the same bug that was fixed in craw_crx.c. */
+typedef uint32_t (*alg_ring_t)(uint32_t h, uint32_t *n, uint64_t **addrs, uint32_t **sizes);
 typedef uint32_t (*alg_free_t)(uint32_t h, void *cb, void *ctx);
 
 static struct semaphore *alg_sem;
@@ -2414,7 +2418,8 @@ static void og_crx_algsmgr_probe(void)
     uint32_t addr_lo = 0, addr_hi = 0, ch = 0;
     uint32_t desc[22];
     uint32_t hdr_addr = 0, hdr_size = 0, nchunk = 0;
-    uint32_t *chunk_addr = 0, *chunk_size = 0;
+    uint64_t *chunk_addr = 0;
+    uint32_t *chunk_size = 0;
     uint32_t rc, i;
     uint64_t sum = 0;
     int wait_rc;
@@ -2465,7 +2470,7 @@ static void og_crx_algsmgr_probe(void)
          * so h = stride / line is derivable and self-checking. */
         h = (line && (stride % line) == 0u) ? (stride / line) : 0u;
 
-        og("RAW LV state @0x%08X: bpp=%u width=%u stride=0x%X (h=%u) addr=%08X:%08X ch=0x%02X",
+        og("RAW LV state @0x%08X: bpp=%d width=%d stride=0x%X (h=%d) addr=%08X:%08X ch=0x%02X",
            (unsigned)st, (unsigned)bpp, (unsigned)w, (unsigned)stride, (unsigned)h,
            (unsigned)addr_hi, (unsigned)addr_lo, (unsigned)ch);
         og("  (expect 2064x688 @14bpp pitch 3612 stride 0x25EB40 ch=0x22 in movie LV)");
@@ -2486,7 +2491,7 @@ static void og_crx_algsmgr_probe(void)
     desc[5] = bpp;
     desc[6] = addr_lo;        /* EOS R mapping: frame address                 */
     desc[7] = line;
-    og("desc: type=%u w=%u h=%u bpp=%u addr=0x%08X line=%u",
+    og("desc: type=%d w=%d h=%d bpp=%d addr=0x%08X line=%d",
        (unsigned)desc[0], (unsigned)desc[1], (unsigned)desc[2],
        (unsigned)desc[5], (unsigned)desc[6], (unsigned)desc[7]);
 
@@ -2519,16 +2524,20 @@ static void og_crx_algsmgr_probe(void)
         NotifyBox(3000, "CRX probe: no semaphore");
         return;
     }
-    while (take_semaphore_now(alg_sem) == 0) { }   /* drain stale signals */
+    {   /* BOUNDED drain: this runs in the probe path, an unbounded loop would
+         * hang it if a callback kept firing. */
+        int d;
+        for (d = 0; d < 16 && take_semaphore_now(alg_sem) == 0; d++) { }
+    }
     alg_handle = 0;
     alg_cb_count = 0;
 
     rc = ((alg_start_t)(ALG_FN_START | 1u))(desc, 1u, og_crx_alg_cb, 0);
-    og("StartEncode(desc, n=1) -> rc=0x%08X (bit0=%u = error)", (unsigned)rc, (unsigned)(rc & 1u));
+    og("StartEncode(desc, n=1) -> rc=0x%08X (bit0=%d = error)", (unsigned)rc, (unsigned)(rc & 1u));
 
     /* 7. wait, bounded. 8 s is far beyond a normal single-frame encode. */
     wait_rc = take_semaphore(alg_sem, 8000);
-    og("wait: take_semaphore -> %d, callbacks=%u, handle=0x%08X",
+    og("wait: take_semaphore -> %d, callbacks=%d, handle=0x%08X",
        wait_rc, (unsigned)alg_cb_count, (unsigned)alg_handle);
 
     if (!alg_handle)
@@ -2544,11 +2553,11 @@ static void og_crx_algsmgr_probe(void)
 
     /* 8. header + ring list */
     rc = ((alg_hdr_t)(ALG_FN_HDR | 1u))(alg_handle, &hdr_addr, &hdr_size);
-    og("GetMainHeader(h=0x%08X) -> rc=%u addr=0x%08X size=%u",
+    og("GetMainHeader(h=0x%08X) -> rc=%d addr=0x%08X size=%d",
        (unsigned)alg_handle, (unsigned)rc, (unsigned)hdr_addr, (unsigned)hdr_size);
 
     rc = ((alg_ring_t)(ALG_FN_RING | 1u))(alg_handle, &nchunk, &chunk_addr, &chunk_size);
-    og("GetRingList(h=0x%08X) -> rc=%u n=%u addrs=0x%08X sizes=0x%08X",
+    og("GetRingList(h=0x%08X) -> rc=%d n=%d addrs=0x%08X sizes=0x%08X",
        (unsigned)alg_handle, (unsigned)rc, (unsigned)nchunk,
        (unsigned)(uintptr_t)chunk_addr, (unsigned)(uintptr_t)chunk_size);
 
@@ -2556,24 +2565,25 @@ static void og_crx_algsmgr_probe(void)
     {
         for (i = 0; i < nchunk && i < 24u; i++)
         {
-            og("  chunk[%u] addr=0x%08X size=%u", (unsigned)i,
-               (unsigned)chunk_addr[i], (unsigned)chunk_size[i]);
+            og("  chunk[%d] addr=0x%08X%08X size=%d", (unsigned)i,
+               (unsigned)(chunk_addr[i] >> 32), (unsigned)(uint32_t)chunk_addr[i],
+               (unsigned)chunk_size[i]);
             sum += chunk_size[i];
         }
         if (w && h)
         {
             /* integer only: ML's vsnprintf has no %f */
             uint64_t bits100 = (sum * 8u * 100u) / ((uint64_t)w * (uint64_t)h);
-            og("RESULT: total chunk bytes=%u  raw(%ux%u@%ubpp)=%u",
+            og("RESULT: total chunk bytes=%d  raw(%dx%d@%dbpp)=%d",
                (unsigned)sum, (unsigned)w, (unsigned)h, (unsigned)bpp,
                (unsigned)((uint64_t)w * h * bpp / 8u));
-            og("RESULT: %u.%02u bits/px   (2.00..4.00 = lossless OK, ~14.00 = wrong profile)",
-               (unsigned)(bits100 / 100u), (unsigned)(bits100 % 100u));
+            og("RESULT: %d.%d%d bits/px   (2.00..4.00 = lossless OK, ~14.00 = wrong profile)",
+               (int)(bits100 / 100u), (int)((bits100 / 10u) % 10u), (int)(bits100 % 10u));
         }
     }
     else
     {
-        og("RESULT: no chunks returned (n=%u) — GetRingList offset/handle mismatch",
+        og("RESULT: no chunks returned (n=%d) — GetRingList offset/handle mismatch",
            (unsigned)nchunk);
     }
 
@@ -2827,6 +2837,17 @@ static unsigned int og_init(void)
     uint32_t sz = 0;
     /* ZERO task_create() in MODULE_INIT. */
     menu_add("Debug", og_menu, COUNT(og_menu));
+    /* NOTE: these .RUN hooks stay at load time because the QEMU regression suite
+     * drives ogprobe through them (neither CBR_SECONDS_CLOCK nor CBR_VSYNC ticks
+     * early enough in the headless harness). They only fire when the
+     * corresponding ML/SETTINGS/NAME.RUN file exists, i.e. never on a normal card -
+     * keep it that way, because FIO inside MODULE_INIT is what triggers the
+     * INT-10h assert (Prima::SensorDriverState.c:2858) during sensor init. */
+    /* lv == 0 means boot: Canon is still initialising the sensor and any SD I/O
+     * here is the INT-10h pattern. Only look for the .RUN hooks once LiveView is
+     * up (they also never exist on a normal card). */
+    if (!lv) return 0;
+
     if (FIO_GetFileSize("ML/SETTINGS/OGPROBE.RUN", &sz) == 0)
         og_probe();
     if (FIO_GetFileSize("ML/SETTINGS/DUALISO_PROBE.RUN", &sz) == 0)
