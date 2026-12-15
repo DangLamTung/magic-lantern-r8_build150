@@ -234,7 +234,8 @@ SIZE_CHECK_STRUCT(edmac_mmio, 0x100);
  * 0x14 bytes per EDMAC channel {base, base2, slot, pid, flags}.
  *
  * flags: bit 1 = read channel; bit 10 / 9 / 8 = transfer mode 1 / 2 / 3
- * supported (mode 0 always; the ROM's set_transfer_mode 0xe08461a2 asserts
+ * supported (mode 0 always; the ROM's set_transfer_mode - 1.4.0 0xe08461a2, 1.5.0 not
+ * re-located - asserts
  * on an unsupported mode); bit 11 = non-zero xn/yn allowed; 0x80 / 0x40 =
  * the other register layout (region_alt, start_alt / start_alt2).
  */
@@ -302,7 +303,8 @@ static inline uint32_t edmac_mmio_get_cpu(volatile struct edmac_mmio *mmio)
 
 /**
  * Point a (running) DIGIC X EDMAC channel at a CPU buffer.
- * Same register order as the ROM's set_address (R8 0xe0845824): region, then address.
+ * Same register order as the ROM's set_address (R8 **1.4.0** 0xe0845824; the 1.5.0
+ * address has NOT been re-located - do not use 0xe0845824 as a stub): region, then address.
  * Only for EDMAC channels using `region` at 0xa0 (no 0x80/0x40 flag), see above.
  * No MemiArbiter check here: the caller must know the channel may use that DRAM channel.
  * Returns 0 on success, -1 if the buffer is not on a DRAM channel.

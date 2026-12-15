@@ -67,8 +67,9 @@ int wait_lv_frames(int num_frames)
         frame_duration = MAX(frame_duration, 1000000 / fps);
         msleep(20);
         count++;
-        /* frame_duration is in us; count steps are 20 ms */
-        if (count > num_frames * frame_duration * 2 / 20000)
+        /* frame_duration here is in milliseconds (fps is x1000);
+         * count steps are 20 ms */
+        if (count > num_frames * frame_duration * 2 / 20)
         {
             /* timeout */
             return 0;
@@ -164,9 +165,7 @@ void ml_lv_vsync_tick_if_due(void)
     int fps = fps_get_current_x1000();
     if (fps <= 0)
     {
-        /* QEMU does not fill Canon's fps state; 30 fps keeps the tick alive
-         * for R8_RAW_LV testing. Real R8 reports fps_x1000 > 0 in LiveView. */
-        fps = 30000;
+        return;
     }
 
     uint64_t now = get_us_clock();

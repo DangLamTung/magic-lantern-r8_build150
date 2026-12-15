@@ -5673,6 +5673,36 @@ static void close_canon_menu()
 #endif
 }
 
+/* --- diagnostic: ML/LOGS/MENU.LOG ------------------------------------------
+ *
+ * "No menu on the camera" cannot be reproduced in QEMU (the menu always draws
+ * there), so the body must report what actually happens. One line per
+ * open/close/auto-close with the state that decides it. A 1 KB RAM buffer
+ * accumulates and is rewritten whole on each event (no seek/append needed).
+ */
+static char menu_diag_buf[1024];
+static int  menu_diag_len;
+
+void menu_diag(const char *msg)
+{
+    int n;
+    FILE *f;
+
+    if (menu_diag_len >= (int)sizeof(menu_diag_buf) - 64) return;
+
+    n = snprintf(menu_diag_buf + menu_diag_len,
+                 sizeof(menu_diag_buf) - menu_diag_len,
+                 "%s lv=%d movie=%d shown=%d\n",
+                 msg, lv ? 1 : 0, is_movie_mode() ? 1 : 0, menu_shown ? 1 : 0);
+    if (n <= 0) return;
+    menu_diag_len += n;
+
+    f = FIO_CreateFile("ML/LOGS/MENU.LOG");
+    if (!f) return;
+    FIO_WriteFile(f, menu_diag_buf, menu_diag_len);
+    FIO_CloseFile(f);
+}
+
 static void menu_open() 
 { 
     if (menu_shown)
@@ -5704,6 +5734,7 @@ static void menu_open()
     menu_help_active = 0;
     keyrepeat = 0;
     menu_shown = 1;
+    menu_diag("OPEN");
     //~ menu_hidden_should_display_help = 0;
     if (lv)
         menu_zebras_mirror_dirty = 1;
@@ -5724,6 +5755,7 @@ static void menu_close()
     if (!menu_shown)
         return;
     menu_shown = false;
+    menu_diag("CLOSE");
 
     customize_mode = 0;
     update_disp_mode_bits_from_params();
@@ -5851,6 +5883,7 @@ menu_task( void* unused )
                 #endif
                 {
                     /* close ML menu */
+                    menu_diag("AUTOCLOSE");
                     gui_stop_menu();
                     continue;
                 }
