@@ -322,8 +322,10 @@ void exmem_ibus_free(struct ibus_buf *buf)
  * DRAM Ch3 from RscMgr WorkMem
  * ============================
  *
- * WorkMem areas are fixed address ranges listed in the ROM area table
- * (R8 0xe0f31c98). WorkMem_Alloc(id) answers through a callback, at once
+ * WorkMem areas are fixed address ranges listed in the ROM area table.
+ *   1.4.0: 0xe0f31c98   1.5.0: **0xe0f3d218** (verified: the 1.5.0 ROM contains the
+ *   literal 0xe0f3d218 three times - 0xE0122A5C, 0xE0123444, 0xE0F43CF8 - and
+ *   contains 0xe0f31c98 zero times). WorkMem_Alloc(id) answers through a callback, at once
  * when the area is free; when Canon holds it the request is queued until
  * Canon frees it. So: ask for every area, wait a short time, and keep what
  * arrived. A request still queued after that is marked "late": its

@@ -25,6 +25,8 @@ extern int sscanf(const char *str, const char *format, ...);
 
 
 static module_entry_t module_list[MODULE_COUNT_MAX];
+/* file scope so the load diagnostics (module_diag_dump) can report it */
+static uint32_t module_cnt;
 
 #ifdef CONFIG_TCC_UNLOAD
 static void* module_code = NULL;
@@ -511,7 +513,7 @@ struct TCCState {
 static void _module_load_all(uint32_t list_only)
 {
     TCCState *state = NULL;
-    uint32_t module_cnt = 0;
+    module_cnt = 0;
     struct fio_file file;
     uint32_t update_properties = 0;
 
@@ -2172,6 +2174,39 @@ static void module_unload_offline_strings(int mod_number)
     }
 }
 
+/* --- diagnostic: ML/LOGS/MODULES.LOG ---------------------------------------
+ * The camera has no console, so record what actually loaded: one line per
+ * module with its status string, plus the enabled/loaded counters. This is what
+ * tells us whether "the menu is empty" means "modules were skipped".
+ */
+static void module_diag_dump(void)
+{
+    FILE *f = FIO_CreateFile("ML/LOGS/MODULES.LOG");
+    char line[96];
+    int i, n_loaded = 0, n_err = 0;
+
+    if (!f) return;
+
+    for (i = 0; i < (int)module_cnt; i++)
+    {
+        int len;
+        if (!module_list[i].enabled) continue;
+        if (module_list[i].error) n_err++;
+        else if (module_list[i].valid) n_loaded++;
+        len = snprintf(line, sizeof(line), "%s %s\n",
+                       module_list[i].filename,
+                       module_list[i].error ? module_list[i].status : "ok");
+        FIO_WriteFile(f, line, len);
+    }
+
+    {
+        int len = snprintf(line, sizeof(line), "TOTAL loaded=%d err=%d count=%d\n",
+                           n_loaded, n_err, (int)module_cnt);
+        FIO_WriteFile(f, line, len);
+    }
+    FIO_CloseFile(f);
+}
+
 static void module_load_task(void* unused) 
 {
     char *lockstr = "If you can read this, ML crashed last time. To save from faulty modules, autoload gets disabled.";
@@ -2202,6 +2237,14 @@ static void module_load_task(void* unused)
             /* now load modules */
             _module_load_all(0);
             module_menu_update();
+
+            /* Dump the load result AFTER the sensor-init window: a file write
+             * inside that window is exactly what triggers the INT-10h assert
+             * (Prima::SensorDriverState.c:2858) - that is how lvlut crashed the
+             * camera when it read a file from MODULE_INIT. This is the module
+             * task, so sleeping here blocks nothing else. */
+            msleep(6000);
+            module_diag_dump();
         }
     }
     else

@@ -1166,6 +1166,42 @@ uint32_t mmu_patch_max_irqoff_us = 0;
 
 static uint8_t *find_phys_mem(uint32_t virtual_addr);
 
+static inline void dcache_clean_invalidate_va(uint32_t addr, uint32_t size)
+{
+    uint32_t cur = addr & ~31u;
+    uint32_t end = addr + size;
+    while (cur < end)
+    {
+        asm volatile ("mcr p15, 0, %0, c7, c14, 1" : : "r"(cur) : "memory");
+        cur += 32u;
+    }
+    asm volatile ("dsb sy" : : : "memory");
+}
+
+static inline void l2_invalidate_pa(uint32_t phys_addr, uint32_t size)
+{
+#if defined(CONFIG_DIGIC_VII) || defined(CONFIG_DIGIC_VIII) || defined(CONFIG_DIGIC_X)
+    /* On R8, phys_mem (RAM, TEX=4) is Outer Non-Cacheable while remapped ROM
+     * with keep_rom_memtype=1 (TEX=5) is Outer Write-Back (PL310 L2-cached).
+     * dcache_clean_multicore() (0xC11007B0) only cleans dirty L2 lines and
+     * leaves stale clean lines in PL310 L2. Invalidate by PA (0xC1100770,
+     * same reg as R8 ROM 0xE01537DA) + cache_sync (0xC1100730) so subsequent
+     * ROM VA reads fetch the updated DRAM bytes. */
+    uint32_t cur = phys_addr & ~31u;
+    uint32_t end = phys_addr + size;
+    while (cur < end)
+    {
+        *(volatile uint32_t *)0xC1100770 = cur;
+        cur += 32u;
+    }
+    *(volatile uint32_t *)0xC1100730 = 0;
+    asm volatile ("dsb sy" : : : "memory");
+#else
+    (void)phys_addr;
+    (void)size;
+#endif
+}
+
 static int patch_memory_rom(struct patch *patch)
 {
     uint32_t cpu_id = get_cpu_id();
@@ -1192,8 +1228,11 @@ static int patch_memory_rom(struct patch *patch)
             *(uint32_t *)phys_mem = patch->new_value;
         dcache_clean((uint32_t)phys_mem, patch->size);
         dcache_clean_multicore((uint32_t)phys_mem, patch->size);
-        icache_invalidate((uint32_t)phys_mem, patch->size);
+        l2_invalidate_pa((uint32_t)phys_mem, patch->size);
+        dcache_clean_invalidate_va((uint32_t)patch->addr, patch->size);
+        icache_invalidate((uint32_t)patch->addr, patch->size);
         sei(old_int);
+        _sync_caches();
         return E_PATCH_OK;
     }
 
@@ -1464,7 +1503,10 @@ int _unpatch_memory(uint32_t _addr)
     }
     dcache_clean((uint32_t)phys_mem, p->size);
     dcache_clean_multicore((uint32_t)phys_mem, p->size);
-    icache_invalidate((uint32_t)phys_mem, p->size);
+    if (IS_ROM_PTR(_addr))
+        l2_invalidate_pa((uint32_t)phys_mem, p->size);
+    dcache_clean_invalidate_va(_addr, p->size);
+    icache_invalidate(_addr, p->size);
 
     // remove from our data structure (shift the other array items)
     for (i = i + 1; i < num_patches; i++)
@@ -1475,6 +1517,8 @@ int _unpatch_memory(uint32_t _addr)
 
 end:
     sei(old_int);
+    if (err == E_UNPATCH_OK)
+        _sync_caches();
     return err;
 }
 

@@ -542,6 +542,85 @@ void request_core_dump(int from, int size)
 extern int GetFreeMemForAllocateMemory();
 
 #ifdef CONFIG_CRASH_LOG
+#if defined(CONFIG_R8)
+static int r8_ram_ptr_ok(uint32_t p)
+{
+    return p >= 0x1000u && p < 0x40000000u && (p & 3u) == 0u;
+}
+
+static void r8_dump_dm_ring(FILE *f, const char *label, uint32_t ring)
+{
+    if (!r8_ram_ptr_ok(ring)) return;
+    uint32_t magic = *(volatile uint32_t *)ring;
+    if (magic != 0x4157554Bu)
+    {
+        my_fprintf(f, "=== %s invalid magic=0x%x ===\n", label, (unsigned)magic);
+        return;
+    }
+    for (uint32_t sub_idx = 0; sub_idx < 2u; sub_idx++)
+    {
+        uint32_t sub = ring + 8u + sub_idx * 60u;
+        uint32_t buf_ofs = *(volatile uint32_t *)(sub + 0u);
+        uint32_t cap     = *(volatile uint32_t *)(sub + 8u);
+        uint32_t start   = *(volatile uint32_t *)(sub + 12u);
+        uint32_t cnt     = *(volatile uint32_t *)(sub + 16u);
+        my_fprintf(f, "=== %s sub%d cap=%d start=%d cnt=%d ===\n",
+                   label, (int)sub_idx, (int)cap, (int)start, (int)cnt);
+        if (cap == 0u || cap > 32768u || cnt == 0u || buf_ofs >= 0x10000000u)
+            continue;
+        uint32_t base = ring + buf_ofs;
+        if (!r8_ram_ptr_ok(base) || base + cap * 80u >= 0x40000000u)
+            continue;
+        uint32_t n = cnt;
+        if (n > cap) n = cap;
+        if (n > 600u) n = 600u;
+        for (uint32_t i = cnt - n; i < cnt; i++)
+        {
+            uint32_t slot = base + ((start + i) % cap) * 80u;
+            uint32_t seq   = *(volatile uint32_t *)(slot + 0u);
+            uint32_t ts_us = *(volatile uint32_t *)(slot + 4u);
+            uint8_t  cls   = *(volatile uint8_t  *)(slot + 9u);
+            uint8_t  lvl   = *(volatile uint8_t  *)(slot + 10u);
+            char msg[72];
+            int k;
+            for (k = 0; k < 69; k++)
+            {
+                uint8_t c = *(volatile uint8_t *)(slot + 11u + (uint32_t)k);
+                if (c == 0u) break;
+                msg[k] = (c >= 0x20u && c <= 0x7Eu) ? (char)c : ' ';
+            }
+            msg[k] = '\0';
+            my_fprintf(f, "%d: %d.%03d c=%d l=%d %s\n",
+                       (int)seq, (int)(ts_us / 1000u), (int)(ts_us % 1000u),
+                       (int)cls, (int)lvl, msg);
+        }
+    }
+}
+
+static void r8_save_crash_dm_log(int log_number)
+{
+    uint32_t dm_obj = *(volatile uint32_t *)0x00004D80u;
+    if (!r8_ram_ptr_ok(dm_obj)) return;
+    *(volatile uint32_t *)(dm_obj + 12u) = 0u;
+    static char dm_filename[32];
+    snprintf(dm_filename, sizeof(dm_filename), "CRDM%02d.LOG", log_number);
+    FILE *df = FIO_CreateFile(dm_filename);
+    if (df)
+    {
+        my_fprintf(df, "dm_obj=0x%x en=%d task=0x%x isr=0x%x sub_t=%d sub_i=%d\n",
+                   (unsigned)dm_obj,
+                   (int)*(volatile uint32_t *)(dm_obj + 12u),
+                   (unsigned)*(volatile uint32_t *)(dm_obj + 16u),
+                   (unsigned)*(volatile uint32_t *)(dm_obj + 20u),
+                   (int)*(volatile uint32_t *)(dm_obj + 40u),
+                   (int)*(volatile uint32_t *)(dm_obj + 44u));
+        r8_dump_dm_ring(df, "TASK", *(volatile uint32_t *)(dm_obj + 16u));
+        r8_dump_dm_ring(df, "ISR",  *(volatile uint32_t *)(dm_obj + 20u));
+        FIO_CloseFile(df);
+    }
+}
+#endif
+
 static void save_crash_log()
 {
     static char log_filename[100];
@@ -577,6 +656,12 @@ static void save_crash_log()
 
         FIO_CloseFile(f);
     }
+
+#if defined(CONFIG_R8)
+    r8_save_crash_dm_log(log_number);
+    call("dmstop");
+    call("dumpf");
+#endif
 
     msleep(1000);
 
