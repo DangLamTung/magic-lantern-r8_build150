@@ -44,3 +44,61 @@ make -C modules/silent CROSS_COMPILE=arm-none-eabi-
 ## Installing onto an ExFAT SD Card
 
 1. Copy `platform/R8.150/build/autoexec.bin` to the SD root, `R8_150.sym` and `*.mo` (including `fsgui.mo`) to `ML/MODULES/`, fonts to `ML/FONTS/`, and `XPAN271.BMP` to `ML/CROPMKS/`.
+
+---
+
+## New since 2026-12-10 (verified on real EOS R8 `1.5.0`)
+
+### Open Gate 4K 3:2 (`3840×2560`) — including 4K50 10-bit HEVC + C-Log3
+
+`modules/ogate/` opens the sensor window to 3:2 at 2560 lines on the stock R8 mode tables
+(row 6 → slot 0, timing T2/T6, hivshd, aegrid 4000, postdev 2560, MNAV, encoder size rows, level 61,
+ring 7 / CME 10). Three presets: `Enable Open Gate (24-30p)`, `Enable Open Gate 50/60p` (8-bit) and
+`Enable OG 50/60p 10-bit` — the 10-bit preset is separate so the proven 8-bit layout is never touched.
+
+| Mode | Card file | Result |
+|---|---|---|
+| 4K50 Open Gate 8-bit H.264, `3840×2560` | `MVI_7686..7691` | 6.08 s … 13.68 s, up to 222 Mbit/s |
+| 4K25 Open Gate 10-bit HEVC 4:2:2 (C-Log3) | `MVI_7696` | 5.56 s, 194 Mbit/s |
+| **4K50 Open Gate 10-bit HEVC 4:2:2 (C-Log3)** | `MVI_7699/7700/7701` | **102.72 s** (5136 frames, 323 Mbit/s, 4.15 GB each); `MVI_7702` 28.52 s |
+
+Stock 4K50 10-bit (`3840×2160`, `MVI_7703`) vs Open Gate 10-bit 50p (`3840×2560`, `MVI_7699`):
+
+![Stock 4K50 10-bit](docs/img/og_stock_4k50_10bit_16x9.jpg) | ![Open Gate 4K50 10-bit](docs/img/og_4k50_10bit_frame.jpg)
+:---:|:---:
+
+6 s of the 10-bit 50p Open Gate clip (`MVI_7699`, 323 Mbit/s) — [MP4](docs/og_4k50_10bit_6s.mp4):
+
+![4K50 10-bit Open Gate preview](docs/og_4k50_10bit_6s.gif)
+
+**Key heap finding.** 10-bit 50p aborts at record setup when M2..M4 (13.00 / 6.75 / 0.10 MiB) are
+allocated from Heap 11 (Suite B); 8-bit is fine with Heap 11. With Ring=7 and M1 105.50 MiB the set
+is `105.50 + 13.00 + 6.75 + 0.10 = 124.85 MiB`, which needs the **166.08 MiB Suite A** (`0x80`
+template, `sA=0xe0f3fb28`, `h5s=0xa615400`, `h5u=0x7d5b000`). 10-bit then keeps M2..M4 in Heap 5,
+exactly like the working 10-bit 25p layout. Use the 10-bit preset right after a cold boot (Suite A
+is redirected only when freshly opened).
+
+Details, logs, hashes and the remaining open issue (a line artifact "vạch" reported in 10-bit 50p
+clips, not reproduced in sampled frames yet): [`docs/R8_OGATE_4K50_10BIT_STATUS.md`](docs/R8_OGATE_4K50_10BIT_STATUS.md),
+[`docs/EVIDENCE.md`](docs/EVIDENCE.md).
+
+### C-RAW (CRX) movie recording — `mlv_lite`
+
+`mlv_lite` records Canon C-RAW (CRX) 14-bit movies through the direct CRX encoder path (descriptor
+`0x58`, direct source latch, MemifWindow conversion, per-id init/free lifecycle) and writes a
+standard `.MLV`. 12-bit C-RAW is experimental (digital-gain ÷4 path, `craw.gain12`). C-RAW is
+card-bandwidth limited: 1080p 14-bit ≈ 25 fps (measured, 149 frames), 1440p 14-bit ≈ 16 fps,
+6K full sensor ≈ 3 fps (11-frame clip).
+
+1080p C-RAW frame decoded — left **154 columns** are the optical-black strip | after `craw.skip_x = 154`
+:---:|:---:
+![C-RAW 1080p OB strip](docs/img/craw_1080p_ob_strip.jpg) | ![C-RAW 1080p cropped](docs/img/craw_1080p_cropped.jpg)
+
+![C-RAW 1080p preview](docs/craw_1080p_6s.gif) — [MP4](docs/craw_1080p_6s.mp4)
+
+### Other modules
+
+- **`modules/yuvhook/`** — grain + halation film-look kernel on the YUV stream (UYVY / NV12 / NV16, opt-in NEON, budget/predictive-skip/seconds-CBR).
+- **`modules/fshook/` + `modules/fspost/`** — post-develop probe (ROM/RAM stage-table dump) and film bake hook.
+- **`modules/fsgui/`** — Film Shelf redesign: ColorChecker, GRAIN/HALATION/STRENGTH, vector scope, native film labels (`ML/FILMSIM/SHELF.DAT`), Colour Creator wheel, WB Shift.
+- **`modules/audiose/`** — sound menu rework (on-card WAV list, MAMBO.WAV); **`modules/lvlut/`** — CLog2 LUT converter; **`modules/xpan_mmu/`** — XPan MMU fix.
