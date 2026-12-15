@@ -57,10 +57,13 @@
  * No fixed window maps DRAM Ch3. The only CPU path to it is one of the 4
  * dynamic windows 12..15 (see dynwin_map() below).
  *
- * Canon's equivalents, which assert on bad input (ML's versions return 0):
- *     MemifWindow_GetIBusAddress(void *cpu)  0xe092f20c, asserts if cpu >= 0xC0000000
- *     MemifWindow_GetCpuAddress(u64 ibus)    0xe092f246, asserts if no window maps it
- *     IBus address check                     0xe0857746, "Invalid IBUS Address!!"
+ * Canon's equivalents, which assert on bad input (ML's versions return 0).
+ * Addresses below are from the 1.4.0 guide; re-checked against 1.5.0 (gang100.bin):
+ * 0xE092F20C / 0xE092F246 are BAD on 1.5.0 (no caller branches there), NOT re-located yet.
+ *     MemifWindow_GetIBusAddress(void *cpu)  0xe092f20c (1.4.0), asserts if cpu >= 0xC0000000
+ *     MemifWindow_GetCpuAddress(u64 ibus)    0xe092f246 (1.4.0), asserts if no window maps it
+ *     IBus address check  1.4.0 0xe0857746 -> 1.5.0 **0xE0858F3E** (213 callers; the
+ *                         "Invalid IBUS Address!!" string sits at 0xE0858F78, xref 0xE0858F50)
  *
  * Allocating memory "on IBus": every RscMgr pool is ordinary RAM on some
  * DRAM channel; use GetIBusAddressOfMemoryChunk() + ibus_to_cpu() (see

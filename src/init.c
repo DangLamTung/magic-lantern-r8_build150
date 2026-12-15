@@ -472,6 +472,7 @@ static void led_fade(int arg1, void * on)
 #if defined(CONFIG_R8)
 /* defined next to the assert handler below; needed earlier for the boot marker */
 static void r8_diag_log(const char *tag);
+static void r8_diag_flush(void);
 static void r8_diag_task(void *unused);
 #endif
 
@@ -480,8 +481,11 @@ static void my_big_init_task()
     _mem_init();
     _find_ml_card();
 #if defined(CONFIG_R8)
+    /* No SD write at boot any more: r8_diag_log() only appends to its RAM buffer until the
+     * delayed r8_diag_task flushes it (see r8_diag_flush). The boot marker used to be the
+     * first card write of the whole session, right inside Canon's cold-boot window. */
     r8_diag_log("BOOT");
-    task_create("r8diag", 0x1e, 0x1000, r8_diag_task, 0);
+    task_create("r8diag", 0x1c, 0x1000, r8_diag_task, 0);
 #endif
 
     /* should we require SET for loading ML, or not? */
@@ -682,35 +686,42 @@ static void r8_diag_block(char *buf, size_t size)
 static void r8_diag_task(void *unused)
 {
     (void)unused;
-    msleep(4000);
+    /* Late enough to be past Canon's cold boot (row 9 -> active happens well before this),
+     * and early enough to be useful: one marker plus the single R8DIAG.LOG write. */
+    msleep(9000);
     r8_diag_log("LATE");
+    r8_diag_flush();
 }
 
-/* Boot-time copy: written once the card is mounted, so every session leaves a
- * marker of the state Canon booted into (photo vs movie, row, patch budget). */
+/* Canon's boot window must stay free of card I/O: CRASH73/75 (2.40 s / 2.48 s) happen
+ * before the module loader even starts. Markers are therefore collected in RAM and the
+ * single R8DIAG.LOG write happens later from r8_diag_task. */
+static char r8_diag_buf[1024];
+
 static void r8_diag_log(const char *tag)
 {
-    /* FIO_CreateFileOrAppend does not append on this build (verified in QEMU:
-     * the second marker never appeared), so keep every marker in RAM and rewrite
-     * the whole file - the same pattern ogprobe uses successfully on the R8. */
-    static char buf[1024];
     char blk[256];
     char line[320];
     int n;
-    FILE *f;
-    size_t used = strlen(buf);
+    size_t used = strlen(r8_diag_buf);
 
-    if (used + sizeof(line) >= sizeof(buf)) return;
+    if (used + sizeof(line) >= sizeof(r8_diag_buf)) return;
     r8_diag_block(blk, sizeof(blk));
     n = snprintf(line, sizeof(line), "[%s] %s", tag, blk);
     if (n <= 0) return;
     if (n > (int)sizeof(line) - 1) n = (int)sizeof(line) - 1;
-    memcpy(buf + used, line, (size_t)n);
-    buf[used + (size_t)n] = '\0';
+    memcpy(r8_diag_buf + used, line, (size_t)n);
+    r8_diag_buf[used + (size_t)n] = '\0';
+}
 
+static void r8_diag_flush(void)
+{
+    FILE *f;
+    if (r8_diag_buf[0] == '\0')
+        return;
     f = FIO_CreateFile("ML/LOGS/R8DIAG.LOG");
     if (!f) return;
-    FIO_WriteFile(f, buf, (size_t)strlen(buf));
+    FIO_WriteFile(f, r8_diag_buf, strlen(r8_diag_buf));
     FIO_CloseFile(f);
 }
 
@@ -744,6 +755,9 @@ static void assert_save_crash_log(char* msg, char* file, int line, uint32_t lr)
         file = "nullptr";
 
 #if defined(CONFIG_R8)
+    uint32_t dm_obj = *(volatile uint32_t *)0x00004D80u;
+    if (dm_obj >= 0x1000u && dm_obj < 0x40000000u && (dm_obj & 3u) == 0u)
+        *(volatile uint32_t *)(dm_obj + 12u) = 0u;
     uint32_t isp_comp = *(volatile uint32_t *)0x00017960u;
     uint32_t isp_wait = *(volatile uint32_t *)0x00017968u;
     uint32_t isp_miss = isp_wait & ~isp_comp;
@@ -1000,7 +1014,21 @@ void boot_post_init_task(void)
         }
         msleep(100);
     }
-    msleep(200);
+    /* CRASH73/75 (2.40 s / 2.48 s) and CRASH60 (2.86 s) all explode BEFORE the module
+     * loader even starts (module_load_task sleeps 2 s, so .mo files are not touched until
+     * ~3.9 s). They are therefore caused by the ML *core* starting too early: at boot Canon
+     * is still in the cold-boot standby readout (row=9) when my_big_init_task begins doing
+     * SD I/O (R8DIAG.LOG, fonts, MAGIC.CFG) and spawning ~15 tasks.
+     * Wait for ImageSequence to leave row 9 (0x16D1C is GetCurrentRow's index) before the
+     * heavy init, with a hard cap so a body that never leaves row 9 still boots ML. */
+    for (int w = 0; w < 60; w++)
+    {
+        uint32_t row = *(volatile uint32_t *)(uintptr_t)0x00016D1Cu;
+        if (row != 9u)
+            break;
+        msleep(100);
+    }
+    msleep(500);
 #endif
 
     task_create("ml_init", 0x1e, 0x4000, my_big_init_task, 0 );

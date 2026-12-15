@@ -67,7 +67,6 @@ const uint32_t prop_write_allow[] =
  *   ISO/SHUTTER/APERTURE/AE   - lens_set_raw*, expo lock, ETTR/AutoExpo
  *   WB modes/kelvin/custom    - White Balance menu
  *   DRIVE                     - drive mode menu
- *   MOVIE_SOUND_RECORD        - mlv_lite H.264 proxy audio toggle
  */
 const uint32_t prop_write_allow_extra[] =
 {
