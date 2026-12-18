@@ -120,6 +120,7 @@ Film looks are applied by **Canon's own DSP** through **User Def 1** (`PROP_PC_F
 - **`fspost`** (`Film ▸ Film Post`) — *post-shot* pass on `DCIM/100CANON/IMG_xxxx.JPG`: optional 65:24 / 2.39 / 2.00 / 16:9 / 4:3 / 6:7 / 1:1 crop, film grain, CineStill-style halation, quality; writes `XP_*.JPG`, preserves the original `.JPG` and `.CR3`. Full or half resolution; `fspost.lvrun=0` by default (never decodes multi-MB JPEGs while LiveView streams).
 - **`fshook`** (`Debug ▸ fshook`) — read-only post-develop stage probe.
 - **`yuvhook`** — in-shutter grain + halation on the YUV plane (experimental, companion build; off by default).
+- **`Gyroscope investigate`** — new top-level menu from `gyro_probe` + `eislog`; see [`docs/GYROSCOPE_INVESTIGATE.md`](docs/GYROSCOPE_INVESTIGATE.md).
 
 **Status:** PF3/User Def 1 upload and LiveView switching (`VELVIA → TREX_BW → CCHROME/PORTRA4`) are verified on a real R8 (`FSGUI.LOG: ACTIVE: FJ_CLNEG rc=0`); the Film Shelf UI/Colour Creator are verified in QEMU (`tools/shelf_art/screens/` in the companion tree); `fspost`/`yuvhook` are optional experimental paths. **Picture Styles affect JPEG + LiveView + non-log video — not RAW/CRX** (for RAW use the post-LUTs or grade in post).
 
@@ -290,6 +291,8 @@ Full details: **[docs/REALTIME_LUT_CLOG2.md](docs/REALTIME_LUT_CLOG2.md)** · co
 | `fsgui` | `Film` | Film Shelf, Colour Creator, WB Shift, grain/halation bridge, Look tools | ✅ PF3 on R8; UI QEMU-verified |
 | `fspost` | `Film` | Post-shot JPEG crop (7 ratios) + film grain + halation (`XP_*.JPG`); preserves originals | 🧪 optional, safe default (`lvrun=0`) |
 | `fshook` | `Debug` | Read-only post-develop stage-table / RAM probe → `ML/LOGS/FSHOOK.LOG` | 🧪 probe |
+| `gyro_probe` (`gyroprb`) | `Gyroscope investigate` | IMU snapshot/sample, `Sync` (IMU + SensorDriverState + REC), Canon GyroRec trigger | 🧪 probe |
+| `eislog` | `Gyroscope investigate` | EIS `EISSyncTimer0/1` hook logger + gate/EISCtrl/phase state → `EISLOG.CSV`, `EISSTATE.CSV` | 🧪 probe |
 | `xpan_mmu` | `Film` | Native multi-aspect stills + native LiveView letterbox | ✅ 65:24, 2.39, 2.35 on R8 |
 | `ogate` | `Movie` | Open Gate 4K 3:2 + widescreen presets, 8-bit/10-bit, playback fixes | ✅ (see above) |
 | `lvlut` | `Movie` | Realtime 3D LUT (Lucky cube), `.cube` conversion, CLog2 tone/profile path | ✅ LUT apply; 🧪 CLog2 |
@@ -298,6 +301,7 @@ Full details: **[docs/REALTIME_LUT_CLOG2.md](docs/REALTIME_LUT_CLOG2.md)** · co
 | `ogprobe` | `Debug` | CRX/algsmgr probes, state dumps, CLog tone-table hook (`TONE_LIVE.BIN`) | 🧪 developer |
 | `craw_rec` | — | Early C-RAW container/encoder prototype (superseded by `mlv_lite` + `craw_crx`) | 🧪 legacy |
 | `mvtest`, `mmutest`, `crop_rec`, `selftest`, `bench`, … | — | Bench, MMU and regression helpers from ML | 🧪 dev |
+| **`gyro_probe` + `eislog`** | **`Gyroscope investigate`** | Gyro/IMU/EIS investigation menu: snapshot/sample, Sync capture, EIS timer logger, gate/EISCtrl state | 🧪 dev |
 
 ---
 
@@ -314,7 +318,7 @@ export PATH="/path/to/arm-gnu-toolchain-13.3.../bin:$PATH"
 make -C platform/R8.150 CROSS_COMPILE=arm-none-eabi- autoexec.bin
 
 # modules (each links against R8_150.sym; build the ones you need)
-for m in fsgui fspost fshook lvlut ogate xpan_mmu ogprobe audiose raw_video/mlv_lite; do
+for m in fsgui fspost fshook lvlut ogate xpan_mmu ogprobe audiose gyro_probe eislog raw_video/mlv_lite; do
   make -C modules/$m CROSS_COMPILE=arm-none-eabi- || break
 done
 ```

@@ -58,7 +58,9 @@ ML_MODULES = \
     fsgui \
     audiose \
     xpan_mmu \
-    batt_v
+    batt_v \
+    gyro_probe \
+    eislog
 
 .PHONY: clean $(BUILD_DIR)
 
