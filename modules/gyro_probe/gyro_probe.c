@@ -97,7 +97,8 @@ static CONFIG_INT("gyro_probe.div",  gp_div,  2);     /* Canon GyroRec freqdiv  
 static CONFIG_INT("gyro_probe.flag", gp_flag, 1);     /* Canon GyroRec SH flag   */
 static CONFIG_INT("gyro_probe.sync_us", gp_sync_us, 125); /* HPTimer IMU sample period (us) */
 static CONFIG_INT("gyro_probe.sync_sensor", gp_sync_sensor, 1); /* 1 = SensorDriverState spy (true HW readout events); 0 = skip */
-static CONFIG_INT("gyro_probe.sync_eis", gp_sync_eis, 1);       /* 1 = capture EIS timer callbacks (EISSyncTimer0/1) */
+static CONFIG_INT("gyro_probe.sync_eis", gp_sync_eis, 0);       /* 1 = capture EIS timer callbacks (EISSyncTimer0/1) */
+static CONFIG_INT("gyro_probe.force_eis", gp_force_eis, 0);     /* 1 = force EIS timers on (gate=0 + EIS start) without Digital IS output; sync only */
 
 static int logf_append(const char *path, const char *text)
 {
@@ -391,7 +392,7 @@ static volatile uint32_t sync_sens_n;
 #define EIS_STATE_ADDR  0x0000502Cu
 #define EIS_PHASE_OFF   0x74u
 #define EIS_SLICE_ADDR  0xD9005068u
-#define SYNC_EIS_MAX    8192u
+#define SYNC_EIS_MAX    32768u
 
 struct sync_eis {
     uint32_t t_us;
@@ -756,8 +757,17 @@ static void gyro_sync_start(void *priv, int delta)
     sync_done = 0;
     sync_t0 = get_us_clock();
     sync_active = 1;
-    gp_logf("SYNC start: EIS hook rc=%d, sensor=%d, eis=%d, sync_us=%d\n",
-            (int)eis_hook_rc, (int)gp_sync_sensor, (int)gp_sync_eis, (int)gp_sync_us);
+    gp_logf("SYNC start: EIS hook rc=%d, sensor=%d, eis=%d, sync_us=%d, force_eis=%d\n",
+            (int)eis_hook_rc, (int)gp_sync_sensor, (int)gp_sync_eis, (int)gp_sync_us, (int)gp_force_eis);
+    if (gp_force_eis && gp_sync_eis)
+    {
+        /* Sync from the Digital-IS timer without Digital-IS output: clear the EIS gate
+         * then invoke the registered EIS start callback (0xE0A0E932, Thumb 0xE0A0E933).
+         * Output/crop side effects are not yet proven neutral on body - test first. */
+        *(volatile uint32_t *)(uintptr_t)0x51D8u = 0;
+        ((void (*)(uint32_t, uint32_t))(uintptr_t)0xE0A0E933u)(0, 0);
+        gp_logf("SYNC force EIS: gate 0x51D8=0; EIS start 0xE0A0E933(0,0) called\n");
+    }
     int spi = sensor_install();     /* true hardware (5,9)/(5,10) events if possible */
     if (!spi)
         ml_lv_tick_start();         /* fallback: R8 software CBR_VSYNC tick */
@@ -952,6 +962,7 @@ MODULE_CONFIGS_START()
     MODULE_CONFIG(gp_sync_us)
     MODULE_CONFIG(gp_sync_sensor)
     MODULE_CONFIG(gp_sync_eis)
+    MODULE_CONFIG(gp_force_eis)
 MODULE_CONFIGS_END()
 
 MODULE_CBRS_START()

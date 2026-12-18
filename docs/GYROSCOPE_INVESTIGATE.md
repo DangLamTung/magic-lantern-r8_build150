@@ -38,7 +38,26 @@ Copy `modules/gyro_probe/build/gyroprb.mo` and `modules/eislog/build/eislog.mo` 
   requires a body run. See the companion repo's `analysis/DIGITAL_IS_PATH.md` /
   `EIS_TIMER_HOOK.md` for the ROM trace and open items.
 
-## Open Gate / no Digital IS (the Gyroflow path)
+## EIS timer sync (sync from Digital IS, no Digital IS output)
+
+This is the path when you want the **EIS timer sync** (not `SensorDriverState`):
+
+1. **One EIS hook owner**: disable `eislog` (`ML/SETTINGS/eislog.en` off / empty) when
+   `gyro_probe.sync_eis=1`; both install the same `EISSyncTimer0/1` patch, only the first wins.
+2. Set `gyro_probe` config: `gyro_probe.sync_eis=1`, `gyro_probe.force_eis=1`,
+   `gyro_probe.sync_sensor=0` (no SensorDriverState spy). `force_eis` clears gate
+   `0x51D8=0` and calls EIS start `0xE0A0E933(0,0)` at `Sync: start`.
+3. `Gyroscope investigate ▸ Sync: start` → record (Open Gate / Digital IS **Off**) →
+   `Sync: stop & dump` → `SYNC.LOG` has `EIS` rows (4 phases/frame, b=1/6/7/11) + `REC`.
+4. Host: `python3 scripts/gyro_to_mp4.py --video OG.mp4 --sync SYNC.LOG --sync-mode eis
+   --sync-imu phase --gyro-scale <scale> --out OG_gyro.mp4 --sidecar`.
+   EIS mode derives `readout=(t11-t1)*11/10` and `start=t1-readout/11` from the EIS
+   phase rows; no SENS. `EISLOG.CSV` works too with `--sync-first-frame 0`.
+5. EIS rings: `SYNC_EIS_MAX=32768` (gyro_probe), `EISLOG_MAX=32768`; fits 102 s @50p.
+6. **Not yet body-verified**: actual phase/slice row order, forced-EIS output/crop
+   neutrality (frames unchanged), Open Gate EIS readout vs T6, EIS start args. Test first.
+
+## Open Gate / no Digital IS via SensorDriverState (older path; not EIS sync)
 
 - **Do not enable Digital IS**; `gyro_probe` (`Sync: start`) installs the `SensorDriverState`
   spy and logs **4 hardware readout events/frame** `(5,9),(5,13),(5,14),(5,10)` with a gyro

@@ -38,7 +38,7 @@
 #define EIS_PHASE_OFF   0x74u
 #define EIS_SLICE_ADDR  0xD9005068u
 #define EIS_GYRO_BASE   0xD9005000u
-#define EISLOG_MAX      16384u
+#define EISLOG_MAX      32768u
 #define EISSTATE_MAX    256u
 #define GATE_ADDR       0x51D8u   /* [0x5194+0x44] = EIS timer gate */
 #define EISCTRL_ADDR    0x527Cu   /* [0x5214+0x68] = PROP_ELECTRIC_IS EISCtrl */
@@ -329,7 +329,7 @@ static unsigned int eis_cbr(unsigned int ctx)
     /* experimental only: pretend IS is active, then invoke the registered EIS
      * start callback ourselves (no SetImageStabilizeMovieMode/property change). */
     *(volatile uint32_t *)(uintptr_t)0x51D8u = 0;
-    ((void (*)(uint32_t))(uintptr_t)0xE0A0E933u)(0);
+    ((void (*)(uint32_t, uint32_t))(uintptr_t)0xE0A0E933u)(0, 0);
     return 0;
 }
 
@@ -349,7 +349,7 @@ static struct menu_entry eislog_menu[] = {
 
 static unsigned int eislog_init(void)
 {
-    menu_add("Gyroscope investigate", eislog_menu, COUNT(eislog_menu));
+    menu_add("Debug", eislog_menu, COUNT(eislog_menu));
     hook_install();      /* LV is off at module load; patch EISSyncTimer0/1 once */
     return 0;
 }
