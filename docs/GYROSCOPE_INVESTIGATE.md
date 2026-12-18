@@ -38,6 +38,25 @@ Copy `modules/gyro_probe/build/gyroprb.mo` and `modules/eislog/build/eislog.mo` 
   requires a body run. See the companion repo's `analysis/DIGITAL_IS_PATH.md` /
   `EIS_TIMER_HOOK.md` for the ROM trace and open items.
 
+## Open Gate / no Digital IS (the Gyroflow path)
+
+- **Do not enable Digital IS**; `gyro_probe` (`Sync: start`) installs the `SensorDriverState`
+  spy and logs **4 hardware readout events/frame** `(5,9),(5,13),(5,14),(5,10)` with a gyro
+  snapshot and timestamp at each: `SENS,t_us,old,input,new,gx,gy,gz`.
+- `SENS` ring is **32768 rows** = 8192 frames (163 s @50p; Open Gate 4K50 10-bit 102.72 s =
+  5136 frames fits). `gyro_probe.sync_eis=0` by default so `eislog` owns the EIS timers; no
+  EIS timer is needed for this path.
+- In the companion repo, `python3 scripts/gyro_to_mp4.py --video OG.mp4 --sync SYNC.LOG
+  --sync-imu phase --gyro-scale <scale> --out OG_gyro.mp4` builds the IMU from those 4
+  phase snapshots/frame (`--gyro` not needed; `--sync-imu stream` remains for continuous
+  8 kHz IMU). Frame start/end and readout come from `(5,9)/(5,10)`; no LED/camera-clock
+  anchor; no EIS timer. Readout is measured per mode (Open Gate 3:2 25p 18.281 ms,
+  50p 10-bit 13.000 ms; override with `--readout-ms` if the measured Δ differs from T6).
+- Synthetic verification (no body yet): OG 3:2 25p and 50p HEVC 10-bit 4:2:2 3840×2560,
+  4 samples/frame, readout measured, all `gyro_to_mp4.py` checks passed. On body still
+  verify: `(5,13)/(5,14)` fractions vs EIS b=1/6/7/11, SensorDriverState readout Δ vs T6,
+  and Gyroflow result at 100/200 Hz phase sampling.
+
 ## Outputs
 
 - `gyroprb`: `ML/LOGS/GYRO_PROBE.CSV`, `GYRO_PROBE.LOG`, `ISBLK.BIN`; `Sync` → `GYRO_SYNC.CSV`

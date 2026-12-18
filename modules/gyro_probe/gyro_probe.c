@@ -97,7 +97,7 @@ static CONFIG_INT("gyro_probe.div",  gp_div,  2);     /* Canon GyroRec freqdiv  
 static CONFIG_INT("gyro_probe.flag", gp_flag, 1);     /* Canon GyroRec SH flag   */
 static CONFIG_INT("gyro_probe.sync_us", gp_sync_us, 125); /* HPTimer IMU sample period (us) */
 static CONFIG_INT("gyro_probe.sync_sensor", gp_sync_sensor, 1); /* 1 = SensorDriverState spy (true HW readout events); 0 = skip */
-static CONFIG_INT("gyro_probe.sync_eis", gp_sync_eis, 0);       /* 1 = capture EIS timer callbacks (EISSyncTimer0/1) */
+static CONFIG_INT("gyro_probe.sync_eis", gp_sync_eis, 1);       /* 1 = capture EIS timer callbacks (EISSyncTimer0/1) */
 
 static int logf_append(const char *path, const char *text)
 {
@@ -340,7 +340,7 @@ static void gyro_canon_accel(void *p, int d) { (void)p; (void)d; gyro_canon_star
 #define SYNC_IMU_MAX     120000u   /* change samples; 16 B each = 1.92 MB */
 #define SYNC_VSYNC_MAX   6000u     /* 2 min at 50 fps */
 #define SYNC_REC_MAX     4096u
-#define SYNC_SENS_MAX    4096u
+#define SYNC_SENS_MAX    32768u
 
 /* R8 SensorDriverState: global at 0x16030 -> struct state_object (see
  * platform/R8.150/include/platform/state-object.h).  Every sensor frame was
@@ -925,8 +925,8 @@ static struct menu_entry gyro_menu[] = {
 
 static unsigned int gyro_init(void)
 {
-    menu_add("Gyroscope investigate", gyro_menu, COUNT(gyro_menu));
-    if (gp_sync_eis) eis_hook_install();     /* EIS logger module owns EIS timers by default */
+    menu_add("Debug", gyro_menu, COUNT(gyro_menu));
+    eis_hook_install();     /* LV is off at module load; patch EISSyncTimer0/1 once */
     /* No FIO in MODULE_INIT: the R8 sensor-driver boot race (SensorDriverState.c:2858)
      * is triggered even by a file-size probe.  Log files are written only from
      * explicit menu actions. */
