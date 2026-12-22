@@ -1,10 +1,12 @@
-OG probe (read only)
-====================
+OG probe
+========
 
-Dumps the R8 1.5.0 Prima::SensorDriverState state to ML/LOGS/OGPROBE.LOG:
-the 0x16030 global block, the three state-transition trace rings, the 0x28
-entry pointer, and the ImgSche state words. It never writes Canon memory.
+Developer probes for the EOS R8
 
 :Author: qemu-r8 project
 :License: GPL
-:Summary: Read-only SensorDriverState / Open Gate probe
+:Summary: Sensor, encoder and property dumps for R8 1.5.0 development
+
+Writes ``ML/LOGS/OGPROBE.LOG``. Most entries only read. Two do not:
+``CRX algsmgr probe`` runs one encode, and ``Prop write test`` changes a Canon
+setting and puts it back. Not needed for normal use.

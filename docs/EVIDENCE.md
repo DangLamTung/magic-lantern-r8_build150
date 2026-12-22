@@ -1,7 +1,7 @@
 # Evidence & how to verify
 
 Everything below was produced on a real **Canon EOS R8**, firmware **`1.5.0`** (ROM `gang100.bin`),
-with the Magic Lantern port in this repository (`ml_build_r8_150/`, `ogate` + `mlv_lite`). Raw
+with the Magic Lantern port in this repository (`ogate` + `mlv_lite`). Raw
 recordings and card logs are camera media and are **not committed**; hashes and the relevant log
 lines are kept here so anyone with the media/logs can verify the derived files in `docs/`.
 
@@ -64,13 +64,12 @@ HEAP ST1 r=2 ... refA=1 refB=0 sA=e0f3fb28 sB=0 ... h11=FREED
 
 Reading it: `sA=e0f3fb28` is the `0x80` Suite-A template (instead of `e0f3f7c8`), `h5s=a615400`
 = **166.08 MiB** Heap 5 (instead of `6a93c00` = 106.58 MiB), `h5u=7d5b000` = 125.35 MiB =
-M1 105.00 + M2 13.00 + M3 6.75 + M4 0.10 MiB all in Heap 5; `h11=FREED` and `refB=0` show Suite B
+M1 105.50 + M2 13.00 + M3 6.75 + M4 0.10 MiB all in Heap 5; `h11=FREED` and `refB=0` show Suite B
 closed on each stop.
 (The `encpool` verify line prints `stock` and the apply line prints `ring=5/cme=10` for this preset:
-both are stale labels in `ogate.c`, not the actual values — see `analysis/R8_OGATE_4K50_10BIT_STATUS.md` §5.)
+both were wrong labels in that build of `ogate.c`, corrected since; the values above are the real ones.)
 
-Decoder data (R8 readout/encoder tables): `analysis/R8_OGATE_4K50_10BIT_STATUS.md`,
-`analysis/CLAUDE_REVIEW_SA80.md`.
+Memory layout and known issues: [OPEN_GATE.md](OPEN_GATE.md).
 
 ## 4. Derived media committed in `docs/`
 

@@ -1348,7 +1348,7 @@ static int gate_timecode(struct sync_anchor_info *out, const struct mp4_info *mi
     if (gp_anchor_shift < -2 || gp_anchor_shift > 2)
         return raw_because(out, "anchor_shift=%d out of range", gp_anchor_shift);
     out->tmcd0 = tc0;
-    /* 4K25 only (gate_mode).  -1 is provisional: one clip, see the guide. */
+    /* 4K25 only (gate_mode).  -1 is provisional: one clip, see docs/GYRO.md. */
     out->vt0 = (int32_t)tc0 - off + gp_anchor_shift;
     return 1;
 }
