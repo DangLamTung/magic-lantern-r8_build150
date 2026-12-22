@@ -679,6 +679,11 @@ static void lut_revert_priv(void *priv, int delta)
         NotifyBox(2500, "LUT not applied");
         return;
     }
+    if (RECORDING)
+    {
+        NotifyBox(3000, "LUT: stop recording first");
+        return;
+    }
     {
         int failed = 0;
         for (i = lut_chunk_count - 1; i >= 0; i--)
@@ -888,6 +893,11 @@ static void lut_tone_revert_priv(void *priv, int delta)
     if (!tone_backup)
     {
         NotifyBox(2500, "Tone curve not applied");
+        return;
+    }
+    if (RECORDING)
+    {
+        NotifyBox(3000, "Tone curve: stop recording first");
         return;
     }
     if (memcmp((const void *)(uintptr_t)tone_addr_live, lut_tone_table, TONE_BYTES) != 0)
@@ -1110,5 +1120,6 @@ MODULE_CONFIGS_START()
     MODULE_CONFIG(lut_cubes_all)
     MODULE_CONFIG(lut_file_sel)
     MODULE_CONFIG(lut_tone_addr)
+    MODULE_CONFIG(lut_tone_expert)
     MODULE_CONFIG(lut_log_on)
 MODULE_CONFIGS_END()
