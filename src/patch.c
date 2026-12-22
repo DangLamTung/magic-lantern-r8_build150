@@ -57,17 +57,11 @@ char *error_msg(int err)
 
 int is_patch_still_applied(struct patch *p)
 {
-    uint32_t current = read_value(p->addr, p->is_instruction);
-    uint32_t patched = 0;
+    // long patches (D678X only) are compared in full, not just the first word
     if (p->size > 4)
-    {
-        patched = *(uint32_t *)(p->new_values);
-    }
-    else
-    {
-        patched = p->new_value;
-    }
-    return (current == patched);
+        return memcmp(p->addr, p->new_values, p->size) == 0;
+
+    return read_value(p->addr, p->is_instruction) == p->new_value;
 }
 
 // Given an array of patch structs, and a count of elements in
@@ -195,7 +189,16 @@ int apply_patches(struct patch *patches, uint32_t count)
         /* checks done, backups saved, now patch */
         err = apply_patch(&(patches[c]));
         if (err)
+        {
+            // not recorded, so _unpatch_memory() will never free this
+            if (patches[c].size > 4)
+            {
+                free(new_patch->new_values);
+                new_patch->new_values = NULL;
+                new_patch->old_values = NULL;
+            }
             goto end;
+        }
 
         /* RAM instructions are patched in RAM (to minimize collisions and only lock down the cache when needed),
          * but we need to clear the cache and re-apply any existing ROM patches */
@@ -217,10 +220,13 @@ end:
         puts(last_error);
 
         // undo any prior patches, we want all or none to be applied,
-        // so state is consistent.
-        for (uint32_t c = 0; c < count; c++)
+        // so state is consistent. Only the ones this call applied: patch c
+        // failed and wasn't recorded, and it or a later one may be at an
+        // address that somebody else has patched. Last one first, in case
+        // they overlap.
+        for (uint32_t i = c; i > 0; i--)
         {
-            unpatch_memory((uint32_t)(patches[c].addr));
+            unpatch_memory((uint32_t)(patches[i - 1].addr));
         }
     }
     sei(old_int);

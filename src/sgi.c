@@ -50,14 +50,16 @@ int register_sgi_handler(void (*handler_func)(void))
     }
     //uart_printf("Found unused handler: %d\n", i);
 
+    // No free slot, or only slot 0, which callers can't tell from "none".
+    // Don't write in either case: index -1 is outside the table.
+    if (i <= 0)
+        return -1;
+
     // write in ours
     //uart_printf("Handler: 0x%x\n", (uint32_t)handler_func);
     sgi_handlers[i].handler_func = handler_func;
 
-    // return interrupt number we registered, or error
-    if (i > 0)
-        return i;
-    return -1;
+    return i; // interrupt number we registered
 }
 
 #if defined(CONFIG_DUAL_CORE) && defined(CONFIG_MMU_REMAP)
