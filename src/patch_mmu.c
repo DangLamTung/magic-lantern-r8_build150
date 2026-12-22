@@ -1214,6 +1214,13 @@ static int patch_memory_rom(struct patch *patch)
     if (patch->size < 4)
         return E_PATCH_TOO_SMALL;
 
+    // A patch across a 64kB boundary isn't supported: the next ROM page has its
+    // own backing RAM, elsewhere. find_L2_for_patch() refuses it too, but the
+    // fast path below doesn't get there, and would write past the end of
+    // the backing page.
+    if (patch->size > MMU_PAGE_SIZE - ((uint32_t)patch->addr & (MMU_PAGE_SIZE - 1)))
+        return E_PATCH_BAD_MMU_PAGE;
+
     /* Fast path: if this 64kB ROM page is ALREADY remapped to RAM, no MMU
      * table entry changes. Write directly to the backing RAM and clean the
      * affected cache line — identical to _unpatch_memory(), avoiding repeated
