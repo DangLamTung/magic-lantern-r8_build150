@@ -699,6 +699,22 @@ static int ogate_apply_cells(const struct og_ae_cell *cells, int count,
                              int *rc_res_out, int is_insn);
 static void ogate_unpatch_addrs(const uint32_t *addrs, int n);
 
+/* A patch that can't be removed stays in the ROM copy: count it, so that the
+ * revert doesn't claim to be complete. */
+static int og_unpatch_failed;
+
+static void ogate_unpatch(uintptr_t addr) {
+  char b[80];
+  int rc = unpatch_memory(addr);
+
+  if (rc == E_UNPATCH_OK)
+    return;
+  og_unpatch_failed++;
+  snprintf(b, sizeof(b), "unpatch @0x%08X FAILED rc=0x%x\n", (unsigned)addr,
+           (unsigned)rc);
+  ogate_log(b);
+}
+
 #define OG_TBL_BASE 0xE1F80BACu
 #define OG_TBL_STRIDE 20u
 #define OG_TBL_FIRST 7 /* first 3840x2160 record */
@@ -2918,7 +2934,7 @@ static int ogate_apply_cells(const struct og_ae_cell *cells, int count,
 static void ogate_unpatch_addrs(const uint32_t *addrs, int n) {
   int i;
   for (i = n - 1; i >= 0; i--)
-    unpatch_memory((uintptr_t)addrs[i]);
+    ogate_unpatch((uintptr_t)addrs[i]);
 }
 
 static void ogate_apply_lit_patch(uint32_t lit_addr, uint32_t stock,
@@ -4141,7 +4157,7 @@ static void ogate_sapinout_apply(void *priv, int delta) {
   ogate_apply_lit_patch(OG_SAPIO1_LIT, OG_SAPIO1_TBL, base_dst1,
                         "ogate SapInOut tbl1 3:2", "sapio1", &applied1);
   if (!applied1) {
-    unpatch_memory((uintptr_t)OG_SAPIO_LIT);
+    ogate_unpatch((uintptr_t)OG_SAPIO_LIT);
     return;
   }
   og_sapio_applied = 1;
@@ -4302,20 +4318,20 @@ static void ogate_sblob_rollback(int did_imgh, int did_ae, int did_timing,
     og_cshd_applied = 0;
   }
   if (did_shditg) {
-    unpatch_memory((uintptr_t)OG_SHDITG_LIT);
+    ogate_unpatch((uintptr_t)OG_SHDITG_LIT);
     og_shditg_applied = 0;
   }
   if (did_obi) {
-    unpatch_memory((uintptr_t)OG_OBI_LIT);
+    ogate_unpatch((uintptr_t)OG_OBI_LIT);
     og_obi_applied = 0;
   }
   if (did_sapio) {
-    unpatch_memory((uintptr_t)OG_SAPIO1_LIT);
-    unpatch_memory((uintptr_t)OG_SAPIO_LIT);
+    ogate_unpatch((uintptr_t)OG_SAPIO1_LIT);
+    ogate_unpatch((uintptr_t)OG_SAPIO_LIT);
     og_sapio_applied = 0;
   }
   if (did_mvraw) {
-    unpatch_memory((uintptr_t)OG_MVRAW_LIT);
+    ogate_unpatch((uintptr_t)OG_MVRAW_LIT);
     og_mvraw_applied = 0;
   }
   if (did_sapall) {
@@ -4340,8 +4356,8 @@ static void ogate_sblob_rollback(int did_imgh, int did_ae, int did_timing,
     og_ae_applied = 0;
   }
   if (did_imgh) {
-    unpatch_memory((uintptr_t)OG_IMGH_COL6_ADDR);
-    unpatch_memory((uintptr_t)OG_IMGH_COL13_ADDR);
+    ogate_unpatch((uintptr_t)OG_IMGH_COL6_ADDR);
+    ogate_unpatch((uintptr_t)OG_IMGH_COL13_ADDR);
     og_imgh_applied = 0;
   }
 }
@@ -6563,6 +6579,8 @@ static void ogate_revert_impl(int force_ram) {
     return;
   }
 
+  og_unpatch_failed = 0;
+
   /* Disarm pending apply & 1 Hz / REC re-patch FIRST so CBRs cannot
    * re-dirty RAM mid-revert. */
   og_sblob_pending = 0;
@@ -6586,9 +6604,9 @@ static void ogate_revert_impl(int force_ram) {
   }
 
   if (og_pbidx_applied) {
-    unpatch_memory((uintptr_t)OG_PB_SIZEIDX_ADDR);
-    unpatch_memory((uintptr_t)OG_PB_COMPATI_OK_ADDR);
-    unpatch_memory((uintptr_t)OG_PB_SZIDX2_ADDR);
+    ogate_unpatch((uintptr_t)OG_PB_SIZEIDX_ADDR);
+    ogate_unpatch((uintptr_t)OG_PB_COMPATI_OK_ADDR);
+    ogate_unpatch((uintptr_t)OG_PB_SZIDX2_ADDR);
     og_pbidx_applied = 0;
     snprintf(b, sizeof(b), "revert pbidx now=0x%08X\n",
              (unsigned)*(volatile uint32_t *)(uintptr_t)OG_PB_SIZEIDX_ADDR);
@@ -6597,7 +6615,7 @@ static void ogate_revert_impl(int force_ram) {
   }
 
   if (og_enccls_applied) {
-    unpatch_memory((uintptr_t)OG_ENC_CLASS_ADDR);
+    ogate_unpatch((uintptr_t)OG_ENC_CLASS_ADDR);
     og_enccls_applied = 0;
     snprintf(b, sizeof(b), "revert enccls now=0x%08X\n",
              (unsigned)*(volatile uint32_t *)(uintptr_t)OG_ENC_CLASS_ADDR);
@@ -6605,8 +6623,8 @@ static void ogate_revert_impl(int force_ram) {
     ok++;
   }
   if (og_imgh_applied) {
-    unpatch_memory((uintptr_t)OG_IMGH_COL6_ADDR);
-    unpatch_memory((uintptr_t)OG_IMGH_COL13_ADDR);
+    ogate_unpatch((uintptr_t)OG_IMGH_COL6_ADDR);
+    ogate_unpatch((uintptr_t)OG_IMGH_COL13_ADDR);
     og_imgh_applied = 0;
     snprintf(b, sizeof(b), "revert imgsize now: 0x%08X 0x%08X\n",
              (unsigned)*(volatile uint32_t *)(uintptr_t)OG_IMGH_COL6_ADDR,
@@ -6639,15 +6657,15 @@ static void ogate_revert_impl(int force_ram) {
     int i;
     for (i = 0; i < (int)OG_ENC_N; i++) {
       uint32_t rec = OG_ENC_TBL + (uint32_t)i * OG_ENC_REC;
-      unpatch_memory((uintptr_t)(rec + OG_ENC_LEVEL_OFS));
+      ogate_unpatch((uintptr_t)(rec + OG_ENC_LEVEL_OFS));
     }
     og_lvl_applied = 0;
     ogate_log("revert enclevel done\n");
     ok++;
   }
   if (og_senwin_applied) {
-    unpatch_memory((uintptr_t)OG_SENWIN_W1_ADDR);
-    unpatch_memory((uintptr_t)OG_SENWIN_W2_ADDR);
+    ogate_unpatch((uintptr_t)OG_SENWIN_W1_ADDR);
+    ogate_unpatch((uintptr_t)OG_SENWIN_W2_ADDR);
     og_senwin_applied = 0;
     snprintf(b, sizeof(b), "revert senwin now: 0x%08X 0x%08X\n",
              (unsigned)*(volatile uint32_t *)(uintptr_t)OG_SENWIN_W1_ADDR,
@@ -6656,7 +6674,7 @@ static void ogate_revert_impl(int force_ram) {
     ok++;
   }
   if (og_applied) {
-    unpatch_memory((uintptr_t)OG_INSN_ADDR);
+    ogate_unpatch((uintptr_t)OG_INSN_ADDR);
     og_applied = 0;
     ok++;
     snprintf(b, sizeof(b),
@@ -6675,29 +6693,29 @@ static void ogate_revert_impl(int force_ram) {
   }
 
   if (og_shditg_applied) {
-    unpatch_memory((uintptr_t)OG_SHDITG_LIT);
+    ogate_unpatch((uintptr_t)OG_SHDITG_LIT);
     og_shditg_applied = 0;
     ogate_log("revert shditg done\n");
     ok++;
   }
 
   if (og_obi_applied) {
-    unpatch_memory((uintptr_t)OG_OBI_LIT);
+    ogate_unpatch((uintptr_t)OG_OBI_LIT);
     og_obi_applied = 0;
     ogate_log("revert obi done\n");
     ok++;
   }
 
   if (og_sapio_applied) {
-    unpatch_memory((uintptr_t)OG_SAPIO1_LIT);
-    unpatch_memory((uintptr_t)OG_SAPIO_LIT);
+    ogate_unpatch((uintptr_t)OG_SAPIO1_LIT);
+    ogate_unpatch((uintptr_t)OG_SAPIO_LIT);
     og_sapio_applied = 0;
     ogate_log("revert sapio done\n");
     ok++;
   }
 
   if (og_mvraw_applied) {
-    unpatch_memory((uintptr_t)OG_MVRAW_LIT);
+    ogate_unpatch((uintptr_t)OG_MVRAW_LIT);
     og_mvraw_applied = 0;
     ogate_log("revert mvraw done\n");
     ok++;
@@ -6778,47 +6796,47 @@ static void ogate_revert_impl(int force_ram) {
   }
 
   if (og_orcadisp_applied) {
-    unpatch_memory((uintptr_t)OG_ORCADISP_1_ADDR);
-    unpatch_memory((uintptr_t)OG_ORCADISP_2_ADDR);
+    ogate_unpatch((uintptr_t)OG_ORCADISP_1_ADDR);
+    ogate_unpatch((uintptr_t)OG_ORCADISP_2_ADDR);
     og_orcadisp_applied = 0;
     ogate_log("revert orcadisp done\n");
     ok++;
   }
 
   if (og_orcactrl_applied) {
-    unpatch_memory((uintptr_t)OG_ORCAC_TBB);
-    unpatch_memory((uintptr_t)OG_ORCAC_C20);
-    unpatch_memory((uintptr_t)OG_ORCAC_C24);
-    unpatch_memory((uintptr_t)OG_ORCAC_C28);
-    unpatch_memory((uintptr_t)OG_ORCAC_C2C);
-    unpatch_memory((uintptr_t)OG_MOVREC1_H);
-    unpatch_memory((uintptr_t)OG_MOVREC2_LO);
-    unpatch_memory((uintptr_t)OG_MOVREC2_HI);
+    ogate_unpatch((uintptr_t)OG_ORCAC_TBB);
+    ogate_unpatch((uintptr_t)OG_ORCAC_C20);
+    ogate_unpatch((uintptr_t)OG_ORCAC_C24);
+    ogate_unpatch((uintptr_t)OG_ORCAC_C28);
+    ogate_unpatch((uintptr_t)OG_ORCAC_C2C);
+    ogate_unpatch((uintptr_t)OG_MOVREC1_H);
+    ogate_unpatch((uintptr_t)OG_MOVREC2_LO);
+    ogate_unpatch((uintptr_t)OG_MOVREC2_HI);
     og_orcactrl_applied = 0;
     ogate_log("revert orcactrl done\n");
     ok++;
   }
 
   if (og_orcap_applied) {
-    unpatch_memory((uintptr_t)OG_ORCAP_H);
+    ogate_unpatch((uintptr_t)OG_ORCAP_H);
     og_orcap_applied = 0;
     ogate_log("revert orcaparam done\n");
     ok++;
   }
 
   if (og_devpath_applied) {
-    unpatch_memory((uintptr_t)OG_DEVPATH_LIT0);
-    unpatch_memory((uintptr_t)OG_DEVPATH_LIT1);
-    unpatch_memory((uintptr_t)OG_DEVPATH_LIT2);
-    unpatch_memory((uintptr_t)OG_DEVPATH_LIT3);
+    ogate_unpatch((uintptr_t)OG_DEVPATH_LIT0);
+    ogate_unpatch((uintptr_t)OG_DEVPATH_LIT1);
+    ogate_unpatch((uintptr_t)OG_DEVPATH_LIT2);
+    ogate_unpatch((uintptr_t)OG_DEVPATH_LIT3);
     og_devpath_applied = 0;
     ogate_log("revert devpath done\n");
     ok++;
   }
 
   if (og_scaler_applied) {
-    unpatch_memory((uintptr_t)OG_DEV_LIT);
-    unpatch_memory((uintptr_t)OG_MD_LIT);
+    ogate_unpatch((uintptr_t)OG_DEV_LIT);
+    ogate_unpatch((uintptr_t)OG_MD_LIT);
     og_scaler_applied = 0;
     og_scaler_inh_patched = 0;
     ogate_log("revert scaler done\n");
@@ -6850,11 +6868,11 @@ static void ogate_revert_impl(int force_ram) {
   }
 
   if (og_encsz_applied) {
-    unpatch_memory((uintptr_t)OG_ENCSZ_TBB);
-    unpatch_memory((uintptr_t)OG_ENCSZ_S2);
-    unpatch_memory((uintptr_t)OG_ENCSZ_S4);
-    unpatch_memory((uintptr_t)OG_ENCSZ_S5);
-    unpatch_memory((uintptr_t)OG_ENCSZ_S6);
+    ogate_unpatch((uintptr_t)OG_ENCSZ_TBB);
+    ogate_unpatch((uintptr_t)OG_ENCSZ_S2);
+    ogate_unpatch((uintptr_t)OG_ENCSZ_S4);
+    ogate_unpatch((uintptr_t)OG_ENCSZ_S5);
+    ogate_unpatch((uintptr_t)OG_ENCSZ_S6);
     og_encsz_applied = 0;
     ogate_log("revert encsize2 done\n");
     ok++;
@@ -6874,8 +6892,14 @@ static void ogate_revert_impl(int force_ram) {
   }
 
   og_applied_th = 0;
-  snprintf(ogate_msg, sizeof(ogate_msg), "reverted");
-  if (og_defer_revert)
+  snprintf(ogate_msg, sizeof(ogate_msg),
+           og_unpatch_failed ? "revert incomplete" : "reverted");
+  if (og_unpatch_failed) {
+    snprintf(b, sizeof(b), "revert INCOMPLETE: %d patch(es) still in place\n",
+             og_unpatch_failed);
+    ogate_log(b);
+    NotifyBox(6000, "OG revert incomplete (%d): reboot", og_unpatch_failed);
+  } else if (og_defer_revert)
     NotifyBox(4000, "OG reverted (%d grp, RAM deferred)", ok);
   else
     NotifyBox(4000, "OG reverted (%d group(s))", ok);
@@ -6937,8 +6961,8 @@ static void ogate_apply_height(uint32_t th) {
   og_allow_hfr = keep_hfr;
   og_hfr_10bit = keep_hfr10;
   og_force_sblob = keep_sblob;
+  /* sets og_applied_th itself, once something is really applied */
   ogate_enable_all(0, 0);
-  og_applied_th = og_th;
 }
 
 static void ogate_apply_preset(int idx) {
