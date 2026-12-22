@@ -861,6 +861,7 @@ static void ogate_shditg_apply(void *priv, int delta);
 static void ogate_cshd_apply(void *priv, int delta);
 static void ogate_mnav_apply(void *priv, int delta);
 static int ogate_safe_point(void);
+extern int GetFreeMemForAllocateMemory(void); /* src/mem.c */
 static void ogate_finish_deferred_revert(void);
 static void ogate_live_apply(void *priv, int delta);
 static void ogate_encsize_live_apply(void *priv, int delta);
@@ -2036,6 +2037,36 @@ static void ogate_run_boot_hooks(void);
 static int ogate_boot_hooks_pending;
 static int ogate_boot_hook_ticks;
 
+/* Open Gate is all or nothing: 2560-row output on stock encoder buffers, or
+ * 4120-row RAW pipe settings on the stock 3496-row slot, must never be left
+ * behind. Undo everything now, or at the next safe point if LiveView or REC
+ * started meanwhile (ogate_repatch_cbr handles og_defer_revert). */
+static void ogate_enable_abort(const char *step) {
+  char b[96];
+
+  snprintf(b, sizeof(b), "enable-all: FAILED at %s - reverting all\n", step);
+  ogate_log(b);
+  og_live_armed = 0;
+  if (!ogate_safe_point()) {
+    og_defer_revert = 1;
+    ogate_log("enable-all: revert deferred until safe point\n");
+    NotifyBox(5000, "Open Gate failed: don't record, press MENU");
+    return;
+  }
+  ogate_revert_impl(1);
+  NotifyBox(5000, "Open Gate failed, reverted - see OGATE.LOG");
+}
+
+/* After a sensor step (slot 0 or sblob): 1 if it is applied or waits for a
+ * safe point, otherwise the rest of Open Gate is undone. */
+static int ogate_sensor_check(void) {
+  if (og_slot_applied || og_sblob_applied || og_slot_pending ||
+      og_sblob_pending)
+    return 1;
+  ogate_enable_abort("sensor");
+  return 0;
+}
+
 static unsigned int ogate_repatch_cbr(unsigned int ctx) {
   (void)ctx;
 
@@ -2076,10 +2107,14 @@ static unsigned int ogate_repatch_cbr(unsigned int ctx) {
     }
     return 0;
   }
-  if (og_sblob_pending && ogate_safe_point())
+  if (og_sblob_pending && ogate_safe_point()) {
     ogate_sensor_blob_apply(0, 0);
-  if (og_slot_pending && ogate_safe_point())
+    ogate_sensor_check();
+  }
+  if (og_slot_pending && ogate_safe_point()) {
     ogate_slot0_apply(0, 0);
+    ogate_sensor_check();
+  }
   if (og_defer_revert && og_safe_ticks >= 2) {
     int ret_lv = og_auto_return_lv;
     og_defer_revert = 0;
@@ -4870,11 +4905,10 @@ static void ogate_slot0_apply(void *priv, int delta) {
   og_slot_pending = 0;
   ogate_mode_line();
 
-  if (!ogate_rawpipe_apply(og_slot_mode == 1))
-    return;
-  ogate_slot_remap_apply(0, 0);
+  if (ogate_rawpipe_apply(og_slot_mode == 1))
+    ogate_slot_remap_apply(0, 0);
   if (!og_slot_applied)
-    return;
+    return; /* callers undo the rest: ogate_sensor_check() */
 
   ogate_arm_mode_snapshot();
   snprintf(b, sizeof(b),
@@ -7063,7 +7097,7 @@ static void ogate_apply_og50_tall(void *priv, int delta) {
  * 4-page blocks (~2.2 MB total) instead of ~20 separate 1-page calls
  * (~3.4 MB due to 64 kB alignment padding per call, which caused
  * System::Memory.c:278 [MEM] NG AllocateMemory on 4K 50p). */
-static void ogate_pre_reserve_mmu(int want_og, int want_sblob) {
+static int ogate_pre_reserve_mmu(int want_og, int want_sblob) {
   static const uint32_t base_pages[8] = {
       0xE0B195DCu, /* pbidx */
       0xE05ADABCu, /* encsize + encpool B1/B2/P11 */
@@ -7097,7 +7131,7 @@ static void ogate_pre_reserve_mmu(int want_og, int want_sblob) {
   };
   struct patch p[32];
   char b[96];
-  int i, n = 0, rc_res;
+  int i, n = 0, rc_res, heap = GetFreeMemForAllocateMemory();
 
   memset(p, 0, sizeof(p));
   for (i = 0; i < 8; i++)
@@ -7113,6 +7147,8 @@ static void ogate_pre_reserve_mmu(int want_og, int want_sblob) {
     }
     if (og_orca_disp)
       p[n++].addr = (uint8_t *)(uintptr_t)0xE09E7A88u;
+    if (og_hfr_10bit)
+      p[n++].addr = (uint8_t *)(uintptr_t)0xE0770BCCu; /* Suite A 0x80 */
   } else if (og_lvl >= 51) {
     p[n++].addr = (uint8_t *)(uintptr_t)0xE222996Cu;
   }
@@ -7121,9 +7157,11 @@ static void ogate_pre_reserve_mmu(int want_og, int want_sblob) {
     p[i].keep_rom_memtype = 1;
   }
   rc_res = mmu_reserve_pages_for_patches(p, (uint32_t)n);
-  snprintf(b, sizeof(b), "enable-all: mmu pre-reserve n=%d rc_res=%d\n", n,
-           rc_res);
+  snprintf(b, sizeof(b),
+           "enable-all: mmu pre-reserve n=%d rc_res=%d heap %dK -> %dK\n", n,
+           rc_res, heap / 1024, GetFreeMemForAllocateMemory() / 1024);
   ogate_log(b);
+  return rc_res;
 }
 
 /* 1-click enable: applies the verified Open Gate / Video Aspect groups,
@@ -7131,6 +7169,12 @@ static void ogate_pre_reserve_mmu(int want_og, int want_sblob) {
 static void ogate_enable_all(void *priv, int delta) {
   (void)priv;
   (void)delta;
+  if (og_defer_revert) {
+    og_apply_pending = 0;
+    ogate_log("enable-all: refused - a revert is still pending\n");
+    NotifyBox(4000, "OG: revert pending, press Canon MENU first");
+    return;
+  }
   /* Mutual exclusion with xpan_mmu: prevents overflowing the 24-page MMU L2
    * budget. */
   if (*(volatile uint32_t *)(uintptr_t)0xE1F8E11Cu != 316u) {
@@ -7199,7 +7243,11 @@ static void ogate_enable_all(void *priv, int delta) {
   }
   og_apply_pending = 0;
   ogate_log("enable-all: start\n");
-  ogate_pre_reserve_mmu(og_th > 2160, ogate_want_sblob());
+  if (ogate_pre_reserve_mmu(og_th > 2160, ogate_want_sblob()) != 0) {
+    ogate_log("enable-all: refused - MMU pages/heap exhausted\n");
+    NotifyBox(5000, "OG: not enough memory, reboot or disable gyroprb");
+    return;
+  }
   if (!og_pbidx_applied)
     ogate_sizeindex_apply(0, 0);
   if (!og_enccls_applied)
@@ -7230,12 +7278,32 @@ static void ogate_enable_all(void *priv, int delta) {
     ogate_canvas_apply(0, 0);
   if (og_lvl >= 51 && !og_lvl_applied && !og_encpool_applied)
     ogate_enclevel_apply(0, 0);
-  {
-    int want_sblob = ogate_want_sblob();
-    if (og_th > 2160 && want_sblob && !og_sblob_applied)
-      ogate_sensor_blob_apply(0, 0);
-    if (og_th > 2160 && !want_sblob && !og_slot_applied)
+  if (og_th > 2160) {
+    /* Everything the 2560-row frame needs must be in before the sensor is
+     * switched. Not listed because Open Gate records without them: playback
+     * index, AF canvas, and the live RAM copies (not always present). */
+    const char *missing = !og_enccls_applied    ? "enccls"
+                          : !og_scaler_applied  ? "scaler"
+                          : !og_encsz_applied   ? "encsize2"
+                          : !og_orcap_applied   ? "orcaparam"
+                          : !og_devpath_applied ? "devpath"
+                          : !og_orcactrl_applied ? "orcactrl"
+                          : !og_tbl_applied     ? "table"
+                          : !og_postdev_applied ? "postdev"
+                          : !og_encpool_applied ? "encpool"
+                                                : NULL;
+    if (missing) {
+      ogate_enable_abort(missing);
+      return;
+    }
+    if (ogate_want_sblob()) {
+      if (!og_sblob_applied)
+        ogate_sensor_blob_apply(0, 0);
+    } else if (!og_slot_applied) {
       ogate_slot0_apply(0, 0);
+    }
+    if (!ogate_sensor_check())
+      return;
   }
   og_applied_th = og_th;
   ogate_arm_mode_snapshot();
