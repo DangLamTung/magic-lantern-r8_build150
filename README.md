@@ -295,6 +295,7 @@ Full details: **[docs/REALTIME_LUT_CLOG2.md](docs/REALTIME_LUT_CLOG2.md)** · co
 | `eislog` | `Gyroscope investigate` | EIS `EISSyncTimer0/1` hook logger + gate/EISCtrl/phase state → `EISLOG.CSV`, `EISSTATE.CSV` | 🧪 probe |
 | `xpan_mmu` | `Film` | Native multi-aspect stills + native LiveView letterbox | ✅ 65:24, 2.39, 2.35 on R8 |
 | `ogate` | `Movie` | Open Gate 4K 3:2 + widescreen presets, 8-bit/10-bit, playback fixes | ✅ (see above) |
+| `ogqpmax` | `Movie` | Experimental: narrower HEVC QP range against the Open Gate 10-bit stripes; always OFF at boot ([details](docs/OGATE_10BIT_QP_RANGE.md)) | 🧪 probe |
 | `lvlut` | `Movie` | Realtime 3D LUT (Lucky cube), `.cube` conversion, CLog2 tone/profile path | ✅ LUT apply; 🧪 CLog2 |
 | `mlv_lite` (`raw_video/`) | `Movie` | RAW / **C-RAW (CRX)** recorder, MLV writer, readouts/aspects | ✅ RAW; 🟡 C-RAW writer |
 | `audiose` | `Audio` | Custom on-card WAV for startup / shutter / half-shutter (`ML/SOUNDS/*.WAV`) | 🟡 optional |
@@ -318,7 +319,7 @@ export PATH="/path/to/arm-gnu-toolchain-13.3.../bin:$PATH"
 make -C platform/R8.150 CROSS_COMPILE=arm-none-eabi- autoexec.bin
 
 # modules (each links against R8_150.sym; build the ones you need)
-for m in fsgui fspost fshook lvlut ogate xpan_mmu ogprobe audiose gyro_probe eislog raw_video/mlv_lite; do
+for m in fsgui fspost fshook lvlut ogate ogqpmax xpan_mmu ogprobe audiose gyro_probe eislog raw_video/mlv_lite; do
   make -C modules/$m CROSS_COMPILE=arm-none-eabi- || break
 done
 ```
