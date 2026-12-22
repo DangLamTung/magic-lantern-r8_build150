@@ -1,5 +1,8 @@
 /** Canon CRX encoder stage, see craw_crx.h.
  *
+ * The way to call the encoder follows the EOS R port by riz (rizmarino/magiclantern-eosr,
+ * src/crxtest_r.c); the R8 addresses and the 22-word descriptor come from the R8 ROM.
+ *
  * ROM entry points, EOS R8 1.5.0 (from disassembly of the main ROM):
  *
  *   ALGSMGR_StartEncode   0xE0A2D0EC  needs MEM(0x12938) != 0 and n <= 3; copies n * 0x58

@@ -132,6 +132,9 @@ live (`CRASH01.LOG`, row 6 = 4K 50/60p family). Use 24/25/30p for RAW/C-RAW.
 - [`modules/raw_video/mlv_lite/craw_crx.c`](../modules/raw_video/mlv_lite/craw_crx.c) —
   CRX encoder stage (start/encode/release).
 - [`modules/raw_video/mlv_lite/craw_crx.h`](../modules/raw_video/mlv_lite/craw_crx.h) — CRXV layout.
+- The encoder calls follow the EOS R port by riz
+  ([magiclantern-eosr](https://github.com/rizmarino/magiclantern-eosr), `src/crxtest_r.c`); the R8
+  addresses and the 22-word descriptor were read from the R8 ROM.
 - Companion research: `qemu-canon-r8` → `analysis/R8_CRX_LOSSLESS_RE.md`,
   `CRAW_CRX_CODE_REVIEW.md`, `CRAW_TEST_PROTOCOL.md`, `R8_CRAW_RE_MAP.md`, plus the
   write-speed/writer-reference notes.
