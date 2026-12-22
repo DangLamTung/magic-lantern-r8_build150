@@ -1,70 +1,74 @@
-# C-RAW writer notes — why 1440p is slow, and the path to card speed
+# CRX writer: how frames get to the card
 
-This is the short version of the CRX writer investigation; the long measurements and the
-EOS R reference are in the companion research tree (`CRAW_WRITE_SPEED_ANALYSIS.md`,
-`CRAW_EOSR_WRITER_REFERENCE.md`).
+Labels: **[M]** measured on an R8 1.5.0 body, **[S]** result of the simulated recording
+described at the end, **[U]** not known until it is recorded on the body.
 
-## Measured
+## Why the old writer was slow
 
-| Item | Value |
+2560×1440 14-bit, clip `M16-0006.MLV` [M]: 3.16 MB per frame, 285 frames in 11.4 s, then ~55 s to
+save the remaining 241 slots. Writer speed 11.5 MB/s, about 228 ms per frame; the same card takes
+42.9 MiB/s in large blocks (`raw.write.speed = 4286`). The encoder needs only 1–3 ms per megapixel [M].
+
+| Cause | Now |
 |---|---|
-| 2560×1440 14-bit frame | 3.16 MB (6.85 bpp) → 79 MB/s at 25 fps |
-| Clip `M16-0006.MLV` | 285 frames / 11.4 s captured, 241-slot DRAM3 buffer fills → stops; drained ~55 s after stop |
-| Writer during capture | `raw.write.speed = 1153` = **11.5 MB/s effective** (earlier run: 760 = 7.6 MB/s) |
-| Writer during drain | 241 frames / 55 s ≈ **4.4 fps ≈ 228 ms/frame** |
-| Card | **≥ ~40 MB/s**: in-camera 4K50 Open Gate 10-bit HEVC 323 Mbit/s (~40 MB/s) for 102.72 s; 16 MB-buffer bench 42.9 MiB/s (`raw.write.speed=4286`) |
-| Encoder | avg ~15 ms/frame (1–2.9 ms/Mpx); Canon still captures 25 fps |
+| Encode, wait, write and release in one task, one frame at a time | `compress_task` encodes each frame when it is captured; the writer only writes |
+| About 13 small writes per frame, not aligned to 512 bytes | the frame is one record in memory, padded to 512 bytes |
+| CRX limited to one frame per write | all consecutive frames in memory go out in one write, up to 32 MB |
+| Slots held *uncompressed* frames until they were written | slots shrink to the compressed size, so the same memory holds ~2× more frames |
+| `msleep(10)` after each release, log files written while recording | the next encode waits for Canon's callback; logs are written after the clip |
 
-`raw.write.speed` = `written_total*100/1024/writing_time` (`show_recording_status()`,
-`mlv_lite.c`), and `writing_time` is the whole `write_frames()` call. For CRX that includes
-**encode + release + FIO** because `crx_write_vidf()` runs them serially in the writer task.
+Problems that also affected other formats, fixed as well:
 
-## Where the ~150 ms/frame overhead comes from
+- The "save fewer frames when the buffer is nearly full" limit overflowed 32-bit integers with the
+  DRAM Ch3 buffer or a fast card, and then picked arbitrary small writes. It now uses floats.
+- After REC stops, the remaining frames were written one slot at a time. They are now grouped too.
+- Compression ran at a lower priority than the writer (0x1C against 0x19). It is 0x18 on DIGIC X.
+- Blocks from other modules were counted over the whole group even if only part of it was written, so
+  the frame count in the MLV header could be wrong.
+- Reused slots could keep the "not a video frame" flag of an earlier clip.
 
-At 40 MB/s the 3.16 MB payload is only ~79 ms; 228 ms/frame means ~150 ms/frame is spent in the
-ML CRX write path:
+## How it works
 
-1. **Serial encode → write → release** in one task (`craw_crx_encode()` waits for the result,
-   then FIO writes, then `craw_crx_release()`).
-2. **~13 small FIO writes per frame**: VIDF 64 B + CRXV 192 B + CMP1 header + pads + ~5 ring
-   chunks (64-byte padded, not 512-byte aligned; `CRX_AL64`). `mlv_lite.c` itself notes that
-   frame sizes should be multiples of 512 B or the card writes slower.
-3. **`msleep(10)` at the end of `craw_crx_release()`** (inherited from the EOS R fork's
-   `crxtest_r.c`: "Free, then wait until mgr+0x108 is 0, plus a 10 ms gap"; R8 now waits for
-   the free callback + node list, so the 10 ms is no longer needed).
-4. **Per-frame SD bookkeeping**: `craw_crx_heartbeat()` is called from every encode (re-creates
-   `ML/LOGS/CRXALIVE.LOG` until the 24-line buffer is full), `craw_crx_breadcrumb()` every 100
-   frames; FIO create/close on exFAT is expensive.
-5. **CRX is forced to 1 frame per group** (`if (OUTPUT_CRX && num_frames > 1) num_frames = 1;`),
-   so it loses the large contiguous writes (up to 32 MB) that make uncompressed MLV fast.
+```
+sensor DMA (14/12/10-bit) -> full-size buffer A / B (double buffering)
+  -> Canon encoder reads the crop window from that buffer
+  -> EDMAC copies the result into the next free slot (CPU memory or DRAM Ch3)
+  -> slot shrinks to the compressed size, following slots move up
+  -> writer: one FIO call for all consecutive finished frames
+```
 
-## Fixes
+- If a frame is still being encoded when the next one arrives, the new one is dropped. Its number is
+  missing in the MLV, so the gap is visible, and the buffer being read is not overwritten.
+- A frame that does not fit in its slot, or that the encoder rejects, becomes an empty 512-byte `NULL` block.
+- If the encoder does not answer within 1 s, the clip ends and everything captured before is saved.
+- Before the file is created, one frame is encoded and copied. If the size, bit depth or data are not
+  as expected, the clip is refused and the reason is shown.
 
-**Phase 1 (implemented in the companion research branch; not in this tree):**
-- combine VIDF + CRXV + CMP1 header into one 320-byte `FIO_WriteFile` (was 4 calls);
-- remove `msleep(10)` (`craw.release_sleep=0`; opt-in knob for A/B);
-- CRXALIVE heartbeat in RAM, flushed by the 1 s CBR / clip stop;
-- per-frame `wr_ms` timings + chunk CPU-alias in `CRAW_TEST.LOG` to choose the next step.
+## What to expect
 
-**Phase 2 (plan):**
-- coalesce each CRX frame (headers + pads + chunks) into **one 512B/4KiB-aligned buffer** and
-  write it with **one FIO call**; pipeline encode vs write (separate encoder/staging ring and
-  writer task); avoid extra log FIO in the write path.
-- Reference: the EOS R port (`rizmarino/magiclantern-eosr`, `src/rectest_r.c`) already records
-  lossless CRX at the **card limit** (~170–180 MiB/s on a V90) using 16 MB staging buffers,
-  HPCopy/EDMAC copies, 64-byte-aligned frame records closed with a **NULL block to 4 KiB**, and
-  one `FIO_WriteFile` per staging buffer. Its `10 ms` gap was also dropped once a free callback
-  existed.
-- Expected: writer ≈ card limit (~35–40 MB/s here) → 1080p 14-bit 25p becomes sustainable;
-  1440p 14-bit stays card-limited (~12–13 fps); 1440p 12-bit (~42 MB/s) is borderline.
+Needed at 25 fps, using 6.85 bits/pixel measured at 14-bit; 12- and 10-bit are scaled with typical EOS R results (−2 bits each):
 
-## Timing model (25p, 14-bit, current 11.5 MB/s writer)
+| Size | 14-bit | 12-bit | 10-bit |
+|---|---|---|---|
+| 1920×1080 | 44 MB/s | 31 MB/s | 18 MB/s |
+| 2560×1440 | 79 MB/s | 56 MB/s | 33 MB/s |
+| 3840×2160 | 178 MB/s | 126 MB/s | 74 MB/s |
 
-The capture buffer holds a fixed number of slots that depends on the frame size. At 2560×1440
-14-bit it held **241 slots** and filled at `t = 241 / (25 − writer_fps)` with writer_fps =
-11.5/F ≈ 3.6 fps (F = 3.16 MB) ⇒ **11.4 s measured**; the 241 buffered frames then drained in
-~55 s. The 1080p clip (149 frames / 6 s, F = 1.37 MB) fit in its buffer and never filled it.
+These are estimates: the size depends on the scene and ISO (the 1080p clip measured 34 MB/s). On a
+card that takes ~43 MB/s, 1080p is continuous at 12 and 10 bits and borderline at 14; everything above the
+card speed records until the memory is full. The card itself is the limit then: use fewer bits, a smaller size, or a faster (UHS-II) card.
 
-Sustained 25p on the current writer needs `F ≤ 11.5/25 = 0.46 MB/frame` ⇒ about **0.65 Mpx at
-5.69 bpp 14-bit** or **0.9–1.0 Mpx at ~3.7 bpp 12-bit** — i.e. only small frames. With the writer
-at card speed (~40 MB/s): 1080p 14-bit (34 MB/s) fits, 1440p 14-bit (79 MB/s) does not.
+6016×3400: encoding took 20–59 ms per frame [M] and the copy adds about 10 ms, so expect dropped frames at 24/25 fps.
+
+## Logs
+
+- `ML/LOGS/RAWREC.LOG`: why the clip ended, number of writes, average KB per write, write speed.
+- `ML/LOGS/CRAW_TEST.LOG`: dropped frames (`bad`, `too big`, `late`), bytes per frame, encode and copy times.
+
+## Test status
+
+The compiled ARM code of `mlv_lite` + `craw_crx` was run in Unicorn with a model of the encoder, EDMAC,
+card and LiveView. Clips at 640 to 6016 pixels wide, 14/12/10 bits, were read back and matched the
+encoder output byte for byte [S]. Also covered: late, rejected and oversized frames, an encoder that stops
+answering, a slow card, a full buffer, pre-recording, no DRAM Ch3. It says nothing about the speed of the real card,
+or about how the real encoder handles 12- and 10-bit data [U].

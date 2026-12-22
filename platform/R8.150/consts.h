@@ -181,7 +181,9 @@
  * struct raw_pixblock layout, see CONFIG_RAW_LE14. Pack unit for ch 8:
  * unit 0xa = 0xd24315c0 (ROM tables 0xe1bf6184: 4 unit indices per channel,
  * 0xe1bf75b0: {reg base, connect reg} per unit), control at +0x34 = 0x21,
- * written once per stream start by 0xe0846810.
+ * written once per stream start by 0xe0848504 (1.5.0, called from Mem1WritePath
+ * at 0xe0366d9a). When Canon records 12 or 10 bits (CRM), it also sets a field at
+ * channel base + 0xeb4 (0xe08481c8), see crx_lsb_step_set() in mlv_lite.c.
  */
 #define RAW_LV_EDMAC_CHANNEL_ADDR 0xd2430200    // channel 8, EDMAC block 0xd243xxxx, slot 3. Prima::Mem1WritePath.c
 #define RAW_LV_EDMAC_CHANNEL_NUM  8

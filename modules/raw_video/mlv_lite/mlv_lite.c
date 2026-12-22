@@ -119,6 +119,8 @@ static int cam_60d = 0;
 static int cam_100d = 0;
 static int cam_1100d = 0;
 
+static int crx_supported = 0;       /* Canon CRX encoder, see craw_crx.h */
+
 static int cam_5d3 = 0;
 static int cam_5d3_113 = 0;
 static int cam_5d3_123 = 0;
@@ -133,8 +135,7 @@ static int cam_5d3_123 = 0;
 
 static const int resolution_presets_x[] = {  640,  960,  1280,  1600,  1920,  2240,  2560,  2880,  3072,  3520,  4096,  5796,  6200,
                                              3840, 6016 };
-/* 3840 and 6016 are appended so the meaning of existing cfg indices does not change: they
- * are the C-RAW test widths (4K and full-sensor 6K). */
+/* 3840 (4K) and 6016 (full sensor on R8) are appended, so the meaning of saved cfg indices does not change */
 #define  RESOLUTION_CHOICES_X CHOICES("640","960","1280","1600","1920","2240","2560","2880","3072","3520","4096","5796","6200","3840","6016")
 
 static const int aspect_ratio_presets_num[]      = {   5,    4,    3,       8,      25,     239,     235,      22,    2,     185,     16,    5,    3,    4,    12,    1175,    1,    1 };
@@ -144,85 +145,10 @@ static const char * aspect_ratio_choices[] =       {"5:1","4:1","3:1","2.67:1","
 /* config variables */
 
 CONFIG_INT("raw.video.enabled", raw_video_enabled, 0);
-/* Tested-only guard: refuse a clip whose geometry has never been verified on the body, so a
- * bad menu combination cannot write a garbage recording. 0 = allow anything (experiments). */
-/* Default 0: the camera rewrites mlv_lite.cfg on shutdown and keeps only the keys it
- * already knew, so a hand-written "raw.tested_only = 0" disappears and the module silently
- * went back to refusing 2560x1440 ("geometry outside the tested set"). The menu whitelist
- * still limits the widths, so the guard being off by default is safe. */
-static CONFIG_INT("raw.tested_only", raw_tested_only, 0);
 
-/* C-RAW group C knobs (analysis/CRAW_CRX_CODE_REVIEW.md section 6).
- * craw.direct: encode straight from Canon's RAW LiveView frame instead of the
- *   mlv_lite DRAM3 slot (plan Phase 3). Off by default: the slot path is the
- *   one whose addresses are known to be valid.
- * craw.direct_fallback: set automatically at runtime when an encode takes more
- *   than 60% of the frame period, so a too-slow direct path degrades to the
- *   slot path instead of dropping every frame. */
-CONFIG_INT("craw.direct", crx_direct_src, 0);
-/* Descriptor sweep: the CRX descriptor layout is a guess, so expose the fields
- * we cannot justify. See craw_crx.c / craw_crx_encode(). */
-CONFIG_INT("craw.desc_type",  crx_desc_type,  0);
-CONFIG_INT("craw.desc_word4", crx_desc_word4, 0);
-CONFIG_INT("craw.desc_word8", crx_desc_word8, 0);
-CONFIG_INT("craw.desc_word9", crx_desc_word9, 0);
-/* Crop skip into the RAW tap, in tap pixels. The CRX descriptor points at the start of
- * Canon's RAW surface, and that surface begins with the sensor's optical-black strip: a
- * decoded M13-2346 frame (1920x1080, direct mode) has its leftmost 154 columns sitting at
- * exactly the black level while the 1920x540 clip showed 50, i.e. the band width depends on
- * the readout mode. Until this knob existed every C-RAW clip was encoded from column 0, so
- * the exported frame carried that black band as a "strange crop". Offset applied by
- * craw_crx_encode(): skip_y * line_bytes + skip_x * src_bpp / 8. */
-/* 154 columns is what the decoded 6016x3400 and 1920x1080 direct-mode clips actually show
- * as the optical-black strip; default it instead of relying on the cfg, for the same
- * cfg-rewrite reason as raw.tested_only above. */
-CONFIG_INT("craw.skip_x", crx_skip_x, 154);
-CONFIG_INT("craw.skip_y", crx_skip_y, 0);
-/* Number of descriptor entries handed to StartEncode: Canon sends 1 or 2
- * depending on a mode field (0xE05AF87A), we always sent 1. Diagnostic knob. */
-CONFIG_INT("craw.ndesc", crx_ndesc, 1);
-/* Requested encoder depth. KEEP 14.
- *
- * desc+0x14 (word 5) is the bit depth of the SOURCE buffer, not an "output depth":
- * CRawEncIni reads it with ldrb and computes the read stride as line*bpp/8
- * (0xE0882864, 0xE08828A4), and the C-RAW branch (profile 0x13) requires exactly 14
- * (0xE088F5A2 `cmp #0xe`). See analysis/CRX_DESC_R8_LAYOUT.md sections 4.1/8. Sending
- * 12 or 10 there makes the encoder read a 12/10-bit stride from 14-bit data: either the
- * worker ASSERTS after StartEncode already returned success, or the frame is silently
- * garbage. craw_crx_start() therefore forces desc[5] back to the source depth; this knob
- * is diagnostic only. */
-CONFIG_INT("craw.enc_bpp", crx_enc_bpp_cfg, 14);
-/* Historical ML 12-bit route, applied to C-RAW: instead of asking Canon's encoder for a
- * smaller bit depth (impossible on the user path - MVR_ctx+0x37E is hardwired to 14 at
- * 0xE07B96DC), divide the sensor stream by 4 first with the digital-gain register, so the
- * data only occupies 12 bits inside the proven 14-bit container. Entropy drops ~2 bits per
- * pixel and the CRX stream gets smaller, exactly like ML's "12-bit lossless" on 5D3 did
- * (bpp_digital_gain + raw_lv_request_digital_gain, src/raw.c:2820). Lossy: the 2 LSB are
- * gone before the encoder sees them. 0 = off (full 14-bit). */
-CONFIG_INT("craw.gain12", crx_gain12, 0);
-/* Geometry actually written into the descriptor (0 = use the container). Lets one
- * card cycle probe "is line/w relationship right?" without changing res_x/aspect. */
-CONFIG_INT("craw.desc_w", crx_desc_w, 0);
-CONFIG_INT("craw.desc_h", crx_desc_h, 0);
-/* How long craw_crx_release() waits for the free callback, in ms (0 = 100).
- * Raise it if free timeouts appear; lower it to keep frames fast. */
-CONFIG_INT("craw.release_ms", crx_release_ms, 0);
-/* FreeEncBuffer is asynchronous: its event-4 handler calls cb(ctx,0,0) from the
- * algsmgr task and then unlinks the result node from the list at mgr+0x120.
- * craw.free_wait=1 waits for that callback and for the list to drain, both
- * bounded. See analysis/CRX_MGR_R8_FIELDS.md sections 3 and 7. */
-CONFIG_INT("craw.free_wait", crx_free_wait, 1);
-static int crx_direct_fallback = 0;      /* runtime, per clip */
-static int crx_direct_slow_hits = 0;
-static int crx_warned_cpu_src = 0;
-static int crx_direct_logged = 0;
-static int crx_frames_encoded = 0;      /* per clip; frame 0 gets a longer timeout */
-/* Defined further down (group C); the LiveView latch below needs them earlier. */
-static int      crx_direct_available(void);
-static uint64_t crx_direct_src_addr(void);
-
-static int crx_enc_bpp_used = 14;        /* depth actually requested this clip */
-static int crx_clip_active = 0;          /* craw_crx_start() was called for this clip */
+/* 12/10-bit CRX, experiment: Canon's own 12/10-bit recording path also sets a
+ * second register of the raw DMA channel, see crx_lsb_step_set(). */
+static CONFIG_INT("craw.lsb_step", crx_lsb_step, 0);
 
 
 /* --- MLV tail repair -----------------------------------------------------
@@ -302,6 +228,7 @@ static volatile int dbg_frames_queued;
  * post-mortem reads it, which is why a healthy 301-frame clip reported
  * "written_frames=0" and a bogus "RAW: 0 frames saved" box. */
 static volatile int dbg_frames_written;
+static volatile int dbg_writes;         /* FIO calls for frame data */
 static volatile int dbg_reason_set;
 static const char * volatile dbg_reason_txt = "none (loop ended normally)";
 #define DBG_REASON(t) do { if (!dbg_reason_set) { dbg_reason_set = 1; dbg_reason_txt = (t); } } while (0)
@@ -360,31 +287,21 @@ static CONFIG_INT("raw.standby_low_res", standby_low_res, 1);
 #define OUTPUT_14BIT_LOSSLESS 3
 #define OUTPUT_12BIT_LOSSLESS 4
 #define OUTPUT_AUTO_BIT_LOSSLESS 5
-#define OUTPUT_10BIT_CRX 6
+#define OUTPUT_14BIT_CRX 6
 #define OUTPUT_12BIT_CRX 7
-/* Experimental 12-bit CRX: this is NOT the C-RAW profile. CRawEncIni asserts unless
- * the C-RAW profile carries bpp == 14 (0xE088F5A2), so a 12-bit stream can only go
- * through the plain lossless branch (profile != 0x13), which accepts bpp >= 8. That
- * requires the sensor tap itself to be 12-bit, so the container/pitch follow BPP = 12
- * and setup_bit_depth() requests raw_lv_request_bpp(12). Opt-in only. */
-#define OUTPUT_12BIT_CRX_EXP 8
-/* C-RAW: Canon's own lossless encoder (algsmgr) writes a CRXV record per VIDF.
- * It is deliberately NOT part of OUTPUT_COMPRESSION: the RAW source frames are
- * still captured, sized and EDMAC-aligned exactly like the uncompressed path, so
- * slots/max_frame_size/DRAM3/alignment stay byte-for-byte the working code. Only
- * the writer differs. LJ92 (OUTPUT_COMPRESSION) stays 3..5 and is dead on DIGIC X. */
-#define OUTPUT_COMPRESSION (output_format>2 && output_format<6)
-#define OUTPUT_CRX         (output_format>=6)
-/* REQUESTED encoder profile (10 or 12). NOTE: this is only what the menu asks
- * for. The descriptor given to Canon's encoder always declares the SOURCE as
- * 14-bit (desc[5]=14, desc[7]=line stride of the 14-bit container): changing
- * desc[5] would change how the encoder interprets the pitch and read the wrong
- * rows. Whether 10 vs 12 is actually honoured is an open measurement - see the
- * bits/px table in analysis/CRAW_TEST_PROTOCOL.md. */
-#define CRX_ENC_BPP        (output_format == OUTPUT_10BIT_CRX ? 10 : 12)
+#define OUTPUT_10BIT_CRX 8
 
-/* container BPP (variable for uncompressed, always 14 for lossless JPEG) */
-static const int bpp_container[] = { 14, 12, 10, 14, 14, 14, 14, 14, 12 };
+/* LJ92: ML's lossless JPEG, not ported to DIGIC X */
+#define OUTPUT_COMPRESSION (output_format > 2 && output_format < 6)
+
+/* CRX: Canon's lossless CR3 encoder (EOS R8), see craw_crx.h. The sensor data is
+ * really packed with 14, 12 or 10 bits, like the uncompressed formats. */
+#define OUTPUT_CRX         (output_format >= 6)
+
+/* frames have different sizes: slots are resized after compression */
+#define OUTPUT_VARSIZE     (output_format > 2)
+/* container BPP (variable for uncompressed and CRX, always 14 for lossless JPEG) */
+static const int bpp_container[] = { 14, 12, 10, 14, 14, 14, 14, 12, 10 };
 
 /* "fake" lower bit depths using digital gain (for lossless JPEG) */
 //static const int bpp_digi_gain[] = { 14, 14, 14, 14, 12, 11, 10,  9,  8 };
@@ -394,18 +311,7 @@ static const int bpp_container[] = { 14, 12, 10, 14, 14, 14, 14, 14, 12 };
 
 static int bpp_digital_gain()
 {
-    /* C-RAW: the native 14-bit stream goes to Canon's encoder unchanged (desc[0x14]
-     * must equal 14, see the CONFIG_INT("craw.enc_bpp") note). mlv_lite's own digital
-     * gain must stay off or the frame would be shifted down twice. */
-    if (OUTPUT_CRX)
-    {
-        /* Standard C-RAW keeps the native 14-bit stream. With craw.gain12 the stream is
-         * divided by 4 first (digital gain 1024) so the encoder only ever sees 12-bit
-         * values; the descriptor still says 14, which is what Canon requires. */
-        return crx_gain12 ? 12 : 14;
-    }
-
-    if (output_format <= OUTPUT_14BIT_LOSSLESS)
+    if (output_format <= OUTPUT_14BIT_LOSSLESS || OUTPUT_CRX)
     {
         return 14;
     }
@@ -529,6 +435,9 @@ static volatile int raw_recording_state = RAW_IDLE;
 
 #define VIDF_HDR_SIZE 64
 
+/* CFDMA can write up to FFFF sectors at once (FFFE just in case) */
+#define MAX_WRITE_SIZE (0xFFFE * 512)
+
 /* one video frame */
 struct frame_slot
 {
@@ -559,7 +468,7 @@ static GUARDED_BY(LiveViewTask) int fullsize_buffer_pos = 0;        /* which of 
 // Protect frame slots and the write queue, for card spanning
 static struct semaphore *write_queue_sem = NULL;
 
-static volatile                 struct frame_slot slots[1023];      /* frame slots */
+static volatile                 struct frame_slot slots[2047];      /* frame slots */
 static GUARDED_BY(settings_sem) int total_slot_count = 0;           /* how many frame slots we have (including the reserved ones) */
 static GUARDED_BY(settings_sem) int valid_slot_count = 0;           /* total minus reserved */
 static GUARDED_BY(LiveViewTask) int capture_slot = -1;              /* in what slot are we capturing now (index) */
@@ -854,6 +763,21 @@ static void refresh_cropmarks()
     }
 }
 
+/* First column and row to record. DIGIC X copies and encodes from an IBus address
+ * that must be a multiple of 8 bytes: 32 pixels at any bit depth. */
+static int crop_x()
+{
+    if (OUTPUT_CRX)
+        return MAX((raw_info.active_area.x1 + 31) & ~31, skip_x & ~31);
+
+    return (skip_x + 7) & ~7;
+}
+
+static int crop_y()
+{
+    return skip_y & ~1;
+}
+
 static int calc_res_y(int res_x, int max_res_y, int num, int den, float squeeze)
 {
     int res_y;
@@ -871,7 +795,7 @@ static int calc_res_y(int res_x, int max_res_y, int num, int den, float squeeze)
     
     res_y = MIN(res_y, max_res_y);
 
-    if (OUTPUT_COMPRESSION)
+    if (OUTPUT_VARSIZE)
     {
         /* no W*H alignment restrictions in this case */
         /* just make sure res_y is even */
@@ -900,7 +824,8 @@ static int calc_res_y(int res_x, int max_res_y, int num, int den, float squeeze)
 static REQUIRES(LiveViewTask)
 void update_cropping_offsets()
 {
-    int left_margin = (raw_info.active_area.x1 + 7) & ~7;
+    int align = OUTPUT_CRX ? 32 : 8;
+    int left_margin = (raw_info.active_area.x1 + align - 1) & ~(align - 1);
     int top_margin  = (raw_info.active_area.y1 + 1) & ~1;
 
     int sx = left_margin + (max_res_x - res_x) / 2;
@@ -941,8 +866,9 @@ void update_resolution_params()
 {
     /* max res X */
     /* make sure we don't get dead pixels from rounding */
-    int left_margin  = (raw_info.active_area.x1 + 7) & ~7;   /* ceil rounding to multiple of 8 pixels */
-    int right_margin = (raw_info.active_area.x2 + 0) & ~7;   /* floor rounding */
+    int align = OUTPUT_CRX ? 32 : 8;                                            /* see crop_x */
+    int left_margin  = (raw_info.active_area.x1 + align - 1) & ~(align - 1);    /* ceil rounding to multiple of 8 (32) pixels */
+    int right_margin = raw_info.active_area.x2 & ~(align - 1);                  /* floor rounding */
     int max = (right_margin - left_margin);
     
     /* max image width is modulo 2 bytes and 8 pixels */
@@ -962,6 +888,7 @@ void update_resolution_params()
 
     /* res X */
     res_x = MIN(resolution_presets_x[resolution_index_x] + res_x_fine, max_res_x);
+    res_x &= OUTPUT_CRX ? ~31 : ~0;
 
     /* Max area: biggest window this video mode allows. The chosen aspect is kept
      * in a LOCAL so the user's saved raw.aspect.ratio is never overwritten (the
@@ -994,7 +921,7 @@ void update_resolution_params()
     int den = aspect_ratio_presets_den[aspect_for_y];
     res_y = calc_res_y(res_x, max_res_y, num, den, squeeze_factor);
 
-    if (!OUTPUT_COMPRESSION)
+    if (!OUTPUT_VARSIZE)
     {
         /* check EDMAC restrictions (W * H multiple of 16 bytes) */
         ASSERT((res_x * BPP / 8 * res_y) % 16 == 0);
@@ -1014,7 +941,7 @@ void update_resolution_params()
     
     max_frame_size = frame_size_padded;
 
-    if (OUTPUT_COMPRESSION)
+    if (OUTPUT_VARSIZE)
     {
         /* assume the compressed output will not exceed uncompressed frame size */
         /* max frame size for the lossless routine also has unusual alignment requirements */
@@ -1092,7 +1019,7 @@ static int count_free_slots()
 
 static int get_estimated_compression_ratio()
 {
-    if (OUTPUT_COMPRESSION == 0)
+    if (!OUTPUT_VARSIZE)
     {
         /* no compression (100%) */
         return 100;
@@ -1111,6 +1038,13 @@ static int get_estimated_compression_ratio()
             return 60;
         case OUTPUT_12BIT_LOSSLESS:
             return 52;
+        /* typical for the EOS R port: 8.4, 6.5 and 4.5 bits per pixel */
+        case OUTPUT_14BIT_CRX:
+            return 60;
+        case OUTPUT_12BIT_CRX:
+            return 54;
+        case OUTPUT_10BIT_CRX:
+            return 45;
         default:
             /* handle possible overflows from old config */
             output_format = OUTPUT_AUTO_BIT_LOSSLESS;
@@ -1128,7 +1062,7 @@ static int predict_frames(int write_speed, int available_slots)
     if (fps == 0)
         return INT_MAX;
 
-    int avg_frame_size = (OUTPUT_COMPRESSION)
+    int avg_frame_size = (OUTPUT_VARSIZE)
          ? frame_size_uncompressed / 100 * get_estimated_compression_ratio()
          : max_frame_size;
     int capture_speed = avg_frame_size / 1000 * fps;
@@ -1137,7 +1071,8 @@ static int predict_frames(int write_speed, int available_slots)
     if (buffer_fill_speed <= 0)
         return INT_MAX;
     
-    float buffer_fill_time = available_slots * avg_frame_size / (float) buffer_fill_speed;
+    /* compressed frames share the memory of the full-size slots */
+    float buffer_fill_time = (float) available_slots * max_frame_size / buffer_fill_speed;
     int frames = buffer_fill_time * fps / 1000;
     return frames;
 }
@@ -1190,7 +1125,7 @@ static MENU_UPDATE_FUNC(write_speed_update)
     {
         char compress[8];
         snprintf(compress, sizeof(compress),
-            OUTPUT_COMPRESSION ? " (%d%%)" : "",
+            OUTPUT_VARSIZE ? " (%d%%)" : "",
             get_estimated_compression_ratio(), 0
         );
         if (fps != 0)
@@ -1400,11 +1335,6 @@ static MENU_UPDATE_FUNC(aspect_ratio_update_info)
     }
 }
 
-/* Only geometries that have actually been recorded AND decoded on the R8 are offered. The
- * menu used to show 640..6200; most of those either drop every frame or cannot be decoded
- * by the tools in this repo. Keep the list short and explicit. */
-static const int r8_tested_widths[] = { 1920, 2560 };
-
 static MENU_UPDATE_FUNC(resolution_update)
 {
     if (!raw_video_enabled || !lv)
@@ -1459,29 +1389,15 @@ static MENU_SELECT_FUNC(resolution_change_fine_value)
     }
     
     if (get_menu_edit_mode()) {
-        /* pickbox: only walk the tested widths (see r8_tested_widths). */
-        int cur = resolution_index_x;
-        for (int step = 0; step < COUNT(resolution_presets_x); step++)
-        {
-            cur = (cur + (delta < 0 ? COUNT(resolution_presets_x) - 1 : 1)) % COUNT(resolution_presets_x);
-            int w = resolution_presets_x[cur];
-            int ok = 0;
-            for (int k = 0; k < COUNT(r8_tested_widths); k++)
-                if (w == r8_tested_widths[k])
-                    ok = 1;
-            if (!raw_tested_only && (w == 3840 || w == 6016))
-                ok = 1;
-            if (ok)
-                break;
-        }
-        resolution_index_x = cur;
+        menu_numeric_toggle(&resolution_index_x, delta, 0, COUNT(resolution_presets_x) - 1);
         res_x_fine = 0;
         return;
     }
     
     /* fine-tune resolution in small increments */
-    int cur_res = ((resolution_presets_x[resolution_index_x] + res_x_fine) + 15) & ~15;
-    cur_res = COERCE(cur_res + delta * 16, resolution_presets_x[0], max_res_x); 
+    int step = OUTPUT_CRX ? 32 : 16;
+    int cur_res = ((resolution_presets_x[resolution_index_x] + res_x_fine) + step - 1) & ~(step - 1);
+    cur_res = COERCE(cur_res + delta * step, resolution_presets_x[0], max_res_x);
 
     /* select the closest preset */
     int max_delta = INT_MAX;
@@ -1498,12 +1414,6 @@ static MENU_SELECT_FUNC(resolution_change_fine_value)
     res_x_fine = cur_res - resolution_presets_x[resolution_index_x];
 }
 
-/* Tested aspects only: 16:9 (10) and 3:2 (12). Everything else was never recorded. */
-static const int r8_tested_aspects[] = { 10, 12, 11, 7 };
-/* 10 = 16:9 (3840x2160), 12 = 3:2 (3840x2560), 11 = 5:3 (3840x2304), 7 = 8:5 (3840x2400).
- * The two extra ratios exist for the 10-bit 50p height sweep: level 5.x MaxLumaPs is 8,912,896
- * (2321 rows at 3840), so 2304 is the last height below the boundary and 2400/2560 are above. */
-
 static MENU_UPDATE_FUNC(aspect_ratio_update)
 {
     if (!raw_video_enabled || !lv)
@@ -1511,20 +1421,6 @@ static MENU_UPDATE_FUNC(aspect_ratio_update)
         MENU_SET_WARNING(MENU_WARN_NOT_WORKING, "Enable RAW video first.");
         MENU_SET_VALUE("N/A");
         return;
-    }
-
-    /* Snap to a tested aspect: only 16:9 and 3:2 have ever been recorded, and a wrong
-     * aspect silently changes the geometry the encoder is asked for. */
-    {
-        int tested = 0;
-        for (int k = 0; k < COUNT(r8_tested_aspects); k++)
-            if (aspect_ratio_index == r8_tested_aspects[k])
-                tested = 1;
-        if (!tested)
-        {
-            aspect_ratio_index = r8_tested_aspects[0];
-            MENU_SET_WARNING(MENU_WARN_INFO, "Only 16:9 and 3:2 are tested on R8.");
-        }
     }
 
     refresh_raw_settings(0);
@@ -1546,22 +1442,24 @@ static MENU_UPDATE_FUNC(aspect_ratio_update)
     write_speed_update(entry, info);
 }
 
+static int output_format_max = OUTPUT_AUTO_BIT_LOSSLESS;
+
+/* cameras with CRX have no lossless JPEG: skip its choices */
+static MENU_SELECT_FUNC(output_format_select)
+{
+    do
+    {
+        menu_numeric_toggle(&output_format, delta, 0, output_format_max);
+    }
+    while (OUTPUT_COMPRESSION && crx_supported);
+
+    /* measured at another bit depth */
+    measured_compression_ratio = 0;
+}
+
 static MENU_UPDATE_FUNC(output_format_update)
 {
     refresh_raw_settings(0);
-
-    /* NOTE: -DCONFIG_R8 is passed to the CORE build only, never to modules
-     * (see the note near PROP_MOVIE_POWER_SAVE_STANDBY_SETTING below), so this
-     * must be a runtime check: get_digic_version() returns 10 on DIGIC X.
-     * Lossless-JPEG modes (3..5) were never ported for DIGIC X; selecting them
-     * would silently record plain 14-bit, so refuse and fall back. */
-    if (get_digic_version() >= 10 &&
-        output_format >= OUTPUT_14BIT_LOSSLESS && output_format <= OUTPUT_AUTO_BIT_LOSSLESS)
-    {
-        output_format = OUTPUT_14BIT_NATIVE;
-        MENU_SET_WARNING(MENU_WARN_NOT_WORKING,
-            "Lossless JPEG chua ho tro tren R8 - dung 14-bit hoac CRX");
-    }
 
     switch (output_format)
     {
@@ -1573,15 +1471,6 @@ static MENU_UPDATE_FUNC(output_format_update)
         case OUTPUT_10BIT_UNCOMPRESSED:
             MENU_SET_RINFO("70%%");
             break;
-        case OUTPUT_10BIT_CRX:
-        case OUTPUT_12BIT_CRX:
-            MENU_SET_RINFO("C-RAW");
-            break;
-        case OUTPUT_12BIT_CRX_EXP:
-            /* 12-bit source through the plain lossless profile: expected to be ~30%
-             * smaller than 14-bit CRX, but unproven - label it as an experiment. */
-            MENU_SET_RINFO("CRX12 exp");
-            break;
         default:
             MENU_SET_RINFO("~%d%%", get_estimated_compression_ratio());
             break;
@@ -1589,9 +1478,10 @@ static MENU_UPDATE_FUNC(output_format_update)
 
     if (OUTPUT_CRX)
     {
-        /* Canon's lossless CR3 stream; the displayed depth is what we ask the
-         * encoder for, not BPP_D (which stays 14 - no digital gain). */
-        MENU_SET_VALUE("CRX (req %d-bit)", CRX_ENC_BPP);
+        if (video_mode_fps > 30)
+        {
+            MENU_SET_WARNING(MENU_WARN_NOT_WORKING, "RAW needs 24/25/30p on this camera.");
+        }
     }
     else if (output_format > OUTPUT_14BIT_LOSSLESS)
     {
@@ -1783,6 +1673,7 @@ void add_reserved_slots(void * ptr, int dram_ch, int n)
         slots[total_slot_count].ptr = ptr;
         slots[total_slot_count].dram_ch = dram_ch;
         slots[total_slot_count].size = 0;
+        slots[total_slot_count].is_meta = 0;
         slots[total_slot_count].status = SLOT_RESERVED;
         total_slot_count++;
     }
@@ -1807,10 +1698,11 @@ void add_slots(intptr_t ptr, int size, int dram_ch, int max_frame_size)
         slots[total_slot_count].dram_ch = dram_ch;
         slots[total_slot_count].status = SLOT_FREE;
         slots[total_slot_count].size = max_frame_size;
+        slots[total_slot_count].is_meta = 0;
 
         /* fixme: duplicate code (shrink_slot, frame_size_uncompressed etc) */
         slots[total_slot_count].payload_size = 
-            (OUTPUT_COMPRESSION) ? max_frame_size - VIDF_HDR_SIZE - 4
+            (OUTPUT_VARSIZE) ? max_frame_size - VIDF_HDR_SIZE - 4
                                  : frame_size_uncompressed ;
         int checked_size = (slots[total_slot_count].payload_size + VIDF_HDR_SIZE + 4 + 511) & ~511;
         ASSERT(checked_size == slots[total_slot_count].size);
@@ -1826,7 +1718,9 @@ void add_slots(intptr_t ptr, int size, int dram_ch, int max_frame_size)
         /* (after this number, write speed decreases) */
         /* (CFDMA can write up to FFFF sectors at once) */
         /* (FFFE just in case) */
-        if (group_size + max_frame_size > 0xFFFE * 512)
+        /* CRX: no split, large frames would leave most of each group unused;
+         * the writer limits the size of each write instead */
+        if (group_size + max_frame_size > MAX_WRITE_SIZE && !OUTPUT_CRX)
         {
             /* insert a small gap to split the group here
              * (DRAM Ch3: keep 512-byte alignment for the card DMA, like the test used) */
@@ -1838,6 +1732,20 @@ void add_slots(intptr_t ptr, int size, int dram_ch, int max_frame_size)
         }
     }
     
+    if (OUTPUT_CRX && group_size)
+    {
+        /* one reserved slot takes the space left at the end of this block;
+         * with two more for each full slot, frames compressed to 1/3 still fill the memory */
+        int first = total_slot_count;
+        add_reserved_slots((void*)ptr, dram_ch, 1);
+        if (total_slot_count > first)
+        {
+            slots[first].size = size & ~511;
+            add_reserved_slots((void*)ptr + slots[first].size, dram_ch, group_size / max_frame_size * 2 - 1);
+        }
+        return;
+    }
+
     add_reserved_slots((void*)ptr, dram_ch, group_size / max_frame_size);
 }
 
@@ -1889,8 +1797,8 @@ void add_dram3_slots(int max_frame_size)
     printf("%d slots from DRAM Ch3.\n", valid_slot_count - before);
 }
 
-/* DIGIC X: take DRAM Ch3 for this recording. Uncompressed output only:
- * lossless compression is not ported to DIGIC X, and its output path
+/* DIGIC X: take DRAM Ch3 for this recording. Uncompressed and CRX output only:
+ * lossless JPEG is not ported to DIGIC X, and its output path
  * needs a CPU address (CreateMemorySuite). */
 static REQUIRES(settings_sem)
 void alloc_dram3()
@@ -2016,7 +1924,7 @@ int setup_buffers()
     /* discard old full-size buffers */
     fullsize_buffers[0] = fullsize_buffers[1] = 0;
 
-    if (fullres_buf_size > 20 * 1024 * 1024 - 1024 && !OUTPUT_COMPRESSION)
+    if (fullres_buf_size > 20 * 1024 * 1024 - 1024 && !OUTPUT_VARSIZE)
     {
         /* large buffers? assume single-buffering is safe for uncompressed output */
         printf("Using single buffering (check with Show EDMAC).\n");
@@ -2522,8 +2430,9 @@ static void raw_rec_runtime_init()
     if (is_card_spanning_possible)
         write_queue_sem = create_named_semaphore("queue_sem", SEM_CREATE_UNLOCKED);
 
-    /* Use background priority 0x1C on DIGIC X (0x0F preempts Canon ISP tasks). */
-    ASSERT(((uint32_t)task_create("compress_task", 0x1C, 0x1000, compress_task, (void*)0) & 1) == 0);
+    /* DIGIC X: 0x0F preempts Canon ISP tasks; 0x1C would wait for our writer task (0x19),
+     * and frames have to be compressed before the next one arrives */
+    ASSERT(((uint32_t)task_create("compress_task", get_digic_version() >= 10 ? 0x18 : 0x1C, 0x1000, compress_task, (void*)0) & 1) == 0);
     raw_rec_runtime_inited = 1;
 }
 
@@ -2813,61 +2722,52 @@ int choose_next_capture_slot()
 static NO_THREAD_SAFETY_ANALYSIS    /* fixme */
 void shrink_slot(int slot_index, int new_frame_size)
 {
-    uint32_t old_int = cli();
-
     int i = slot_index;
     if (i < 0)
         return;
 
+    uint32_t old_int = cli();
+
     /* round to 512 multiples for file write speed - see frame_size_padded */
     int new_size = (VIDF_HDR_SIZE + new_frame_size + 4 + 511) & ~511;
-    int old_size = slots[i].size;
-    int dif_size = old_size - new_size;
+    int dif_size = slots[i].size - new_size;
     ASSERT(dif_size >= 0);
 
-    //printf("Shrink slot %d from %d to %d.\n", i, old_size, new_size);
-    
-    if (dif_size ==  0)
-    {
-        /* nothing to do */
-        sei(old_int);
-        return;
-    }
-
+    void * old_end = slots[i].ptr + slots[i].size;
     slots[i].size = new_size;
     slots[i].payload_size = new_frame_size;
-    slot_write32(i, offsetof(mlv_vidf_hdr_t, blockSize), slots[i].size);
+    slot_write32(i, offsetof(mlv_vidf_hdr_t, blockSize), new_size);
 
-    int linked =
-        (i+1 < total_slot_count) &&
-        (slots[i+1].status == SLOT_FREE || slots[i+1].status == SLOT_RESERVED) &&
-        (slots[i+1].dram_ch == slots[i].dram_ch) &&
-        (slots[i+1].ptr == slots[i].ptr + old_size);
-
-    if (linked)
+    /* give the space to the next slots from the same chunk: those already free
+     * are shifted, the first reserved one grows until it can hold a full frame */
+    for (i++; dif_size > 0 && i < total_slot_count; i++)
     {
-        /* adjust the next slot from the same chunk (increase its size) */
-        slots[i+1].ptr  -= dif_size;
-        slots[i+1].size += dif_size;
-        
-        /* if it's big enough, mark it as available */
-        if (slots[i+1].size >= max_frame_size)
+        if ((slots[i].status != SLOT_FREE && slots[i].status != SLOT_RESERVED) ||
+            slots[i].dram_ch != slots[slot_index].dram_ch ||
+            slots[i].ptr != old_end)
         {
-            if (slots[i+1].status == SLOT_RESERVED)
-            {
-                //printf("Slot %d becomes available (%d >= %d).\n", i, slots[i+1].size, max_frame_size);
-                slots[i+1].status = SLOT_FREE;
-                valid_slot_count++;
-            }
-            else
-            {
-                /* existing free slots will get shifted, without changing their size */
-                ASSERT(slots[i+1].size - dif_size == max_frame_size);
-                ASSERT(slots[i+1].status == SLOT_FREE);
-            }
-            shrink_slot(i+1, max_frame_size - VIDF_HDR_SIZE - 4);
-            ASSERT(slots[i+1].size == max_frame_size);
+            break;
         }
+
+        old_end = slots[i].ptr + slots[i].size;
+        slots[i].ptr  -= dif_size;
+        slots[i].size += dif_size;
+
+        if (slots[i].size < max_frame_size)
+        {
+            /* still not big enough */
+            break;
+        }
+
+        if (slots[i].status == SLOT_RESERVED)
+        {
+            slots[i].status = SLOT_FREE;
+            valid_slot_count++;
+        }
+
+        dif_size = slots[i].size - max_frame_size;
+        slots[i].size = max_frame_size;
+        slots[i].payload_size = max_frame_size - VIDF_HDR_SIZE - 4;
     }
 
     sei(old_int);
@@ -2882,6 +2782,7 @@ void free_slot(int slot_index)
     int i = slot_index;
 
     slots[i].status = SLOT_RESERVED;
+    slots[i].is_meta = 0;
     valid_slot_count--;
 
     if (slots[i].size == max_frame_size)
@@ -3000,14 +2901,6 @@ void FAST pre_record_queue_frames()
         INC_MOD(writing_queue_tail, COUNT(writing_queue));
         INC_MOD(i, total_slot_count);
 
-        /* CRX direct: these frames were captured BEFORE the trigger and were
-         * deliberately not latched, yet the writer will pop one ring entry per
-         * frame it writes. Push a 0 sentinel for each of them so the FIFO stays
-         * aligned; the consumer treats 0 as "no address" and falls back to the
-         * live register (counted as stale) instead of stealing a later frame's
-         * address (review N1). */
-        if (OUTPUT_CRX && crx_direct_src && !crx_direct_fallback && crx_direct_available())
-            craw_crx_latch_src(0);
     }
 }
 
@@ -3223,6 +3116,227 @@ static void edmac_cbr_w(void *ctx)
     edmac_copy_rectangle_adv_cleanup();
 }
 
+/* ---- CRX -----------------------------------------------------------------
+ *
+ * compress_task hands the captured frame to Canon's encoder and copies the
+ * result, as one CRXV record, into the frame slot. From there it is a frame of
+ * variable size like LJ92, so frames captured one after another are next to each
+ * other in memory and the writer saves many of them with one large DMA.
+ */
+
+static struct
+{
+    int frames;             /* encoded and stored */
+    int bad;                /* encoder or copy error */
+    int too_big;            /* did not fit in the slot */
+    int late;               /* dropped, the previous frame was still in work */
+    int copy_ms_max, copy_ms_sum;
+    int busy_ms_max;        /* encode + copy */
+    int size_max;
+    int64_t size_sum;
+    int redirect_checked, redirect_failed;
+} crx_stat;
+
+static int crx_clip_active = 0;     /* craw_crx_start was called for this clip */
+static const char * crx_error = "none";     /* last lost frame */
+
+#define CRX_AL64(x) (((x) + 63) & ~63)
+
+/* Copy one encoder buffer to `offset` in the slot. The copy may run past the end,
+ * by less than CRX_COPY_LINE bytes and never past `limit`: whatever comes next in
+ * the slot is written later. Returns 0 on success. */
+#define CRX_COPY_LINE 4096
+static int crx_copy(int slot_index, int offset, int limit, uint64_t src, int size)
+{
+    uint64_t dst = slot_ibus(slot_index, offset);
+    if (!slots[slot_index].dram_ch)
+    {
+        dst = exmem_cpu_to_ibus(slots[slot_index].ptr + offset);
+    }
+
+    if (!dst || (src & 7))
+    {
+        return 1;
+    }
+
+    int lines = (size + CRX_COPY_LINE - 1) / CRX_COPY_LINE;
+    if (offset + lines * CRX_COPY_LINE > limit)
+    {
+        lines = size / CRX_COPY_LINE;
+    }
+
+    int done = lines * CRX_COPY_LINE;
+    if (lines && edmac_copy_rectangle_ibus(dst, src, CRX_COPY_LINE, 0, 0,
+                                           CRX_COPY_LINE, 0, 0, CRX_COPY_LINE, lines) != 0)
+    {
+        return 1;
+    }
+    if (done >= size)
+    {
+        return 0;
+    }
+
+    return edmac_copy_rectangle_ibus(dst + done, src + done, 64, 0, 0,
+                                     64, 0, 0, 64, CRX_AL64(size - done) / 64);
+}
+
+/* first and last word of an encoder buffer arrived in the slot? */
+static int crx_copy_verify(int slot_index, int offset, uint64_t src, int size)
+{
+    const volatile uint32_t *cpu = craw_crx_cpu(src);
+    int last = (size - 1) & ~3;
+    return !cpu || (slot_read32(slot_index, offset) == cpu[0] &&
+                    slot_read32(slot_index, offset + last) == cpu[last / 4]);
+}
+
+/* Compress the frame from a full-size buffer into a slot.
+ * Returns the size of the CRXV record, or CRAW_CRX_BAD_FRAME / CRAW_CRX_DEAD. */
+static int crx_compress_frame(int slot_index, void * fullsize_buffer, int timeout_ms, int verify)
+{
+    struct craw_crx_frame f;
+    int limit = slots[slot_index].size - 4;     /* room for the EDMAC check */
+    int t0 = get_ms_clock();
+
+    uint64_t src = exmem_cpu_to_ibus(fullsize_buffer);
+    if (!src)
+    {
+        crx_error = "raw buffer address";
+        return CRAW_CRX_DEAD;
+    }
+    src += crop_y() * raw_info.pitch + crop_x() * BPP / 8;
+
+    int rc = craw_crx_encode(src, &f, timeout_ms);
+    if (rc != CRAW_CRX_OK)
+    {
+        crx_error = craw_crx_error();
+        crx_stat.bad++;
+        return rc;
+    }
+
+    int t1 = get_ms_clock();
+
+    int offset = VIDF_HDR_SIZE + CRAW_CRX_HDR_SIZE;
+    int end = offset + CRX_AL64(f.hs);
+    for (int i = 0; i < f.n; i++)
+    {
+        end += CRX_AL64(f.chunk_size[i]);
+    }
+
+    if (end > limit)
+    {
+        craw_crx_release();
+        crx_error = "frame too large";
+        crx_stat.too_big++;
+        return CRAW_CRX_BAD_FRAME;
+    }
+
+    /* fixed header and CMP1 header with the CPU */
+    uint32_t header[CRAW_CRX_HDR_SIZE / 4];
+    craw_crx_pack_header(&f, header);
+    for (int i = 0; i < (int) COUNT(header); i++)
+    {
+        slot_write32(slot_index, VIDF_HDR_SIZE + i * 4, header[i]);
+    }
+
+    const volatile uint32_t *cmp1 = craw_crx_cpu(f.hdr_ibus);
+    int ok = cmp1 && craw_crx_check_cmp1((const uint8_t *) cmp1, f.hs);
+    if (!ok) crx_error = "unexpected CMP1 header";
+    for (int i = 0; ok && i < (int) CRX_AL64(f.hs) / 4; i++)
+    {
+        slot_write32(slot_index, offset + i * 4, i * 4 < (int) f.hs ? cmp1[i] : 0);
+    }
+    offset += CRX_AL64(f.hs);
+
+    /* the bitstream with EDMAC */
+    for (int i = 0; ok && i < f.n; i++)
+    {
+        ok = crx_copy(slot_index, offset, limit, f.chunk_ibus[i], f.chunk_size[i]) == 0 &&
+             (!verify || crx_copy_verify(slot_index, offset, f.chunk_ibus[i], f.chunk_size[i]));
+        if (!ok) crx_error = "copy from encoder failed";
+        offset += CRX_AL64(f.chunk_size[i]);
+    }
+
+    craw_crx_release();
+
+    if (!ok)
+    {
+        crx_stat.bad++;
+        return CRAW_CRX_BAD_FRAME;
+    }
+
+    int size = end - VIDF_HDR_SIZE;
+    int t2 = get_ms_clock();
+    crx_stat.frames++;
+    crx_stat.copy_ms_sum += t2 - t1;
+    crx_stat.copy_ms_max = MAX(crx_stat.copy_ms_max, t2 - t1);
+    crx_stat.busy_ms_max = MAX(crx_stat.busy_ms_max, t2 - t0);
+    crx_stat.size_sum += size;
+    crx_stat.size_max = MAX(crx_stat.size_max, size);
+    measured_compression_ratio = MAX(1, (size/128) * 100 / (frame_size_uncompressed/128));
+    return size;
+}
+
+/* Double buffering relies on raw_lv_redirect_edmac. Mark the middle of our buffer
+ * before the clip: if the first frame that should be there did not overwrite the
+ * mark, the redirection does not work in this mode. */
+#define CRX_REDIRECT_MARK 0x5AC35AC3
+static volatile uint32_t * crx_redirect_mark()
+{
+    return (volatile uint32_t *) (((uint32_t) UNCACHEABLE(fullsize_buffers[0]) +
+        (crop_y() + res_y / 2) * raw_info.pitch + (crop_x() + res_x / 2) * BPP / 8) & ~3);
+}
+
+static int crx_redirect_ok(int fullsize_index)
+{
+    if (crx_stat.redirect_checked || fullsize_index != 0 || fullsize_buffers[0] == fullsize_buffers[1])
+    {
+        return 1;
+    }
+
+    crx_stat.redirect_checked = 1;
+    if (*crx_redirect_mark() != CRX_REDIRECT_MARK)
+    {
+        return 1;
+    }
+
+    /* go on with Canon's buffer only */
+    crx_stat.redirect_failed = 1;
+    fullsize_buffers[0] = fullsize_buffers[1];
+    return 0;
+}
+
+/* from compress_task: one frame, already in a slot marked as SLOT_CAPTURING */
+static void crx_process_slot(int slot_index, int fullsize_index)
+{
+    int size = CRAW_CRX_BAD_FRAME;
+    if (crx_redirect_ok(fullsize_index))
+    {
+        size = crx_compress_frame(slot_index, fullsize_buffers[fullsize_index], 1000, 0);
+    }
+
+    if (size > 0)
+    {
+        shrink_slot(slot_index, size);
+        frame_fake_edmac_check(slot_index);
+        return;
+    }
+
+    /* no image data: leave a small empty block, to be skipped by all MLV readers */
+    uint32_t null_tag;
+    memcpy(&null_tag, "NULL", 4);
+    slots[slot_index].is_meta = 1;
+    slot_write32(slot_index, 0, null_tag);
+    shrink_slot(slot_index, 512 - VIDF_HDR_SIZE - 4);
+
+    if (size == CRAW_CRX_DEAD)
+    {
+        printf("CRX: %s\n", crx_error);
+        NotifyBox(5000, "CRX: %s", crx_error);
+        DBG_REASON("CRX encoder stopped, see CRAW_TEST.LOG");
+        buffer_full = 1;
+    }
+}
+
 static void compress_task()
 {
     ASSERT(compress_mq == 0);
@@ -3279,6 +3393,14 @@ static void compress_task()
         /* we must receive a slot marked as "capturing in progress" */
         ASSERT(slots[slot_index].status == SLOT_CAPTURING);
         ASSERT(slots[slot_index].ptr);
+
+        if (OUTPUT_CRX)
+        {
+            crx_process_slot(slot_index, fullsize_index);
+            slots[slot_index].status = SLOT_FULL;
+            edmac_active = 0;
+            continue;
+        }
 
         void* out_ptr = slots[slot_index].ptr + VIDF_HDR_SIZE;
         void* fullSizeBuffer = fullsize_buffers[fullsize_index];
@@ -3457,19 +3579,11 @@ void process_frame(int next_fullsize_buffer_pos)
     /* set VIDF metadata for this frame */
     vidf_hdr.frameNumber = slots[capture_slot].frame_number - 1;
     mlv_set_timestamp((mlv_hdr_t*)&vidf_hdr, mlv_start_timestamp);
-    vidf_hdr.cropPosX = (skip_x + 7) & ~7;
-    vidf_hdr.cropPosY = skip_y & ~1;
+    vidf_hdr.cropPosX = crop_x();
+    vidf_hdr.cropPosY = crop_y();
     vidf_hdr.panPosX = skip_x;
     vidf_hdr.panPosY = skip_y;
     slot_write_vidf_hdr(capture_slot, &vidf_hdr);
-
-    /* CRX direct source: latch THIS frame's surface address now, in the LiveView
-     * task, so the writer encodes frame N from frame N (review finding P1).
-     * Never latch during RAW_PRE_RECORDING: those frames do not enter
-     * writing_queue here, so latching them desyncs the FIFO (review A1). */
-    if (raw_recording_state != RAW_PRE_RECORDING &&
-        OUTPUT_CRX && crx_direct_src && !crx_direct_fallback && crx_direct_available())
-        craw_crx_latch_src((uint64_t)crx_direct_src_addr());
 
     //~ printf("saving frame %d: slot %d ptr %x\n", frame_count, capture_slot, ptr);
 
@@ -3477,6 +3591,7 @@ void process_frame(int next_fullsize_buffer_pos)
     /* for some reason, compression cannot be started from vsync */
     /* let's delegate it to another task */
     if (!compress_mq) { DBG_REASON("compress_mq missing"); buffer_full = 1; return; }
+    if (OUTPUT_CRX) edmac_active = 1;       /* cleared by compress_task */
     msg_queue_post(compress_mq, capture_slot | (next_fullsize_buffer_pos << 16));
     dbg_frames_queued++;
 
@@ -3507,7 +3622,18 @@ unsigned int FAST raw_rec_vsync_cbr(unsigned int unused)
         return 0;
     }
     if (buffer_full) return 0;
-    
+
+    if (OUTPUT_CRX && edmac_active)
+    {
+        /* The previous frame is still being compressed: drop this one, and let the next
+         * capture overwrite it instead of the buffer in use. The missing frame number
+         * shows the gap (pre-recorded frames have to be numbered without gaps). */
+        raw_lv_redirect_edmac(fullsize_buffers[(fullsize_buffer_pos + 1) % 2]);
+        if (raw_recording_state != RAW_PRE_RECORDING) frame_count++;
+        crx_stat.late++;
+        return 0;
+    }
+
     /* double-buffering */
     raw_lv_redirect_edmac(fullsize_buffers[fullsize_buffer_pos % 2]);
 
@@ -3780,287 +3906,12 @@ void finish_chunk(FILE *f, int card_index)
 /* ptr: CPU address, or bus address on DRAM channel dram_ch (DRAM Ch3 slots) */
 static int write_buffer(FILE *f, void *ptr, int dram_ch, int size)
 {
+    dbg_writes++;
     if (dram_ch)
     {
         return FIO_WriteFileIBus(f, ((uint64_t)dram_ch << 32) | (uint32_t)ptr, size);
     }
     return FIO_WriteFile(f, ptr, size);
-}
-
-/* ---- C-RAW writer ---------------------------------------------------------
- *
- * Replaces the raw frame body with a CRXV record produced by Canon's encoder.
- * The RAW capture side is untouched: the slot still holds VIDF_HDR_SIZE + raw
- * bytes at 14 bpp, exactly like the 14-bit uncompressed path, so slot sizing,
- * EDMAC alignment and DRAM Ch3 usage stay identical.
- *
- * The VIDF header is rebuilt from the per-frame template (same crop/pan/timestamp
- * fields) with blockSize covering header + CRXV. Body layout, per the EOS R fork:
- *   'CRXV' ver n hs | sizes[n] at +32 | CMP1 main header | n bitstream chunks
- * The main header and the chunks live in IBus-only memory, so they are streamed
- * straight to the card with FIO_WriteFileIBus - no CPU copy, no HPCopy.
- */
-/* --- group C: direct encoder source -------------------------------------
- *
- * Canon's Mem1WritePath publishes the RAW LiveView frame it just wrote:
- *   state+0x88  u64 IBus address of this frame - complete, channel included,
- *               the same value Canon hands to set_address64(8, ...) (consts.h:161)
- *   The DRAM-channel "region" byte is NOT in this struct: consts.h:171 puts it
- *   at RAW_LV_EDMAC_CHANNEL_ADDR (0xD2430200) + 0xa0. Reading 0x16078+0xa0 (as
- *   an earlier version did) returns unrelated RAM - it produced a channel of 8
- *   and rewrote the valid Ch2 address.
- * Encoding straight from is saves the slot copy. It is OFF by default because
- * the address/channel convention is only half-verified (review finding B3) and
- * the slot path is the known-good one; the log records everything needed to
- * decide when it is safe to turn on.
- */
-#define CRX_RAWLV_BASE  0x00016078u   /* RAW_LV_IMGC_STATE (consts.h) */
-
-/* RAW LiveView surface width in pixels (consts.h RAW_LV_WIDTH, +0x58). */
-static int crx_surface_width(void)
-{
-    int w = *(volatile int *)(uintptr_t)(CRX_RAWLV_BASE + 0x58);
-    return (w > 0 && w < 65536) ? w : 0;
-}
-
-static int crx_direct_available(void)
-{
-    return *(volatile uint32_t *)(uintptr_t)CRX_RAWLV_BASE ? 1 : 0;
-}
-
-static uint64_t crx_direct_src_addr(void)
-{
-    return *(volatile uint64_t *)(uintptr_t)(CRX_RAWLV_BASE + 0x88);
-}
-
-/* Encode time budget: the plan says fall back to the slot path when an encode
- * costs more than 60% of the frame period (Phase 3 acceptance). */
-static void crx_note_encode_time(int ms)
-{
-    int fps = fps_get_current_x1000();
-    int frame_ms;
-
-    if (fps <= 0) return;
-    frame_ms = 1000000 / fps;
-    if (frame_ms <= 0) return;
-
-    if (!crx_direct_src || crx_direct_fallback) return;
-
-    if (ms * 10 > frame_ms * 6)
-    {
-        if (++crx_direct_slow_hits >= 2)
-        {
-            /* Falling back to the slot mid-clip is only safe when both sources
-             * have the same pitch: the encoder line was fixed at start(). */
-            if (crx_surface_width() > 0 && crx_surface_width() != res_x)
-            {
-                printf("C-RAW: direct path too slow, but surface pitch %d != %d - "
-                       "cannot fall back mid-clip; skipping frames instead\n",
-                       crx_surface_width(), res_x);
-                return;
-            }
-            crx_direct_fallback = 1;
-            printf("C-RAW: direct source too slow (%d ms of %d ms frame) - "
-                   "falling back to the slot path\n", ms, frame_ms);
-            craw_crx_note_result(-100, ms, 0, 0, 0, 0, 0, 0);
-        }
-    }
-    else
-    {
-        crx_direct_slow_hits = 0;
-    }
-}
-
-#define CRX_AL64(x) (((uint32_t)(x) + 63u) & ~63u)
-
-/* Zero padding after a CRXV part of `size` bytes, up to the next 64-byte
- * boundary. FIO_WriteFile flushes the cache for a cacheable source. */
-static int crx_write_pad(FILE *f, uint32_t size)
-{
-    static const uint8_t zero[64];
-    uint32_t pad = CRX_AL64(size) - size;
-    if (!pad) return 1;
-    return (uint32_t)FIO_WriteFile(f, zero, pad) == pad;
-}
-
-static REQUIRES(RawRecTask)
-int crx_write_vidf(FILE *f, void *ptr, int dram_ch, int card_index)
-{
-    struct craw_crx_frame fr;
-    uint8_t crxv[CRAW_CRX_HDR_SIZE];
-    uint8_t hdrbuf[VIDF_HDR_SIZE];   /* struct + frameSpace padding, like every other VIDF */
-    mlv_vidf_hdr_t vh;
-    uint64_t src;
-    uint32_t total;
-    uint32_t crx_handle = 0;      /* released only after the payload is written */
-    int i;
-
-    if (crx_direct_src && !crx_direct_fallback && crx_direct_available())
-    {
-        /* Canon's RAW LV frame. RAW_LV_IMGC_STATE +0x88 ALREADY holds a complete
-         * 64-bit IBus address - it is what Canon feeds to EDMAC ch 8 via
-         * set_address64(8, *(u64 *)(state + 0x88)) [0xe0845824], and the card log
-         * showed it as 0x00000002_10700000, i.e. DRAM Ch2.
-         *
-         * Do NOT OR a "channel" into the high word here. The old code read
-         * 0x16078 + 0xa0 and used its low nibble; that offset is not part of this
-         * struct at all (consts.h: the region/DRAM-channel byte lives at
-         * RAW_LV_EDMAC_CHANNEL_ADDR 0xD2430200 + 0xa0), so it returned stack/heap
-         * garbage - on the card it read 8 and rewrote the valid channel 2 into a
-         * channel 8 that does not exist on DIGIC X. An encoder DMA to a
-         * non-existent channel is exactly how this path froze the camera. */
-        src = craw_crx_take_src_or_live(crx_direct_src_addr());
-        if (++crx_direct_logged == 1 || (crx_direct_logged % 300) == 0)
-        {
-            printf("C-RAW direct src=0x%08X%08X frame=%d\n",
-                   (unsigned)(src >> 32), (unsigned)(uint32_t)src, crx_direct_logged);
-        }
-    }
-    else
-    {
-        src = dram_ch ? (((uint64_t)dram_ch << 32) | (uint32_t)ptr)
-                      : (uint64_t)(uint32_t)(uintptr_t)ptr;
-        src += VIDF_HDR_SIZE;
-        if (!dram_ch && !crx_warned_cpu_src)
-        {
-            /* Without an IBus/DRAM3 slot the source is a plain CPU address.
-             * Canon's encoder reads IBus space, so this clip is expected to
-             * produce garbage - say so once instead of silently. */
-            crx_warned_cpu_src = 1;
-            printf("C-RAW: WARNING slot is not IBus memory (dram_ch=0) - "
-                   "encoder source 0x%08X may be unreadable\n", (unsigned)(uint32_t)src);
-        }
-    }
-
-    /* Canon's encoder is shared: if Canon starts recording (or is recording)
-     * while our clip runs, encoding now would collide on the same manager/ring.
-     * Abort the clip cleanly; frames already written remain valid. */
-    if (RECORDING_H264)
-    {
-        printf("C-RAW: aborted - Canon is recording (RECORDING_H264)\n");
-        NotifyBox(6000, "C-RAW: Canon started recording - clip aborted");
-        return 0;
-    }
-
-    /* 1000 ms, not the probe's 8 s: the writer task is blocked while waiting, and
-     * a stalled encode must fail the clip quickly instead of freezing recording. */
-    {
-        int t0 = get_ms_clock();
-        /* The FIRST encode of a clip pays the encoder bring-up cost (algsmgr
-         * task start, buffer allocation) on top of the encode itself, so the
-         * 1000 ms writer budget is too short there - on the card the first two
-         * frames both timed out at exactly 1000/999 ms (rc=-3, CRAW_TEST.LOG).
-         * Give frame 0 a generous budget and keep the clip from freezing for
-         * long: 5 s once, then 1 s per frame. */
-        int crx_timeout = (crx_frames_encoded == 0) ? 5000 : 1000;
-        int erc = craw_crx_encode(src, &fr, crx_timeout, &crx_handle);
-        int dt  = get_ms_clock() - t0;
-
-        if (erc != 0)
-        {
-            craw_crx_note_result(erc, dt, 0, 0, 0, 0, 0, 0);
-            if (erc == -6)
-            {
-                /* Canon re-initialised the shared encoder during our clip (a
-                 * movie or a still is being encoded). Stop the clip instead of
-                 * writing bitstream that belongs to Canon's frame. */
-                printf("C-RAW: aborted - Canon took the encoder back "
-                       "(movie/still encoding during the clip)\n");
-                NotifyBox(6000, "C-RAW: Canon used the encoder - clip aborted");
-                goto write_fail;
-            }
-            printf("C-RAW: encode failed rc=%d after %d ms\n", erc, dt);
-            /* Flush now: if this failure is the first symptom of an encoder
-             * hang, the clip will die before stop() and we would lose the log. */
-            craw_crx_log_flush("ML/LOGS/CRAW_TEST.LOG");
-            if (craw_crx_hard_error())
-            {
-                /* The encoder stopped answering. Retrying is pointless and the
-                 * hardware already froze once doing that, so end the clip. */
-                printf("C-RAW: encoder stopped answering - clip aborted\n");
-                NotifyBox(5000, "C-RAW: encoder khong tra loi - da dung clip");
-                goto write_fail;
-            }
-            return 0;
-        }
-
-        crx_frames_encoded++;
-        crx_note_encode_time(dt);
-        craw_crx_note_addrs(fr.hdr_raw, fr.hdr_fio,
-                            fr.n > 0 ? fr.chunk_raw[0] : 0,
-                            fr.n > 0 ? fr.chunk_hi[0] : 0,
-                            fr.n > 0 ? fr.chunk_fio[0] : 0,
-                            fr.n > 0 ? fr.chunk_size[0] : 0);
-        {
-            uint32_t tot = CRAW_CRX_HDR_SIZE + fr.hs;
-            int k;
-            for (k = 0; k < fr.n; k++) tot += fr.chunk_size[k];
-            craw_crx_note_result(0, dt, fr.hs, fr.n,
-                                 fr.chunk_size[0],
-                                 fr.n > 1 ? fr.chunk_size[1] : 0,
-                                 fr.n > 2 ? fr.chunk_size[2] : 0,
-                                 tot);
-        }
-    }
-
-    craw_crx_pack_header(&fr, crxv);
-
-    vh = vidf_hdr;
-    mlv_set_type((mlv_hdr_t *)&vh, "VIDF");
-    /* CRXV layout read by crx2mlv.py (the only decoder, EOS R port): the CMP1
-     * main header and every entry are each padded to 64 bytes in the file
-     * (`e = q + 192 + AL(hs)`, `e += AL(s)`). Writing them back-to-back made
-     * every entry after a non-64 header (R8: hs = 52) decode from the wrong
-     * offset. blockSize counts the padding. */
-    total = VIDF_HDR_SIZE + CRAW_CRX_HDR_SIZE + CRX_AL64(fr.hs);
-    for (i = 0; i < fr.n; i++) total += CRX_AL64(fr.chunk_size[i]);
-    vh.blockSize = total;
-    vh.frameSpace = VIDF_HDR_SIZE - sizeof(mlv_vidf_hdr_t);
-
-    /* The header AREA is VIDF_HDR_SIZE (64) while the struct is only 32 bytes,
-     * with frameSpace telling readers the rest is padding. Writing &vh directly
-     * would read 32 bytes past the struct (stack garbage into the file), so the
-     * struct goes into a zeroed VIDF_HDR_SIZE buffer first. */
-    memset(hdrbuf, 0, sizeof(hdrbuf));
-    memcpy(hdrbuf, &vh, sizeof(vh));
-
-    /* The encoder buffers must stay valid until the last IBus write is done, so
-     * the handle is released only after the payload (review finding B1).
-     * Stage markers (see craw_crx.h) locate a hang in this write sequence; the
-     * breadcrumb is only written on frame 0. */
-    craw_crx_set_stage(30);          /* before writing VIDF header */
-    if ((uint32_t)FIO_WriteFile(f, hdrbuf, VIDF_HDR_SIZE) != (uint32_t)VIDF_HDR_SIZE) goto write_fail;
-    craw_crx_set_stage(31);          /* before CRXV header write */
-    if ((uint32_t)FIO_WriteFile(f, crxv, CRAW_CRX_HDR_SIZE) != (uint32_t)CRAW_CRX_HDR_SIZE) goto write_fail;
-    craw_crx_set_stage(32);          /* before header IBus write */
-    craw_crx_breadcrumb("before-hdr-ibus");
-    if ((uint32_t)FIO_WriteFileIBus(f, fr.hdr_fio, fr.hs) != fr.hs) goto write_fail;
-    if (!crx_write_pad(f, fr.hs)) goto write_fail;
-    craw_crx_set_stage(33);          /* header IBus write returned */
-    for (i = 0; i < fr.n; i++)
-    {
-        craw_crx_set_stage_arg(i);
-        craw_crx_set_stage(34);      /* before chunk i IBus write */
-        if (i == 0) craw_crx_breadcrumb("before-chunk0-ibus");
-        if ((uint32_t)FIO_WriteFileIBus(f, fr.chunk_fio[i], fr.chunk_size[i]) != fr.chunk_size[i])
-            goto write_fail;
-        if (!crx_write_pad(f, fr.chunk_size[i])) goto write_fail;
-    }
-    craw_crx_set_stage(35);          /* after all chunks */
-    craw_crx_set_stage(36);          /* before craw_crx_release */
-    craw_crx_release(crx_handle);
-    craw_crx_set_stage(37);          /* after release (frame complete) */
-    craw_crx_breadcrumb("frame-complete");
-
-    written_total[card_index] += total;
-    written_chunk[card_index] += total;
-    chunk_frame_count[card_index] += 1;
-    dbg_frames_written++;
-    return (int)total;
-
-write_fail:
-    craw_crx_release(crx_handle);
-    return 0;
 }
 
 static REQUIRES(RawRecTask)
@@ -4101,25 +3952,6 @@ int write_frames(FILE **pf, void *ptr, int dram_ch, int group_size, int num_fram
         }
     }
     
-    /* C-RAW: every VIDF is a variable-size CRXV, so it has its own write path and
-     * its own byte accounting. Meta blocks (num_frames == 0) are written as-is.
-     * This MUST stay after the 4 GB rotation above, otherwise a long CRX clip
-     * would run past the FAT32 limit. group_size (the uncompressed size) is used
-     * as a conservative bound for the rotation test. */
-    if (OUTPUT_CRX)
-    {
-        if (num_frames > 0)
-        {
-            if (!crx_write_vidf(f, ptr, dram_ch, card_index))
-                return 0;
-        }
-        else if (write_buffer(f, ptr, dram_ch, group_size) != group_size)
-        {
-            return 0;
-        }
-        return 1;
-    }
-
     int r = write_buffer(f, ptr, dram_ch, group_size);
 
     if (r != group_size) /* 4GB limit or card full? */
@@ -4135,7 +3967,6 @@ int write_frames(FILE **pf, void *ptr, int dram_ch, int group_size, int num_fram
                 take_semaphore(write_queue_sem, 0);
 
             writing_queue_head = writing_queue_tail;
-            if (OUTPUT_CRX) craw_crx_reset_src();
             if (card_spanning)
                 give_semaphore(write_queue_sem);
 
@@ -4200,6 +4031,138 @@ int write_frames(FILE **pf, void *ptr, int dram_ch, int group_size, int num_fram
     return 1;
 }
 
+/* Second register of the raw DMA channel. When Canon records 12 or 10 bits (CRM), it
+ * sets this field besides the bit depth of the pack unit (0xE08481C8, which clears it
+ * for 14 bits); its own 12-bit LiveView setup (0xE0366D36) does not. Probably how the
+ * dropped bits are rounded: craw.lsb_step = 1 is there to find out. */
+#define CRX_LSB_STEP_REG    0xD24310B4      /* channel 8 */
+#define CRX_LSB_STEP_MASK   0x00003F24
+static uint32_t crx_lsb_step_saved = 0;
+static int crx_lsb_step_active = 0;
+
+static void crx_lsb_step_set(int enable)
+{
+    uint32_t old_int = cli();
+    uint32_t value = MEM(CRX_LSB_STEP_REG);
+    if (enable)
+    {
+        crx_lsb_step_saved = value & CRX_LSB_STEP_MASK;
+        MEM(CRX_LSB_STEP_REG) = (value & ~CRX_LSB_STEP_MASK) | (BPP == 12 ? 0x304 : 0x1704);
+    }
+    else if (crx_lsb_step_active)
+    {
+        MEM(CRX_LSB_STEP_REG) = (value & ~CRX_LSB_STEP_MASK) | crx_lsb_step_saved;
+    }
+    crx_lsb_step_active = enable;
+    sei(old_int);
+}
+
+static int crx_refuse(const char * reason)
+{
+    static char msg[64];
+    snprintf(msg, sizeof(msg), "CRX refused: %s", reason);
+    DBG_REASON(msg);
+    printf("%s\n", msg);
+    NotifyBox(6000, "%s", msg);
+    return 0;
+}
+
+/* Before the clip, with all buffers allocated and the bit depth set: take the encoder and
+ * compress one LiveView frame into the first slot, to be sure that everything works. This
+ * also gets the slow first encode and the compression ratio out of the way. */
+static REQUIRES(settings_sem)
+int crx_clip_start()
+{
+    static const uint32_t pack_ctrl[] = { 0x01, 0x11, 0x21 };   /* 10, 12, 14 bits */
+
+    memset(&crx_stat, 0, sizeof(crx_stat));
+    crx_error = "none";
+
+    if (!crx_supported)
+        return crx_refuse("camera not supported");
+    if (valid_slot_count < 2)
+        return crx_refuse("no memory");
+
+    /* did the sensor DMA really switch to this bit depth? */
+    int hw_pitch = raw_lv_hw_stride() & 0x3FFFE;
+    if (raw_lv_hw_pack_ctrl() != pack_ctrl[(BPP - 10) / 2] || hw_pitch != (int) raw_info.pitch)
+        return crx_refuse("sensor data has another bit depth");
+
+    if (crx_lsb_step && BPP < 14)
+    {
+        crx_lsb_step_set(1);
+        wait_lv_frames(2);
+    }
+
+    crx_clip_active = 1;
+    if (craw_crx_start(res_x, res_y, BPP, raw_info.width) != 0)
+        return crx_refuse(craw_crx_error());
+
+    int size = crx_compress_frame(0, fullsize_buffers[1], 5000, 1);
+    if (size < 0)
+        return crx_refuse(crx_error);
+
+    printf("CRX: %dx%d %d-bit, %d KB/frame (%d%%)\n", res_x, res_y, BPP, size / 1024, measured_compression_ratio);
+
+    /* statistics are for the recorded frames */
+    memset(&crx_stat, 0, sizeof(crx_stat));
+    if (fullsize_buffers[0] != fullsize_buffers[1])
+    {
+        *crx_redirect_mark() = CRX_REDIRECT_MARK;
+    }
+    return 1;
+}
+
+/* after the clip, also if it did not start */
+static REQUIRES(RawRecTask)
+void crx_clip_stop()
+{
+    if (crx_lsb_step_active)
+    {
+        crx_lsb_step_set(0);
+    }
+
+    if (!crx_clip_active)
+    {
+        return;
+    }
+    crx_clip_active = 0;
+
+    /* compress_task may still be waiting for the encoder (1 second at most) */
+    for (int i = 0; i < 20 && edmac_active; i++)
+    {
+        msleep(100);
+    }
+    craw_crx_stop();
+
+    static char log[2048];
+    int frames = MAX(crx_stat.frames, 1);
+    int avg = crx_stat.size_sum / frames;
+    int bpp100 = (int64_t) avg * 800 / (res_x * res_y);
+    int len = snprintf(log, sizeof(log),
+        "CRX %dx%d %d-bit, raw %dx%d pitch %d, crop %d,%d, lsb step %d\n"
+        "frames %d, bad %d, too big %d, late %d\n"
+        "size: avg %d max %d bytes, %s%d.%02d bits/pixel\n"
+        "copy ms: avg %d max %d; encode + copy max %d of %d ms\n"
+        "double buffering: %s, last error: %s\n",
+        res_x, res_y, BPP, raw_info.width, raw_info.height, raw_info.pitch, crop_x(), crop_y(), crx_lsb_step,
+        crx_stat.frames, crx_stat.bad, crx_stat.too_big, crx_stat.late,
+        avg, crx_stat.size_max, FMT_FIXEDPOINT2(bpp100),
+        crx_stat.copy_ms_sum / frames, crx_stat.copy_ms_max, crx_stat.busy_ms_max,
+        1000000 / MAX(fps_get_current_x1000(), 1),
+        crx_stat.redirect_failed ? "FAILED, used Canon's buffer only" :
+        crx_stat.redirect_checked ? "ok" : "not used", crx_error);
+    len = MIN(len, (int) sizeof(log) - 1);
+    len += craw_crx_report(log + len, sizeof(log) - len);
+
+    FILE * f = FIO_CreateFile("ML/LOGS/CRAW_TEST.LOG");
+    if (f)
+    {
+        FIO_WriteFile(f, log, len);
+        FIO_CloseFile(f);
+    }
+}
+
 extern thunk ErrCardForLVApp_handler;
 
 /* note: called from raw_video_rec_task */
@@ -4251,6 +4214,7 @@ void raw_video_rec_task(uint32_t card_index)
         dbg_vsync_calls = 0;
         dbg_frames_queued = 0;
         dbg_frames_written = 0;
+        dbg_writes = 0;
         dbg_reason_set = 0;
         dbg_reason_txt = "none (loop ended normally)";
 
@@ -4275,12 +4239,6 @@ void raw_video_rec_task(uint32_t card_index)
         pre_record_triggered = !pre_record && !rec_trigger;
         pre_record_first_frame = 0;
 
-        /* C-RAW: bring Canon's encoder stage up for the lifetime of this clip.
-         * This saves/clears the "encoder id 0 initialised" flag so Canon
-         * re-initialises the encoder from our descriptor; craw_crx_stop() hands
-         * it back. Failure is non-fatal: the writer will report encode errors.
-         * The frame we encode is exactly the frame that would otherwise be
-         * written raw (res_x x res_y at container BPP), with its own line size. */
         if (video_mode_fps > 30)
         {
             /* Raw/CRX recording on this port requires <=30p: at 50p Canon's
@@ -4288,7 +4246,7 @@ void raw_video_rec_task(uint32_t card_index)
              * (CRASH01.LOG, SensorDriverState.c:2841 ImgSche, row 6). */
             DBG_REASON("refused: video_mode_fps > 30");
             NotifyBox(5000, "RAW: 50p/60p chua ho tro\nDoi sang 24/25/30p");
-            printf("C-RAW: refused, video_mode_fps=%d (>30)\n", video_mode_fps);
+            printf("raw: refused, video_mode_fps=%d (>30)\n", video_mode_fps);
             goto cleanup;
         }
         if (res_x <= 0 || res_y <= 0)
@@ -4304,158 +4262,12 @@ void raw_video_rec_task(uint32_t card_index)
                    res_x, res_y);
             goto cleanup;
         }
-        if (OUTPUT_CRX && use_h264_proxy())
+        if (OUTPUT_CRX && (use_h264_proxy() || RECORDING_H264))
         {
-            /* Canon's movie encoder and the CRX stage share the same algsmgr
-             * manager: starting H.264 would re-initialise the encoder under us
-             * and free the buffers. Refuse instead of corrupting both. */
-            DBG_REASON("refused: C-RAW with H.264 proxy");
-            NotifyBox(5000, "C-RAW: turn OFF movie proxy/H.264\n(C-RAW needs the encoder to itself)");
+            /* Canon's movie recording uses the same encoder manager */
+            DBG_REASON("refused: CRX with H.264");
+            NotifyBox(5000, "CRX: turn OFF H.264 proxy");
             goto cleanup;
-        }
-        if (OUTPUT_CRX)
-        {
-            int crx_rc;
-            /* Tested-geometry guard: these are the only combinations this port has actually
-             * recorded and decoded on the body. Anything else is refused before the encoder
-             * is touched, instead of writing a clip that turns out to be garbage.
-             *   C-RAW : up to 2064x1160 source (1920x1080 container proven, 149 frames clean)
-             *   RAW   : up to 1920x540   (uncompressed 12/14-bit is bandwidth bound) */
-            if (raw_tested_only)
-            {
-                int tested_ok = OUTPUT_CRX ? (res_x <= 2064 && res_y <= 1160)
-                                           : (res_x <= 1920 && res_y <= 540);
-                if (!tested_ok)
-                {
-                    DBG_REASON("geometry outside the tested set (raw.tested_only=1)");
-                    printf("RAW: refused %dx%d - tested max is %s; "
-                           "set raw.tested_only=0 to override\n",
-                           res_x, res_y, OUTPUT_CRX ? "2064x1160" : "1920x540");
-                    NotifyBox(6000, "RAW: %dx%d chua test\n%s tested: %s\n"
-                                    "(raw.tested_only=0 de bo qua)",
-                             res_x, res_y, OUTPUT_CRX ? "C-RAW" : "RAW",
-                             OUTPUT_CRX ? "<=2064x1160" : "<=1920x540");
-                    goto cleanup;
-                }
-            }
-            crx_direct_fallback = 0;
-            crx_direct_slow_hits = 0;
-            crx_direct_logged = 0;
-            crx_warned_cpu_src = 0;
-            crx_frames_encoded = 0;
-            craw_crx_clear_hard_error();
-            if (RECORDING_H264)
-            {
-                NotifyBox(5000, "C-RAW: stop Canon recording first");
-                goto cleanup;
-            }
-            /* desc[8] is a line length in PIXELS for the encoder's own DMA. The
-             * direct source is Canon's RAW LV surface, which is WIDER than our
-             * container (known R8 tap geometry: 2064 px, pitch 3612 = 2064*14/8).
-             * Encoding a 1920-wide crop of it with our own 3360-byte line would
-             * make the encoder read the wrong rows, so pass the surface pitch and
-             * keep the container at res_x/res_y. Canon does exactly this for a
-             * cropped C-RAW still ("line = full MEM1 width, addr at crop's first
-             * pixel", EOS R crx_rec_start). */
-            /* Read the surface geometry once: it is a live register written by
-             * Canon every frame, so three separate reads could disagree. Refuse
-             * BEFORE taking the encoder when the direct source has no geometry. */
-            int crx_src_w = crx_direct_src ? crx_surface_width() : 0;
-            if (crx_direct_src && crx_src_w <= 0)
-            {
-                DBG_REASON("refused: direct source but surface width is 0");
-                NotifyBox(6000, "C-RAW: Canon RAW tap not ready\nclip refused");
-                goto cleanup;
-            }
-            /* One line length for everything: start(), the console line and
-             * CRAW_TEST. The old code passed the surface pitch to start() but
-             * logged res_x*BPP/8, so the log disagreed with the descriptor that
-             * was actually sent (3360 vs 3612). */
-            /* The experimental format encodes a real 12-bit tap, so the descriptor must
-             * declare 12 as the SOURCE depth; every other CRX format keeps the proven
-             * 14-bit source. Kept outside the block so every log/note uses the same value
-             * (the first version printed 14 everywhere and CRAW_TEST.LOG recorded
-             * bpp=14 desc5=12 - review e2). */
-            int crx_src_bpp_now = (output_format == OUTPUT_12BIT_CRX_EXP) ? 12 : 14;
-            int crx_src_line  = ((crx_src_w > 0 ? crx_src_w : res_x) * BPP) / 8;
-            {
-                int crx_enc_want = crx_enc_bpp_cfg ? crx_enc_bpp_cfg : CRX_ENC_BPP;
-                crx_enc_bpp_used = 14;  /* 0 = menu */
-                if (crx_enc_want != 14 && crx_enc_want != 12 && crx_enc_want != 10)
-                    crx_enc_want = 14;
-                if (output_format == OUTPUT_12BIT_CRX_EXP)
-                {
-                    /* A 12-bit stream can only use the plain lossless profile: the C-RAW
-                     * profile asserts unless bpp == 14 (0xE088F5A2). Refuse knobs that
-                     * would take it elsewhere instead of writing garbage. */
-                    if (crx_desc_type != 0 || crx_desc_word8 != 0)
-                    {
-                        DBG_REASON("CRX 12-bit: needs desc_type=0 and desc_word8=0");
-                        NotifyBox(6000, "CRX 12-bit: set craw.desc_type=0\nand craw.desc_word8=0");
-                        goto cleanup;
-                    }
-                }
-                printf("C-RAW depth: source %d-bit, encoder asked for %d-bit "
-                       "(craw.enc_bpp=%d, menu says %d)\n",
-                       crx_src_bpp_now, crx_enc_want, crx_enc_bpp_cfg, CRX_ENC_BPP);
-                crx_enc_bpp_used = crx_enc_want;
-                /* real crop of this readout (raw_capture_info binning/skipping), so the C-RAW
-                 * source addresses the first image pixel instead of the OB strip */
-                craw_crx_set_crop(skip_x, skip_y);
-                crx_rc = craw_crx_start(res_x, res_y, crx_src_bpp_now,
-                                        crx_src_line, crx_enc_want);
-                printf("C-RAW: desc[0x14]=%d (source depth), line %d B, container %dx%d\n",
-                       crx_src_bpp_now, crx_src_line, res_x, res_y);
-            }
-            crx_clip_active = 1;
-            printf("C-RAW source: %s width=%d line=%d bytes (container %dx%d, "
-                   "enc %d-bit)\n",
-                   crx_direct_src ? "Canon tap" : "DRAM3 slot",
-                   crx_src_w > 0 ? crx_src_w : res_x, crx_src_line, res_x, res_y,
-                   crx_enc_bpp_used);
-            printf("C-RAW geometry: %dx%d line=%d bpp=%d enc=%d-bit fps=%d.%03d "
-                   "direct=%d surface=%d\n",
-                   res_x, res_y, crx_src_line, crx_src_bpp_now, crx_enc_bpp_used,
-                   fps_get_current_x1000() / 1000, fps_get_current_x1000() % 1000,
-                   crx_direct_src, crx_surface_width());
-            {
-                /* Report what the encoder will be pointed at, so the log answers
-                 * "slot or Canon surface?" without a second run. The 64-bit IBus
-                 * address comes from +0x88 (complete, channel included). */
-                uint64_t s = crx_direct_src ? crx_direct_src_addr() : 0;
-                craw_crx_note_clip(res_x, res_y, crx_src_line, crx_src_bpp_now,
-                                   crx_enc_bpp_used,
-                                   fps_get_current_x1000(), crx_direct_src,
-                                   (uint32_t)s, (uint32_t)(s >> 32),
-                                   crx_direct_src ? (uint32_t)(s >> 32) : 0u);
-            }
-            /* B3 mitigation: a pitch mismatch means the encoder would read the
-             * wrong rows. The slot path uses res_x as the row length, so if
-             * Canon is writing a different width this clip is guaranteed bad. */
-            if (crx_src_w > 0 && crx_src_w != res_x)
-            {
-                printf("C-RAW: WARNING surface width %d != container %d - "
-                       "encoder uses the surface pitch, frame is a %d-wide crop\n",
-                       crx_src_w, res_x, res_x);
-            }
-            /* Surface geometry the direct source reads (RAW_LV_IMGC_STATE +0x58
-             * width, +0x88 u64 IBus address) plus the EDMAC region byte at
-             * 0xD24302A0. Written to the card before the first encode so a later
-             * hang still shows it. */
-            if (crx_direct_src)
-                craw_crx_dump_mgr("clip-start", NULL, 0);
-            printf("C-RAW start: rc=%d (%dx%d line %d, enc %d-bit)\n",
-                   crx_rc, res_x, res_y, crx_src_line, CRX_ENC_BPP);
-            if (crx_rc != 0)
-            {
-                /* craw_crx_start() failed (-1 geometry, -2 no algsmgr, -3 init
-                 * flag not 0/1, -4 semaphore, -5 descriptor type unsupported):
-                 * every encode would return -1, so do not create an MLV full of
-                 * nothing. cleanup still flushes CRAW_TEST.LOG (crx_clip_active). */
-                DBG_REASON("refused: C-RAW encoder start failed");
-                NotifyBox(6000, "C-RAW: encoder not available (%d)\nclip refused, see console", crx_rc);
-                goto cleanup;
-            }
         }
 
         if (use_h264_proxy())
@@ -4492,38 +4304,12 @@ void raw_video_rec_task(uint32_t card_index)
         alloc_dram3();          /* DIGIC X: only held while recording */
         setup_buffers();
         setup_bit_depth();
-        if (OUTPUT_CRX)
-        {
-            /* The 12-bit experiment is only meaningful if the EDMAC pack unit really
-             * switched: pack control 0x11 = 12-bit (0x21 = 14-bit) and the stride must
-             * be width*12/8. If Canon kept 14-bit the descriptor and the data disagree,
-             * so stop before writing a single frame (it would be silently garbled). */
-            uint32_t hw_pack = raw_lv_hw_pack_ctrl();
-            uint32_t hw_xb   = raw_lv_hw_stride() & 0x3FFFE;
-            /* raw_lv_request_bpp() always programs xb from the TAP width, not from our
-             * container width, so the comparison has to use the tap width too - the first
-             * version used res_x and refused every crop (review B1). */
-            int      tap_w   = crx_surface_width();
-            uint32_t want_xb = (tap_w > 0) ? (uint32_t)((tap_w * BPP) / 8) : 0u;
-            printf("C-RAW exp depth check: req %d-bit, pack=0x%02X, xb=%d (want %d, tap %d)\n",
-                   BPP, (unsigned)hw_pack, (int)hw_xb, (int)want_xb, tap_w);
-            if (tap_w <= 0)
-            {
-                DBG_REASON("12-bit CRX: no raw tap geometry");
-                NotifyBox(6000, "CRX 12-bit: no RAW tap geometry");
-                give_semaphore(settings_sem);
-                goto cleanup;
-            }
-            if (output_format == OUTPUT_12BIT_CRX_EXP &&
-                (hw_pack != 0x11u || hw_xb != want_xb))
-            {
-                DBG_REASON("12-bit CRX: hardware refused the 12-bit tap");
-                NotifyBox(6000, "CRX 12-bit: sensor tap not 12-bit\nclip refused");
-                give_semaphore(settings_sem);
-                goto cleanup;
-            }
-        }
+        int crx_failed = OUTPUT_CRX && !crx_clip_start();
         give_semaphore(settings_sem);
+        if (crx_failed)
+        {
+            goto cleanup;
+        }
 
         /* create output file */
         /* Repair the PREVIOUS clip's trailing partial VIDF here: this point is a user action
@@ -4639,7 +4425,6 @@ void raw_video_rec_task(uint32_t card_index)
                     take_semaphore(write_queue_sem, 0);
 
                 writing_queue_head = writing_queue_tail;
-                if (OUTPUT_CRX) craw_crx_reset_src();
 
                 if (card_spanning)
                     give_semaphore(write_queue_sem);
@@ -4679,7 +4464,6 @@ void raw_video_rec_task(uint32_t card_index)
         int last_grouped = w_head;
         
         int group_size = 0;
-        int meta_slots = 0;
         for (int i = w_head; i != w_tail; INC_MOD(i, COUNT(writing_queue)))
         {
             int slot_index = writing_queue[i];
@@ -4708,10 +4492,11 @@ void raw_video_rec_task(uint32_t card_index)
                     ASSERT(slots[slot_index].size < max_frame_size);
                 }
             }
-            else
+
+            if (group_size && group_size + slots[slot_index].size > MAX_WRITE_SIZE)
             {
-                /* count the number of slots being non-VIDF */
-                meta_slots++;
+                /* larger writes need two DMA calls */
+                break;
             }
 
             /* TBH, I don't care if these are part of the same group or not,
@@ -4731,10 +4516,6 @@ void raw_video_rec_task(uint32_t card_index)
 
         /* grouped frames from w_head to last_grouped (including both ends) */
         int num_frames = MOD(last_grouped - w_head + 1, COUNT(writing_queue));
-        /* C-RAW: each frame becomes a variable-size CRXV, so it must be written
-         * on its own - never as part of a contiguous group. */
-        if (OUTPUT_CRX && num_frames > 1) num_frames = 1;
-        
         int free_slots = count_free_slots();
         
         /* if we are about to overflow, save a smaller number of frames, so they can be freed quicker */
@@ -4742,13 +4523,12 @@ void raw_video_rec_task(uint32_t card_index)
         {
             /* measured_write_speed unit: 0.01 MB/s */
             /* FPS unit: 0.001 Hz */
-            /* overflow time unit: 0.1 seconds */
-            int overflow_time = free_slots * 1000 * 10 / fps;
+            /* float: these numbers overflow 32-bit integers with DRAM Ch3 memory or fast cards */
+            float avg_frame_size = (float) group_size / num_frames;
+            float overflow_time = (float) free_slots * max_frame_size / avg_frame_size * 1000 / fps;
             /* better underestimate write speed a little */
-            int avg_frame_size = group_size / num_frames;
-            int frame_limit = overflow_time * 1024 / 10
-                              * (measured_write_speeds[card_index] * 85 / 1000) * 1024
-                              / avg_frame_size / 10;
+            float write_speed = measured_write_speeds[card_index] * 0.85f * 1024 * 1024 / 100;
+            int frame_limit = (int) MIN(overflow_time * write_speed / avg_frame_size, 1e6f);
 
             if (frame_limit >= 0 && frame_limit < num_frames)
             {
@@ -4776,6 +4556,7 @@ void raw_video_rec_task(uint32_t card_index)
         /* mark these frames as "writing" */
         /* also recompute group_size, as the group might be smaller than initially selected */
         group_size = 0;
+        int meta_slots = 0;     /* non-VIDF blocks */
     
         for (int i = w_head; i != after_last_grouped; INC_MOD(i, COUNT(writing_queue)))
         {
@@ -4796,6 +4577,7 @@ void raw_video_rec_task(uint32_t card_index)
 
             slots[slot_index].status = SLOT_WRITING;
             group_size += slots[slot_index].size;
+            meta_slots += slots[slot_index].is_meta ? 1 : 0;
         }
 
         int t0 = get_ms_clock();
@@ -4850,7 +4632,8 @@ void raw_video_rec_task(uint32_t card_index)
                 if (slots[slot_index].frame_number != last_processed_frame + 1)
                 {
                     /* FIXME: Frame order error is always presented when using Card Spanning, does frame order matter in this case? */
-                    if (!card_spanning)
+                    /* CRX: frames dropped by the encoder stage leave gaps */
+                    if (!card_spanning && !OUTPUT_CRX)
                     {
                         bmp_printf(FONT_MED, 30, 110,
                                    "Frame order error: slot %d, frame %d, expected %d ",
@@ -4861,10 +4644,6 @@ void raw_video_rec_task(uint32_t card_index)
                     }
                 }
                 last_processed_frame++;
-            }
-            else
-            {
-                slots[slot_index].is_meta = 0;
             }
 
             free_slot(slot_index);
@@ -4956,6 +4735,10 @@ abort_and_check_early_stop:
         /* write remaining frames */
         /* H.264: we will be recording black frames during this time,
          * so there shouldn't be any starving issues - at least in theory */
+        int flush_first = 0;        /* first slot of the current group */
+        int flush_size = 0;
+        int flush_frames = 0;
+        int flush_head = writing_queue_head;
         for (; writing_queue_head != writing_queue_tail; INC_MOD(writing_queue_head, COUNT(writing_queue)))
         {
             bmp_printf( FONT_MED, 30, 110, 
@@ -4994,7 +4777,7 @@ abort_and_check_early_stop:
                 }
 
                 if (slots[slot_index].frame_number != last_processed_frame + 1
-                    && !card_spanning)
+                    && !card_spanning && !OUTPUT_CRX)
                 {
                     bmp_printf( FONT_MED, 30, 110, 
                         "Frame order error: slot %d, frame %d, expected %d ", slot_index, slots[slot_index].frame_number, last_processed_frame + 1
@@ -5012,18 +4795,40 @@ abort_and_check_early_stop:
 
             slots[slot_index].status = SLOT_WRITING;
 
-            if (indicator_display == INDICATOR_RAW_BUFFER) show_buffer_status();
-            if (!write_frames(&f, slots[slot_index].ptr, slots[slot_index].dram_ch, slots[slot_index].size,
-                              slots[slot_index].is_meta ? 0 : 1, card_index))
+            if (!flush_size)
             {
-                DBG_REASON(OUTPUT_CRX ? "write_frames failed (C-RAW encode/write error - NOT necessarily card full)"
-                                      : "write_frames failed (card full / write error)");
-                NotifyBox(5000, OUTPUT_CRX ? "C-RAW write/encode failed\nsee ML/LOGS/CRAW_TEST.LOG"
-                                           : ((card_index == 0) ? "Card Full" : "SD Card Full"));
+                flush_first = slot_index;
+                flush_head = writing_queue_head;
+            }
+            flush_size += slots[slot_index].size;
+            flush_frames += slots[slot_index].is_meta ? 0 : 1;
+
+            /* write this slot together with the next one? */
+            int next = MOD(writing_queue_head + 1, COUNT(writing_queue));
+            int next_slot = (next != writing_queue_tail) ? writing_queue[next] : -1;
+            if (next_slot >= 0 && slots_contiguous(slot_index, next_slot) &&
+                flush_size + slots[next_slot].size <= MAX_WRITE_SIZE)
+            {
+                continue;
+            }
+
+            if (indicator_display == INDICATOR_RAW_BUFFER) show_buffer_status();
+            int t0 = get_ms_clock();
+            if (!write_frames(&f, slots[flush_first].ptr, slots[flush_first].dram_ch, flush_size, flush_frames, card_index))
+            {
+                DBG_REASON("write_frames failed (card full / write error)");
+                NotifyBox(5000, (card_index == 0) ? "Card Full" : "SD Card Full");
                 beep();
                 break;
             }
-            free_slot(slot_index);
+            writing_time[card_index] += get_ms_clock() - t0;
+
+            for (int i = flush_head; ; INC_MOD(i, COUNT(writing_queue)))
+            {
+                if (writing_queue[i] >= 0) free_slot(writing_queue[i]);
+                if (i == writing_queue_head) break;
+            }
+            flush_size = flush_frames = 0;
         }
     }
 
@@ -5050,31 +4855,29 @@ cleanup:
     {
         /* post-mortem, written only now that REC has stopped */
         {
-            char pm[420];
+            char pm[600];
+            int speed = writing_time[0] ? (int)(written_total[0] / 1024 * 100 / writing_time[0]) : 0;
             int n = snprintf(pm, sizeof(pm),
                 "RAWREC: reason=%s | fmt=%d fps=%d lv=%d vsync_calls=%d queued=%d "
-                "written_frames=%d bytes=%d skipped=%d buffer_full=%d slots=%d/%d "
+                "written_frames=%d KB=%d skipped=%d buffer_full=%d slots=%d/%d "
                 "state=%d res=%dx%d dram3=%d req_bpp=%d hw_pack=0x%02X hw_xb=%d "
-                "raw_pitch=%d\n",
+                "raw_pitch=%d writes=%d KB_per_write=%d write_ms=%d idle_ms=%d write_speed=%s%d.%02d MB/s\n",
                 dbg_reason_txt, (int)output_format, (int)video_mode_fps, (int)lv,
                 (int)dbg_vsync_calls, (int)dbg_frames_queued,
                 (int)dbg_frames_written, (int)(written_total[0] >> 10), (int)skipped_frames,
                 (int)buffer_full, (int)valid_slot_count, (int)total_slot_count,
                 (int)raw_recording_state, (int)res_x, (int)res_y, dram3_mem ? 1 : 0,
                 (int)BPP, (unsigned)raw_lv_hw_pack_ctrl(),
-                (int)(raw_lv_hw_stride() & 0x3FFFE), (int)raw_info.pitch);
+                (int)(raw_lv_hw_stride() & 0x3FFFE), (int)raw_info.pitch,
+                dbg_writes, dbg_writes ? (int)(written_total[0] / dbg_writes / 1024) : 0,
+                writing_time[0], idle_time[0], FMT_FIXEDPOINT2(speed));
             if (n > (int)sizeof(pm) - 1) n = (int)sizeof(pm) - 1;   /* snprintf may truncate */
             FILE *lf = FIO_CreateFile("ML/LOGS/RAWREC.LOG");
             if (lf) { FIO_WriteFile(lf, pm, n); FIO_CloseFile(lf); }
             if (dbg_frames_written == 0)
                 NotifyBox(8000, "RAW: 0 frames saved\n%s", dbg_reason_txt);
         }
-        if (OUTPUT_CRX && crx_clip_active)
-        {
-            craw_crx_stop();                          /* hand the encoder back to Canon */
-            craw_crx_log_flush("ML/LOGS/CRAW_TEST.LOG");   /* data for the hardware experiment */
-        }
-        crx_clip_active = 0;
+        crx_clip_stop();
         take_semaphore(settings_sem, 0);
         free_buffers();
         restore_bit_depth();
@@ -5153,7 +4956,7 @@ static MENU_UPDATE_FUNC(dram3_memory_update)
     }
     else if (OUTPUT_COMPRESSION)
     {
-        MENU_SET_WARNING(MENU_WARN_NOT_WORKING, "Only used with uncompressed output.");
+        MENU_SET_WARNING(MENU_WARN_NOT_WORKING, "Not used with lossless JPEG.");
     }
 }
 
@@ -5273,8 +5076,7 @@ static struct menu_entry raw_format_menu[] =
     {
         .name = "Aspect ratio",
         .priv = &aspect_ratio_index,
-        /* Tested aspects only: 16:9, 5:3, 3:2, 4:3, 1.2:1 (indices 10..14). */
-        .max = 14,
+        .max = COUNT(aspect_ratio_choices) - 1,
         .update = aspect_ratio_update,
         .choices = aspect_ratio_choices,
     },
@@ -5282,6 +5084,7 @@ static struct menu_entry raw_format_menu[] =
         .name       = "Data format",
         .priv       = &output_format,
         .max        = 8,
+        .select     = output_format_select,
         .update     = output_format_update,
         .choices    = CHOICES(
                         "14-bit",
@@ -5290,9 +5093,9 @@ static struct menu_entry raw_format_menu[] =
                         "14-bit lossless",
                         "12-bit lossless",
                         "11...8-bit lossless",
-                        "C-RAW (14-bit)",
-                        "C-RAW (14-bit) B",
-                        "CRX 12-bit (exp)",
+                        "14-bit CRX",
+                        "12-bit CRX",
+                        "10-bit CRX",
                       ),
         .help       = "Choose the output format (bit depth, compression) for the raw stream:",
         .help2      = "14-bit: native uncompressed format used in Canon firmware.\n"
@@ -5301,9 +5104,9 @@ static struct menu_entry raw_format_menu[] =
                       "14-bit compressed with Canon's Lossless JPEG. Recommended ISO < 100.\n"
                       "Signal divided by 4 before compression. Recommended ISO 100-1600.\n"
                       "Signal divided by 8/16/32/64 before compression, depending on ISO.\n"
-                      "C-RAW / CRX: Canon's own lossless CR3 encoder (experimental, DIGIC X only).\n"
-                      "Writes a CRXV record per frame; needs ML/LOGS test on hardware.\n"
-                      "10/12 CRX = requested profile only; encoder gets a 14-bit source.\n"
+                      "Canon's lossless CR3 encoder, 14-bit sensor data.\n"
+                      "2 LSB trimmed by the sensor DMA, then lossless CR3. Untested on camera.\n"
+                      "4 LSB trimmed by the sensor DMA, then lossless CR3. Untested on camera.\n"
     },
     MENU_EOL,
 };
@@ -5392,15 +5195,6 @@ static struct menu_entry raw_memory_menu[] =
     MENU_EOL,
 };
 
-static struct menu_entry raw_craw_menu[] =
-{
-    { .name = "Direct source", .priv = &crx_direct_src, .min = 0, .max = 1, .help = "C-RAW: encode straight from Canon's LiveView raw frame (craw.direct).", .help2 = "OFF = encode from the mlv_lite DRAM3 slot (known-good path)." },
-    { .name = "Encoder depth", .priv = &crx_enc_bpp_cfg, .min = 0, .max = 16, .help = "C-RAW encoder output bits (craw.enc_bpp). 0 = follow Data format.", .help2 = "14 is the only depth proven on hardware so far." },
-    { .name = "Descriptors", .priv = &crx_ndesc, .min = 1, .max = 3, .help = "C-RAW descriptor entries handed to StartEncode (craw.ndesc).", .help2 = "Canon sends 1 or 2. Diagnostic knob." },
-    { .name = "Release wait", .priv = &crx_release_ms, .min = 0, .max = 5000, .help = "ms to wait for the encoder free callback (craw.release_ms). 0 = 100 ms.", .help2 = "Raise if free timeouts appear; lower to keep frames fast." },
-    MENU_EOL,
-};
-
 static struct menu_entry raw_debug_menu[] =
 {
     {
@@ -5422,6 +5216,13 @@ static struct menu_entry raw_debug_menu[] =
         .max    = 1,
         .help   = "Plots the EDMAC read/write pointers within the source raw buffer.",
         .help2  = "If green (RD) is always above red (WR), it's safe to use single-buffering.",
+    },
+    {
+        .name   = "CRX LSB step",
+        .priv   = &crx_lsb_step,
+        .max    = 1,
+        .help   = "12/10-bit CRX: also set the DMA option Canon uses for 12/10-bit.",
+        .help2  = "Experiment: compare the noise of two clips, OFF and ON.",
     },
     {
         .name = "Standby low res",
@@ -5484,14 +5285,6 @@ static struct menu_entry raw_video_menu[] =
         .depends_on = DEP_LIVEVIEW | DEP_MOVIE_MODE,
         .help = "SRM / DRAM3 buffers, small hacks, card warm-up.",
         .children = raw_memory_menu,
-    },
-    {
-        .name = "C-RAW",
-        .select = menu_open_submenu,
-        .submenu_width = 710,
-        .depends_on = DEP_LIVEVIEW | DEP_MOVIE_MODE,
-        .help = "Canon CRX encoder knobs (craw.* config keys).",
-        .children = raw_craw_menu,
     },
     {
         .name = "RAW debug",
@@ -5865,30 +5658,20 @@ static unsigned int raw_rec_init()
         raw_memory_menu[2].shidden = 1; // Hide "Small hacks"
         small_hacks = 0;
     }
-    if (version != 5)
-    { // so far, only Digic 5 has working lossless compression, hide on other cams
-        if (version >= 10)
-        {
-            /* DIGIC X (R8 and friends): C-RAW (CRX, choices 6/7) IS a feature of
-             * this generation, and the old clamp to max=2 both hid exactly the
-             * option this port adds and overwrote a configured
-             * raw.output_format = 6 back to 0 on every module load. Keep all
-             * choices reachable; the lossless JPEG modes 3..5 are refused in
-             * output_format_update() because that code never ran on DIGIC X. */
-            struct menu_entry *df = raw_menu_entry_by_priv(raw_format_menu, &output_format);
-            if (df) df->max = 7;
-            if (output_format >= OUTPUT_14BIT_LOSSLESS && output_format <= OUTPUT_AUTO_BIT_LOSSLESS)
-                output_format = OUTPUT_14BIT_NATIVE;
-        }
-        else if ((raw_menu_entry_by_priv(raw_format_menu, &output_format) ? raw_menu_entry_by_priv(raw_format_menu, &output_format)->max : 0) > 2)
-        {
-            {
-                struct menu_entry *df2 = raw_menu_entry_by_priv(raw_format_menu, &output_format);
-                if (df2) df2->max = 2;  // hide lossless options (3, 4, 5)
-            }
-            output_format = 0; // plain 14-bit, no lossless support on D4, D678 (yet)
-        }
+
+    crx_supported = is_camera("R8", "1.5.0");       /* ROM addresses in craw_crx.c */
+    output_format_max =
+        crx_supported ? OUTPUT_10BIT_CRX :
+        version == 5  ? OUTPUT_AUTO_BIT_LOSSLESS :  // so far, only Digic 5 has working lossless JPEG
+                        OUTPUT_10BIT_UNCOMPRESSED;
+
+    if (output_format > output_format_max || (OUTPUT_COMPRESSION && version != 5))
+    {
+        output_format = OUTPUT_14BIT_NATIVE;
     }
+
+    struct menu_entry *df = raw_menu_entry_by_priv(raw_format_menu, &output_format);
+    if (df) df->max = output_format_max;
 
     menu_add("Movie", raw_video_menu, COUNT(raw_video_menu));
 
@@ -5896,7 +5679,6 @@ static unsigned int raw_rec_init()
     if (raw_format_menu[0].parent_menu) raw_format_menu[0].parent_menu->split_pos = 15;
     if (raw_recording_menu[0].parent_menu) raw_recording_menu[0].parent_menu->split_pos = 15;
     if (raw_memory_menu[0].parent_menu) raw_memory_menu[0].parent_menu->split_pos = 15;
-    if (raw_craw_menu[0].parent_menu) raw_craw_menu[0].parent_menu->split_pos = 15;
     if (raw_debug_menu[0].parent_menu) raw_debug_menu[0].parent_menu->split_pos = 15;
 
     lvinfo_add_items(info_items, COUNT(info_items));
@@ -5914,17 +5696,7 @@ MODULE_INFO_START()
     MODULE_DEINIT(raw_rec_deinit)
 MODULE_INFO_END()
 
-/* Liveness watchdog for the C-RAW stage: while a CRX clip is open, record the
- * stage once a second so a hang shows whether the system kept running. */
-static unsigned int crx_hb_cbr(unsigned int ctx)
-{
-    (void)ctx;
-    craw_crx_heartbeat();
-    return 0;
-}
-
 MODULE_CBRS_START()
-    MODULE_CBR(CBR_SECONDS_CLOCK, crx_hb_cbr, 0)
     MODULE_CBR(CBR_VSYNC, raw_rec_vsync_cbr, 0)
     MODULE_CBR(CBR_VSYNC_SETPARAM, raw_rec_vsync_setparam_cbr, 0)
     MODULE_CBR(CBR_KEYPRESS_RAW, raw_rec_keypress_cbr_raw, 0)
@@ -5946,17 +5718,7 @@ MODULE_CONFIGS_START()
     MODULE_CONFIG(card_spanning)
     MODULE_CONFIG(dolly_mode)
     MODULE_CONFIG(preview_mode)
-    MODULE_CONFIG(crx_direct_src)
-    MODULE_CONFIG(crx_desc_type)
-    MODULE_CONFIG(crx_desc_word4)
-    MODULE_CONFIG(crx_desc_word8)
-    MODULE_CONFIG(crx_desc_word9)
-    MODULE_CONFIG(crx_ndesc)
-    MODULE_CONFIG(crx_enc_bpp_cfg)
-    MODULE_CONFIG(crx_desc_w)
-    MODULE_CONFIG(crx_desc_h)
-    MODULE_CONFIG(crx_release_ms)
-    MODULE_CONFIG(crx_free_wait)
+    MODULE_CONFIG(crx_lsb_step)
     MODULE_CONFIG(use_srm_memory)
     MODULE_CONFIG(use_dram3_memory)
     MODULE_CONFIG(small_hacks)
