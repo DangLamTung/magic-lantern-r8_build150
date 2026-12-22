@@ -640,6 +640,12 @@ static unsigned int fp_shoot_cbr(unsigned int ctx)
      * recording always defers, and LV above 30 fps defers unless explicitly
      * allowed. The pending flag stays set, so the job still runs at the next
      * safe moment instead of being lost. */
+    if (RECORDING || (lv && !fp_lvrun))
+    {
+        /* The 5 s wait for the JPG below must start when the job may run, not at
+         * the shutter press, or every deferred shot times out unprocessed. */
+        fp_shot_ms = now;
+    }
     if (RECORDING)
     {
         if (!fp_logged_defer) { fp_log_line("auto shot deferred: RECORDING"); fp_logged_defer = 1; }

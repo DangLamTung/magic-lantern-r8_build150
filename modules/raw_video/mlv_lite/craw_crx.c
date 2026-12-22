@@ -401,6 +401,9 @@ void craw_crx_heartbeat(void)
                  "hb %7d stage=%d arg=%d frames=%d\n",
                  get_ms_clock(), (int)crx_stage, (int)crx_stage_arg, crx_frames);
     if (n <= 0) return;
+    /* snprintf may report the length it wanted, not what fitted */
+    if (n > (int)sizeof(crx_hb_buf) - crx_hb_len - 1)
+        n = (int)sizeof(crx_hb_buf) - crx_hb_len - 1;
     crx_hb_len += n;
 
     f = FIO_CreateFile("ML/LOGS/CRXALIVE.LOG");
