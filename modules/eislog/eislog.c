@@ -263,7 +263,7 @@ static void log_stop(void *priv, int delta)
             for (uint32_t i = 0; i < n && rows; i++)
             {
                 struct eislog_row *r = &rows[i];
-                snprintf(line, sizeof(line), "%u,%u,%u,%u,%u,%d,%d,%d\n",
+                snprintf(line, sizeof(line), "%d,%d,%d,%d,%d,%d,%d,%d\n",
                          (unsigned)r->t_us, (unsigned)r->id, (unsigned)r->phase,
                          (unsigned)r->slice, (unsigned)r->last_expiry,
                          r->gx, r->gy, r->gz);
@@ -284,16 +284,16 @@ static void log_stop(void *priv, int delta)
         for (uint32_t i = 0; i < state_n && state_rows; i++)
         {
             struct eis_state_row *r = &state_rows[i];
-            snprintf(line, sizeof(line), "%u,%u,%u,%u\n",
+            snprintf(line, sizeof(line), "%d,%d,%d,%d\n",
                      (unsigned)r->ms, (unsigned)r->gate, (unsigned)r->eisctrl, (unsigned)r->phase);
             log_write_line(sf, sbuf, &used, 4096, line);
         }
         if (used) FIO_WriteFile(sf, sbuf, used);
         FIO_CloseFile(sf);
     }
-    el_logf("EISLOG dump: rows=%u dropped=%u state=%u hook_rc=%d timer=%u\n",
+    el_logf("EISLOG dump: rows=%d dropped=%d state=%d hook_rc=%d timer=%d\n",
             (unsigned)n, (unsigned)dropped, (unsigned)state_n, (int)hook_rc, (unsigned)us_acc);
-    NotifyBox(4000, "EISLOG dumped: %u rows, state=%u\nEISLOG.CSV / EISSTATE.CSV", (unsigned)n, (unsigned)state_n);
+    NotifyBox(4000, "EISLOG dumped: %d rows, state=%d\nEISLOG.CSV / EISSTATE.CSV", (unsigned)n, (unsigned)state_n);
 }
 
 static volatile int force_done;
@@ -349,7 +349,7 @@ static struct menu_entry eislog_menu[] = {
 
 static unsigned int eislog_init(void)
 {
-    menu_add("Debug", eislog_menu, COUNT(eislog_menu));
+    menu_add("Debug", eislog_menu, COUNT(eislog_menu) - 1);   /* not MENU_EOL */
     hook_install();      /* LV is off at module load; patch EISSyncTimer0/1 once */
     return 0;
 }
