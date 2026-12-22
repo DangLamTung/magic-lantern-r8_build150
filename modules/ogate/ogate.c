@@ -1409,9 +1409,33 @@ static int og_armed_fps;
 static volatile int og_mode_changed;
 static uint32_t og_mnav_obj;
 static int og_applied_th;
+/* ogate_layout_id() of the preset that is live, 0 = none. Several presets
+ * share a height (2560) but not the buffer/timing layout. */
+static int og_applied_layout;
 
 static int ogate_want_sblob(void) {
   return (og_slot_mode == 2 || og_force_sblob);
+}
+
+/* Which buffer/timing layout the current preset flags ask for. */
+static int ogate_layout_id(void) {
+  if (ogate_want_sblob())
+    return 2;
+  if (!og_allow_hfr)
+    return 1;
+  return og_hfr_10bit ? 4 : 3;
+}
+
+/* ROM pages and encoder tables must not change under a running recording.
+ * Call before touching any preset flag. */
+static int ogate_refuse_recording(const char *what) {
+  char b[64];
+  if (!RECORDING)
+    return 0;
+  snprintf(b, sizeof(b), "%s: refused while RECORDING\n", what);
+  ogate_log(b);
+  NotifyBox(3000, "OG: Stop recording first");
+  return 1;
 }
 
 static void ogate_arm_mode_snapshot(void) {
@@ -6926,6 +6950,7 @@ static void ogate_revert_impl(int force_ram) {
   }
 
   og_applied_th = 0;
+  og_applied_layout = 0;
   snprintf(ogate_msg, sizeof(ogate_msg),
            og_unpatch_failed ? "revert incomplete" : "reverted");
   if (og_unpatch_failed) {
@@ -6942,6 +6967,8 @@ static void ogate_revert_impl(int force_ram) {
 static void ogate_revert(void *priv, int delta) {
   (void)priv;
   (void)delta;
+  if (ogate_refuse_recording("revert"))
+    return;
   ogate_revert_impl(0);
 }
 
@@ -6986,7 +7013,8 @@ static void ogate_apply_height(uint32_t th) {
   if (og_encsz_applied || og_orcactrl_applied || og_scaler_applied ||
       og_tbl_applied || og_orcap_applied || og_devpath_applied ||
       og_postdev_applied || og_encpool_applied) {
-    if (og_applied_th != (int)th) {
+    if (og_applied_th != (int)th ||
+        og_applied_layout != ogate_layout_id()) {
       ogate_revert(0, 0);
       if (og_defer_revert)
         return;
@@ -7000,6 +7028,8 @@ static void ogate_apply_height(uint32_t th) {
 }
 
 static void ogate_apply_preset(int idx) {
+  if (ogate_refuse_recording("preset"))
+    return;
   if (idx < 0 || idx > 4)
     idx = 0;
   og_video_ar = idx;
@@ -7042,6 +7072,8 @@ static void ogate_apply_dci_video(void *priv, int delta) {
 static void ogate_apply_og32_video(void *priv, int delta) {
   (void)priv;
   (void)delta;
+  if (ogate_refuse_recording("preset"))
+    return;
   if (og_sblob_applied) {
     NotifyBox(3000, "OG: Disable / Revert first");
     return;
@@ -7056,6 +7088,8 @@ static void ogate_apply_og32_video(void *priv, int delta) {
 static void ogate_apply_og32_30p(void *priv, int delta) {
   (void)priv;
   (void)delta;
+  if (ogate_refuse_recording("preset"))
+    return;
   if (og_slot_applied) {
     NotifyBox(3000, "OG: Disable / Revert first");
     return;
@@ -7070,12 +7104,15 @@ static void ogate_apply_og32_30p(void *priv, int delta) {
 static void ogate_apply_og32_hfr(void *priv, int delta) {
   (void)priv;
   (void)delta;
+  if (ogate_refuse_recording("preset"))
+    return;
   if (og_sblob_applied || (og_slot_applied && !og_allow_hfr)) {
     NotifyBox(3000, "OG: Disable / Revert first");
     return;
   }
   og_force_sblob = 0;
   og_allow_hfr = 1;
+  og_hfr_10bit = 0;
   if (og_lvl < 61)
     og_lvl = 61;
   ogate_log("preset: Open Gate 50/60p (slot0 row6->0, fps guard <= 60)\n");
@@ -7087,6 +7124,8 @@ static void ogate_apply_og32_hfr(void *priv, int delta) {
 static void ogate_apply_og32_hfr10(void *priv, int delta) {
   (void)priv;
   (void)delta;
+  if (ogate_refuse_recording("preset"))
+    return;
   if (og_sblob_applied || (og_slot_applied && !og_allow_hfr)) {
     NotifyBox(3000, "OG: Disable / Revert first");
     return;
@@ -7104,12 +7143,15 @@ static void ogate_apply_og32_hfr10(void *priv, int delta) {
 static void ogate_apply_og50_tall(void *priv, int delta) {
   (void)priv;
   (void)delta;
+  if (ogate_refuse_recording("preset"))
+    return;
   if (og_sblob_applied || (og_slot_applied && !og_allow_hfr)) {
     NotifyBox(3000, "OG: Disable / Revert first");
     return;
   }
   og_force_sblob = 0;
   og_allow_hfr = 1;
+  og_hfr_10bit = 0;
   if (og_lvl < 61)
     og_lvl = 61;
   ogate_log("preset: 4K50 Tall 3840x2384 (slot0 row6->0)\n");
@@ -7193,6 +7235,10 @@ static int ogate_pre_reserve_mmu(int want_og, int want_sblob) {
 static void ogate_enable_all(void *priv, int delta) {
   (void)priv;
   (void)delta;
+  if (ogate_refuse_recording("enable-all")) {
+    og_apply_pending = 0;
+    return;
+  }
   if (og_defer_revert) {
     og_apply_pending = 0;
     ogate_log("enable-all: refused - a revert is still pending\n");
@@ -7250,12 +7296,6 @@ static void ogate_enable_all(void *priv, int delta) {
       return;
   }
   if (og_th > 2160) {
-    if (RECORDING) {
-      og_apply_pending = 0;
-      ogate_log("enable-all: refused while RECORDING\n");
-      NotifyBox(3000, "OG: Stop recording first");
-      return;
-    }
     if (!ogate_safe_point()) {
       og_apply_pending = 1;
       og_auto_return_lv = 1;
@@ -7330,6 +7370,7 @@ static void ogate_enable_all(void *priv, int delta) {
       return;
   }
   og_applied_th = og_th;
+  og_applied_layout = ogate_layout_id();
   ogate_arm_mode_snapshot();
   ogate_verify(0, 0);
   if (og_th > 2160 && og_dmlog)
