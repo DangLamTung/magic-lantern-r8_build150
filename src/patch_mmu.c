@@ -78,6 +78,17 @@ static uint8_t *runtime_pages[MMU_RUNTIME_PAGES_MAX];
 #if MMU_RUNTIME_PAGES_PER_BLOCK < 1
 #error "CONFIG_MMU_RUNTIME_PAGES_PER_BLOCK must be at least 1"
 #endif
+#define MMU_RUNTIME_BLOCKS_MAX ((MMU_RUNTIME_PAGES_MAX + MMU_RUNTIME_PAGES_PER_BLOCK - 1) \
+                                / MMU_RUNTIME_PAGES_PER_BLOCK)
+
+// CONFIG_MMU_RUNTIME_HEAP_RESERVE: runtime pages are refused if they would
+// leave less than this many bytes free in Canon's AllocateMemory pool. Canon
+// allocates from it too. The default is mem.c's minimum_free_space.
+#ifdef CONFIG_MMU_RUNTIME_HEAP_RESERVE
+#define MMU_RUNTIME_HEAP_RESERVE CONFIG_MMU_RUNTIME_HEAP_RESERVE
+#else
+#define MMU_RUNTIME_HEAP_RESERVE (512 * 1024)
+#endif
 
 #if !defined(PTR_ALLOC_MEM_START)
 // If AllocMem start is defined, we assume MMU tables should be located there.
@@ -685,6 +696,8 @@ static void init_mmu_globals(void)
 #include "tasks.h"
 extern void *_AllocateMemory(size_t size);
 extern void _FreeMemory(void *ptr);
+extern int GetMemoryInformation(int *total, int *free);
+extern int GetSizeOfMaxRegion(int *max_region);
 
 static uint32_t free_runtime_L2_tables(void)
 {
@@ -695,15 +708,46 @@ static uint32_t free_runtime_L2_tables(void)
     return n;
 }
 
+// One block from Canon's AllocateMemory pool, or NULL if it isn't available or
+// would leave Canon less than MMU_RUNTIME_HEAP_RESERVE bytes free.
+//
+// Canon's _AllocateMemory asserts (System::Memory.c:278 on R8) instead of
+// returning NULL when no free block is large enough, so ask first. The
+// region size already excludes the block header. Another task can still
+// allocate in between; that window is small but not closed.
+static void *alloc_runtime_block(uint32_t size)
+{
+    int total = 0;
+    int free_mem = 0;
+    int max_region = 0;
+    GetMemoryInformation(&total, &free_mem);
+    if (GetSizeOfMaxRegion(&max_region) != 0
+        || max_region < (int)size
+        || free_mem < (int)(size + MMU_RUNTIME_HEAP_RESERVE))
+    {
+        qprintf("MMU runtime pages: need 0x%x, largest region 0x%x, free 0x%x\n",
+                size, max_region, free_mem);
+        return NULL;
+    }
+    return _AllocateMemory(size);
+}
+
 // Adds n_pages 64kB pages and n_L2_tables L2 tables (one per 1 MB section
 // that holds remapped pages) for ROM patches, from Canon's AllocateMemory pool,
-// in one block: up to 64kB of it is lost to the page alignment.
+// in blocks of at most MMU_RUNTIME_PAGES_PER_BLOCK pages, the L2 tables with
+// the first one: up to 64kB of each block is lost to the page alignment.
 // Task context only: it allocates. It only grows the pool and doesn't touch
 // the MMU tables: apply_patch() maps pages from it as usual, and cpu1 takes
 // them through apply_patch()'s SGI sync. Either everything asked for is added
-// or nothing is. Returns 0, or a negative value if nothing was added.
+// or nothing is: all blocks are allocated before any is put in the pool, so on
+// failure they can all go back to Canon. Returns 0, or a negative value if
+// nothing was added.
 static int mmu_add_runtime_pages(uint32_t n_pages, uint32_t n_L2_tables)
 {
+    void *blocks[MMU_RUNTIME_BLOCKS_MAX];
+    uint32_t n_blocks = 0;
+    int err = 0;
+
     if (!mmu_globals_initialised)
         return -1;
     if (get_cpu_id() != 0)
@@ -712,43 +756,67 @@ static int mmu_add_runtime_pages(uint32_t n_pages, uint32_t n_L2_tables)
         return 0;
     if (n_L2_tables > MMU_RUNTIME_L2_TABLES)
         return -3;
+    if (n_pages > MMU_RUNTIME_PAGES_MAX) // also keeps blocks[] in bounds
+        return -5;
 
-    // pages first, 64kB aligned; the L2 tables follow them (0x400 aligned)
-    uint32_t align = n_pages ? MMU_PAGE_SIZE : MMU_L2_TABLE_SIZE;
-    void *mem = _AllocateMemory(n_pages * MMU_PAGE_SIZE + n_L2_tables * MMU_L2_TABLE_SIZE + align);
-    if (mem == NULL)
+    uint32_t left = n_pages;
+    do
     {
-        qprintf("MMU runtime pages: AllocateMemory failed\n");
-        return -4;
-    }
-    // the cached alias is the physical address the L1/L2 entries point to
-    uint32_t base = ROUND_UP((uint32_t)CACHEABLE(mem), align);
-    uint8_t *tables = (uint8_t *)(base + n_pages * MMU_PAGE_SIZE);
+        uint32_t n = MIN(left, MMU_RUNTIME_PAGES_PER_BLOCK);
+        uint32_t n_L2 = n_blocks == 0 ? n_L2_tables : 0;
+        void *mem = alloc_runtime_block(n * MMU_PAGE_SIZE + n_L2 * MMU_L2_TABLE_SIZE
+                                        + (n ? MMU_PAGE_SIZE : MMU_L2_TABLE_SIZE));
+        if (mem == NULL)
+        {
+            err = -4;
+            goto fail;
+        }
+        blocks[n_blocks++] = mem;
+        left -= n;
+    } while (left);
 
     uint32_t old_int = cli();
     if (global_mmu_conf.runtime_64k_pages + n_pages > MMU_RUNTIME_PAGES_MAX
         || free_runtime_L2_tables() < n_L2_tables)
     {
         sei(old_int);
-        _FreeMemory(mem);
-        return -5;
+        err = -5;
+        goto fail;
     }
     global_mmu_conf.runtime_pages = runtime_pages;
-    for (uint32_t k = 0; k < n_pages; k++)
-        runtime_pages[global_mmu_conf.runtime_64k_pages + k] = (uint8_t *)(base + k * MMU_PAGE_SIZE);
-    uint32_t t = 0;
-    for (uint32_t i = global_mmu_conf.max_64k_pages_remapped;
-         i < global_mmu_conf.max_L2_tables && t < n_L2_tables; i++)
+    left = n_pages;
+    for (uint32_t b = 0; b < n_blocks; b++)
     {
-        if (global_mmu_conf.L2_tables[i].L2_table == NULL)
-            global_mmu_conf.L2_tables[i].L2_table = tables + MMU_L2_TABLE_SIZE * t++;
+        // pages first, 64kB aligned; the L2 tables follow them (0x400 aligned).
+        // The cached alias is the physical address the L1/L2 entries point to.
+        uint32_t n = MIN(left, MMU_RUNTIME_PAGES_PER_BLOCK);
+        uint32_t base = ROUND_UP((uint32_t)CACHEABLE(blocks[b]),
+                                 n ? MMU_PAGE_SIZE : MMU_L2_TABLE_SIZE);
+        for (uint32_t k = 0; k < n; k++)
+            runtime_pages[global_mmu_conf.runtime_64k_pages++] = (uint8_t *)(base + k * MMU_PAGE_SIZE);
+        left -= n;
+
+        if (b != 0)
+            continue;
+        uint8_t *tables = (uint8_t *)(base + n * MMU_PAGE_SIZE);
+        uint32_t t = 0;
+        for (uint32_t i = global_mmu_conf.max_64k_pages_remapped;
+             i < global_mmu_conf.max_L2_tables && t < n_L2_tables; i++)
+        {
+            if (global_mmu_conf.L2_tables[i].L2_table == NULL)
+                global_mmu_conf.L2_tables[i].L2_table = tables + MMU_L2_TABLE_SIZE * t++;
+        }
     }
-    global_mmu_conf.runtime_64k_pages += n_pages;
     sei(old_int);
 
-    qprintf("MMU runtime pages: +%d at 0x%x, +%d L2 tables at 0x%x\n",
-            n_pages, base, n_L2_tables, tables);
+    qprintf("MMU runtime pages: +%d, +%d L2 tables in %d blocks\n",
+            n_pages, n_L2_tables, n_blocks);
     return 0;
+
+fail:
+    while (n_blocks)
+        _FreeMemory(blocks[--n_blocks]);
+    return err;
 }
 
 // The L2 table that remaps the 1 MB section holding addr, or NULL.
@@ -770,9 +838,10 @@ static struct mmu_L2_page_info *L2_for_section(uint32_t addr)
 // and free boot or runtime pages and tables count, so a feature asks for its
 // own patches only, whatever else was enabled before in this boot. Adds only
 // what is missing (mmu_add_runtime_pages), in AllocateMemory blocks of at
-// most MMU_RUNTIME_PAGES_PER_BLOCK pages; the memory is never freed. Calling
-// it again for patches already applied once adds nothing, so a feature can
-// call it each time it is enabled, before apply_patches(). Task context only.
+// most MMU_RUNTIME_PAGES_PER_BLOCK pages, all of them or none; once added,
+// the memory is never freed. Calling it again for patches already applied once
+// adds nothing, so a feature can call it each time it is enabled, before
+// apply_patches(). Task context only.
 // Returns 0, or a negative value if the pool still lacks pages.
 int mmu_reserve_pages_for_patches(const struct patch *patches, uint32_t count)
 {
@@ -829,19 +898,7 @@ int mmu_reserve_pages_for_patches(const struct patch *patches, uint32_t count)
         || free_runtime_L2_tables() < n_L2)
         return -5;
 
-    // in blocks of at most MMU_RUNTIME_PAGES_PER_BLOCK pages, the L2
-    // tables with the first one
-    while (n_pages || n_L2)
-    {
-        uint32_t n = n_pages < MMU_RUNTIME_PAGES_PER_BLOCK ? n_pages
-                                                           : MMU_RUNTIME_PAGES_PER_BLOCK;
-        int err = mmu_add_runtime_pages(n, n_L2);
-        if (err)
-            return err;
-        n_pages -= n;
-        n_L2 = 0;
-    }
-    return 0;
+    return mmu_add_runtime_pages(n_pages, n_L2);
 }
 #endif
 

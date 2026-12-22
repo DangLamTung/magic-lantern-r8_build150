@@ -55,16 +55,21 @@
 
 /** MMU remap pool: one 64 kB page of remap space reserved in .bss (so the
  *  boot-time user_mem steal stays tiny and never trips MINIMUM_USER_MEM_LEFT),
- *  plus up to 16 more 64 kB pages taken on demand from Canon's AllocateMemory
- *  pool by mmu_reserve_pages_for_patches(). 12 L2 tables = 12 distinct 1 MB
- *  ROM sections remappable at once. The per-call block is kept at 4 pages
- *  because R8's AllocateMemory pool fragments (a single ~710 kB request has
- *  been seen to fail where 4-page steps worked on R6). */
+ *  plus up to 32 more 64 kB pages taken on demand from Canon's AllocateMemory
+ *  pool by mmu_reserve_pages_for_patches(). Open Gate (26-27 pages) together
+ *  with gyroprb (4) needs 30-31 of the 33. 24 runtime L2 tables + 1 for the
+ *  boot page = 25 distinct 1 MB ROM sections remappable at once. The per-call
+ *  block is kept at 4 pages because R8's AllocateMemory pool fragments (a
+ *  single ~710 kB request has been seen to fail where 4-page steps worked on
+ *  R6). HEAP_RESERVE is what stays free for Canon; it is an estimate: camera
+ *  crash logs show ~1.3 MB free with 65-77 patches in, and asserts at
+ *  446-702 kB free. */
 #define CONFIG_MMU_REMAP_PAGES            1
 #define CONFIG_MMU_RUNTIME_PAGES          0
-#define CONFIG_MMU_RUNTIME_PAGES_MAX      28
+#define CONFIG_MMU_RUNTIME_PAGES_MAX      32
 #define CONFIG_MMU_RUNTIME_L2_TABLES      24
 #define CONFIG_MMU_RUNTIME_PAGES_PER_BLOCK 4
+#define CONFIG_MMU_RUNTIME_HEAP_RESERVE   (768 * 1024)
 
 /** Take the whole remap space (one 64 kB page + the 0x4900 L1 table + L2 tables
  *  = ~86 kB) from Canon's AllocateMemory pool at runtime instead of reserving it
