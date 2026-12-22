@@ -1,0 +1,25 @@
+diff --git a/libde265/slice.cc b/libde265/slice.cc
+index 3a8a8de..ac1099f 100644
+--- a/libde265/slice.cc
++++ b/libde265/slice.cc
+@@ -47,6 +47,9 @@ extern bool read_short_term_ref_pic_set(error_queue* errqueue,
+                                         bool sliceRefPicSet);
+ 
+ 
++/* qp_tool: called after every CTU with the CABAC bytes it used */
++void (*qp_tool_ctu_hook)(const de265_image*, int ctbx, int ctby, int bytes) = 0;
++
+ void read_coding_tree_unit(thread_context* tctx);
+ void read_coding_quadtree(thread_context* tctx,
+                           int xCtb, int yCtb,
+@@ -4752,7 +4755,10 @@ enum DecodeResult decode_substream(thread_context* tctx,
+       return Decode_Error;
+     }
+ 
++    const uint8_t* qp_tool_pos = tctx->cabac_decoder.bitstream_curr;
+     read_coding_tree_unit(tctx);
++    if (qp_tool_ctu_hook)
++      qp_tool_ctu_hook(tctx->img, ctbx, ctby, (int)(tctx->cabac_decoder.bitstream_curr - qp_tool_pos));
+ 
+ 
+     // save CABAC-model for WPP (except in last CTB row)
