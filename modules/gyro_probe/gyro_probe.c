@@ -571,11 +571,15 @@ static int eis_hook_install(void)
     ps[5].size = 4; ps[5].is_instruction = 0; ps[5].keep_rom_memtype = 1;
     ps[5].description = "gyroprb: EIS sync invoker target";
 
-    int rsv = mmu_reserve_pages_for_patches(ps, 6);
-    int rc = apply_patches(ps, 6);
-    if (rc != 0 || rsv != 0)
+    if (mmu_reserve_pages_for_patches(ps, 6) != 0)
     {
-        eis_hook_rc = rc ? -10 - rc : -20;
+        eis_hook_rc = -20;   /* no pages/heap: leave the ROM untouched */
+        return eis_hook_rc;
+    }
+    int rc = apply_patches(ps, 6);
+    if (rc != 0)
+    {
+        eis_hook_rc = -10 - rc;
         return eis_hook_rc;
     }
     if (*(volatile uint32_t *)(uintptr_t)EIS0_HOOK_ADDR != EIS0_HOOK_W0_NEW ||
@@ -624,11 +628,15 @@ static int mp4tc_hook_install(void)
     ps[3].size = 4; ps[3].is_instruction = 0; ps[3].keep_rom_memtype = 1;
     ps[3].description = "gyroprb: MVR_TimeCodeCountCBR target";
 
-    int rsv = mmu_reserve_pages_for_patches(ps, 4);
-    int rc = apply_patches(ps, 4);
-    if (rc != 0 || rsv != 0)
+    if (mmu_reserve_pages_for_patches(ps, 4) != 0)
     {
-        mp4tc_hook_rc = rc ? -10 - rc : -20;
+        mp4tc_hook_rc = -20;   /* no pages/heap: leave the ROM untouched */
+        return mp4tc_hook_rc;
+    }
+    int rc = apply_patches(ps, 4);
+    if (rc != 0)
+    {
+        mp4tc_hook_rc = -10 - rc;
         return mp4tc_hook_rc;
     }
     if (*(volatile uint32_t *)(uintptr_t)MP4TC_HOOK_ADDR != MP4TC_HOOK_W0_NEW ||
@@ -938,6 +946,7 @@ static int tc_obj_n, tc_obj_changed;
 static uint32_t tc_obj_rate, tc_obj_flag, tc_obj_ptr;
 static int is_n, is_on;                 /* Digital IS (0x527C) sampled during REC */
 static int shauto_n, shauto_bad, shauto_min, shauto_max; /* PROP_SHUTTER_AUTO */
+static int mode_n, mode_bad, mode_min, mode_max;        /* PROP_SHOOTING_MODE: M=3, Tv=1 */
 static int sync_spy_ok;
 
 static void gate_state_reset(void)
@@ -949,6 +958,7 @@ static void gate_state_reset(void)
     tc_obj_rate = tc_obj_flag = tc_obj_ptr = 0;
     is_n = is_on = 0;
     shauto_n = shauto_bad = shauto_min = shauto_max = 0;
+    mode_n = mode_bad = mode_min = mode_max = 0;
     sync_spy_ok = 0;
 }
 
@@ -975,6 +985,14 @@ static void gate_track_clip(void)
         shut_n++;
     }
     else shut_bad++;
+
+    if (prop_read_int(PROP_SHOOTING_MODE, &v))
+    {
+        if (!mode_n || v < mode_min) mode_min = v;
+        if (!mode_n || v > mode_max) mode_max = v;
+        mode_n++;
+    }
+    else mode_bad++;
 
     /* Auto-shutter property: updated in Av/P/Auto even when PROP_SHUTTER is stale. */
     if (prop_read_int(PROP_SHUTTER_AUTO, &v))
@@ -1267,6 +1285,10 @@ static int gate_rec(struct sync_anchor_info *out)
     if (rec_stops != 1 || rec_last != 0) return raw_because(out, "REC still running at log stop");
     if (!is_n) return raw_because(out, "Digital IS state unreadable");
     if (is_on) return raw_because(out, "Digital IS was ON (%d/%d samples)", is_on, is_n);
+    if (mode_bad || !mode_n) return raw_because(out, "shooting mode unreadable x%d", mode_bad);
+    if (mode_n != (int)sync_mp4tc_n && mode_n < 2) return raw_because(out, "shooting mode samples=%d", mode_n);
+    if (mode_min != mode_max || (mode_min != 3 && mode_min != 1))
+        return raw_because(out, "shooting mode=%d..%d, need M(3) or Tv(1)", mode_min, mode_max);
     return 1;
 }
 
@@ -1332,7 +1354,7 @@ static int gate_timecode(struct sync_anchor_info *out, const struct mp4_info *mi
 }
 
 /* Every clip frame needs its CALLER row and one real VD -> readout-done pair. */
-static int gate_frames(struct sync_anchor_info *out)
+static int gate_frames(struct sync_anchor_info *out, const struct mp4_info *mi)
 {
     uint32_t n = sync_mp4tc_n, c0 = 0;
     int hits = 0;
@@ -1361,10 +1383,12 @@ static int gate_frames(struct sync_anchor_info *out)
         if (s->t_us < c[0].t_us) continue;
         if (s->input == 9)
         {
-            uint32_t lag = s->t_us - c[k].t_us;     /* measured 13.51..13.66 ms */
-            uint32_t slack = k ? 1000u : 0u;
-            if (have_vd || s->t_us < c[k].t_us || lag < 13000u - slack || lag > 14000u + slack)
-                return raw_because(out, "no clean VD for frame %d lag=%d", (int)k, (int)lag);
+            uint32_t lag = s->t_us - c[k].t_us;
+            uint32_t exif = mi->exif_exposure_us;
+            if (!exif) return raw_because(out, "no EXIF exposure for lag check");
+            uint32_t expect = 3492u + exif / 2u;     /* T1 3.49 ms + exposure/2 */
+            if (have_vd || s->t_us < c[k].t_us || lag + 500u < expect || lag > expect + 500u)
+                return raw_because(out, "no clean VD for frame %d lag=%d expect=%d", (int)k, (int)lag, (int)expect);
             vd = s->t_us;
             have_vd = 1;
         }
@@ -1391,7 +1415,9 @@ static int gate_exposure(struct sync_anchor_info *out, const struct mp4_info *mi
     uint32_t exif = mi->exif_exposure_us;
     if (shut_n && shut_min != shut_max)
         return raw_because(out, "shutter changed in clip %d..%d", shut_min, shut_max);
-    if (shauto_bad) return raw_because(out, "shutter auto unreadable x%d", shauto_bad);
+    /* R8 movie mode often makes PROP_SHUTTER_AUTO unreadable (bad=88 on MVI_7799);
+     * M/Tv fixed-shutter clips still have a valid PROP_SHUTTER.  Only use the auto
+     * property when it was actually read; do not reject a valid fixed-shutter clip. */
     if (shauto_n && shauto_min != shauto_max)
         return raw_because(out, "auto shutter changed in clip %d..%d", shauto_min, shauto_max);
     if (shauto_min)
@@ -1456,7 +1482,7 @@ static void sync_compute_anchor(struct sync_anchor_info *out, const struct mp4_i
     memset(out, 0, sizeof(*out));
     if (!gcs_clip_base[0]) { raw_because(out, "no new MP4"); return; }
     if (!gate_rec(out) || !gate_mode(out, mi) || !gate_timecode(out, mi) ||
-        !gate_frames(out) || !gate_exposure(out, mi)) return;
+        !gate_frames(out, mi) || !gate_exposure(out, mi)) return;
     gate_eis(out);
     /* Gyroflow treats a frame timestamp as mid-readout, and GCSV has no exposure
      * field, so the centre-row mid-exposure instant is baked into t=0. */
@@ -1904,11 +1930,12 @@ static void gyro_sync_stop(void *priv, int delta)
         sync_write_line(s, buf, &used, 65536, line);
         snprintf(line, sizeof(line), "# RAWREASON,%s\n", synced_n ? "none" : ai.reason);
         sync_write_line(s, buf, &used, 65536, line);
-        snprintf(line, sizeof(line), "# GATE,rec=%d/%d/%d/%d,bad=%d,tcobj=%d,ptr=%08X,rate=%d,flag=%d,chg=%d,shut=%d..%d,n=%d,bad=%d,shauto=%d..%d,n=%d,bad=%d,is=%d/%d,cfg_exp=%d\n",
+        snprintf(line, sizeof(line), "# GATE,rec=%d/%d/%d/%d,bad=%d,tcobj=%d,ptr=%08X,rate=%d,flag=%d,chg=%d,shut=%d..%d,n=%d,bad=%d,shauto=%d..%d,n=%d,bad=%d,mode=%d..%d,n=%d,bad=%d,is=%d/%d,cfg_exp=%d\n",
                  rec_first, rec_starts, rec_stops, rec_last, rec_bad,
                  tc_obj_n, (unsigned)tc_obj_ptr, (int)tc_obj_rate, (int)tc_obj_flag, tc_obj_changed,
                  shut_min, shut_max, shut_n, shut_bad,
-                 shauto_min, shauto_max, shauto_n, shauto_bad, is_on, is_n, gp_exposure_us);
+                 shauto_min, shauto_max, shauto_n, shauto_bad,
+                 mode_min, mode_max, mode_n, mode_bad, is_on, is_n, gp_exposure_us);
         sync_write_line(s, buf, &used, 65536, line);
         snprintf(line, sizeof(line), "# MP4,ok=%d,codec=%08X,size=%dx%d,frames=%d,timescale=%d,cfr25=%d,exif_exp_us=%d,mp4tc=%d\n",
                  mi.moov_ok, (unsigned)mi.codec, (int)mi.width, (int)mi.height, (int)mi.frames,
