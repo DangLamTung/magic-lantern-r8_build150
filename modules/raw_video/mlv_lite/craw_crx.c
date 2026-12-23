@@ -43,11 +43,19 @@
 #define ALG_FN_HDR          0xE0A2D656u
 #define ALG_FN_RING         0xE0A2D59Cu
 #define ALG_FN_FREE         0xE0A2D6A2u
-#define ALG_INIT_FLAG_OFS   0x1A8u          /* + 4 * encoder id; id 0 for type 0 */
+#define ALG_INIT_FLAG_OFS   0x1A8u          /* + 4 * encoder id */
+
+/* Word 0 of the descriptor and the encoder id that Canon derives from it (0xE088263A).
+ * Both are below 0x10, so algsmgr stays in its still mode (0xE088279E) and uses the
+ * same StartDEncode. The R6 records its .CRM movies with codec 13 as well. */
+#define CODEC_LOSSLESS      0
+#define ENCODER_LOSSLESS    0
+#define CODEC_LOSSY         13
+#define ENCODER_LOSSY       22
 
 #define CRX_DESC_WORDS      22
 #define CRX_MAX_CHUNK       (64u * 1024u * 1024u)
-#define CRX_MAX_RING        64
+#define CRX_MAX_RING        128
 
 /* FreeEncBuffer is confirmed within 3 ms on the camera */
 #define CRX_FREE_TIMEOUT_MS 200
@@ -75,7 +83,7 @@ static int      crx_issued;                 /* our first job was queued: the ini
 static int      crx_free_pending;
 static uint32_t crx_flag_addr;
 static uint32_t crx_flag_old;
-static int      crx_w, crx_h, crx_bpp, crx_line_px;
+static int      crx_w, crx_h, crx_bpp, crx_line_px, crx_lossy;
 
 static const char *crx_error = "none";
 
@@ -172,12 +180,13 @@ static void crx_drain(struct semaphore *sem)
     for (int i = 0; i < 16 && take_semaphore_now(sem) == 0; i++) { }
 }
 
-int craw_crx_start(int w, int h, int bpp, int line_px)
+int craw_crx_start(int w, int h, int bpp, int line_px, int lossy)
 {
     if (crx_started) craw_crx_stop();
     memset(&crx_stat, 0, sizeof(crx_stat));
 
-    if (w <= 0 || h <= 0 || line_px < w || (w & 1) || (h & 1) || bpp < 10 || bpp > 14)
+    if (w <= 0 || h <= 0 || line_px < w || (w & 1) || (h & 1) ||
+        bpp < 10 || bpp > 14 || (lossy && bpp != 12))
     {
         crx_error = "bad geometry";
         return -1;
@@ -191,7 +200,7 @@ int craw_crx_start(int w, int h, int bpp, int line_px)
     }
 
     /* the flag must look like a boolean, else we have the wrong address */
-    uint32_t flag_addr = mgr + ALG_INIT_FLAG_OFS;
+    uint32_t flag_addr = mgr + ALG_INIT_FLAG_OFS + 4 * (lossy ? ENCODER_LOSSY : ENCODER_LOSSLESS);
     uint32_t flag = RD32(flag_addr);
     if (flag > 1)
     {
@@ -213,6 +222,7 @@ int craw_crx_start(int w, int h, int bpp, int line_px)
     crx_h = h;
     crx_bpp = bpp;
     crx_line_px = line_px;
+    crx_lossy = lossy;
     crx_handle = 0;
     crx_free_pending = 0;
     crx_issued = 0;
@@ -335,6 +345,7 @@ int craw_crx_encode(uint64_t src_ibus, struct craw_crx_frame *out, int timeout_m
 
     uint32_t desc[CRX_DESC_WORDS];
     memset(desc, 0, sizeof(desc));
+    desc[0] = crx_lossy ? CODEC_LOSSY : CODEC_LOSSLESS;
     desc[1] = crx_w;
     desc[2] = crx_h;
     desc[5] = crx_bpp;
@@ -388,7 +399,7 @@ static uint32_t be32(const uint8_t *p)
 
 int craw_crx_check_cmp1(const uint8_t *cmp1, uint32_t hs)
 {
-    return hs >= 28 && cmp1[0] == 0xFF && cmp1[1] == 0x00 &&
+    return hs >= 28 && cmp1[0] == 0xFF && cmp1[1] == (crx_lossy ? 0x10 : 0x00) &&
            be32(cmp1 + 8) == (uint32_t)crx_w && be32(cmp1 + 12) == (uint32_t)crx_h &&
            cmp1[24] == crx_bpp;
 }

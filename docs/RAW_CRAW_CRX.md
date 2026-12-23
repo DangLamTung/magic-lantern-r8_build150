@@ -77,6 +77,7 @@ The R8 exposes exactly four readouts to the RAW path; **there is no 2×2 binning
   | 6 | 14-bit CRX | recorded and decoded on the body (with the old writer) |
   | 7 | 12-bit CRX | 12-bit sensor stream, lossless CRX; recorded and decoded at 1080p, 1440p and 3520×1980 |
   | 8 | 10-bit CRX | 10-bit sensor stream, lossless CRX; recorded and decoded at 1080p |
+  | 9 | 12-bit C-RAW lossy | 12-bit sensor stream, Canon's lossy CRX (codec 13, encoder id 22), the one the R6 port uses for `.CRM`; **not tested on the body** |
 
 - `raw.video.enabled` is not persisted across reboots on R8: enable `RAW video` from the ML
   `Movie` menu each session (`RAW video ON`).

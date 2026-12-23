@@ -294,18 +294,19 @@ static CONFIG_INT("raw.standby_low_res", standby_low_res, 1);
 #define OUTPUT_14BIT_CRX 6
 #define OUTPUT_12BIT_CRX 7
 #define OUTPUT_10BIT_CRX 8
+#define OUTPUT_12BIT_CRAW 9
 
 /* LJ92: ML's lossless JPEG, not ported to DIGIC X */
 #define OUTPUT_COMPRESSION (output_format > 2 && output_format < 6)
 
-/* CRX: Canon's lossless CR3 encoder (EOS R8), see craw_crx.h. The sensor data is
+/* CRX: Canon's CR3 encoder (EOS R8), lossless or lossy (C-RAW), see craw_crx.h. The sensor data is
  * really packed with 14, 12 or 10 bits, like the uncompressed formats. */
 #define OUTPUT_CRX         (output_format >= 6)
 
 /* frames have different sizes: slots are resized after compression */
 #define OUTPUT_VARSIZE     (output_format > 2)
 /* container BPP (variable for uncompressed and CRX, always 14 for lossless JPEG) */
-static const int bpp_container[] = { 14, 12, 10, 14, 14, 14, 14, 12, 10 };
+static const int bpp_container[] = { 14, 12, 10, 14, 14, 14, 14, 12, 10, 12 };
 
 /* "fake" lower bit depths using digital gain (for lossless JPEG) */
 //static const int bpp_digi_gain[] = { 14, 14, 14, 14, 12, 11, 10,  9,  8 };
@@ -1062,6 +1063,9 @@ static int get_estimated_compression_ratio()
             return 54;
         case OUTPUT_10BIT_CRX:
             return 45;
+        /* the R6 port writes 65 MB/s at 4352x2448 25p: about 2 bits per pixel */
+        case OUTPUT_12BIT_CRAW:
+            return 14;
         default:
             /* handle possible overflows from old config */
             output_format = OUTPUT_AUTO_BIT_LOSSLESS;
@@ -4392,7 +4396,7 @@ int crx_clip_start()
         return crx_refuse("sensor data has another bit depth");
 
     crx_clip_active = 1;
-    if (craw_crx_start(res_x, res_y, BPP, raw_info.width) != 0)
+    if (craw_crx_start(res_x, res_y, BPP, raw_info.width, output_format == OUTPUT_12BIT_CRAW) != 0)
         return crx_refuse(craw_crx_error());
 
     if (crx_compress_frame(0, fullsize_buffers[1], 5000) < 0)
@@ -5413,7 +5417,7 @@ static struct menu_entry raw_format_menu[] =
     {
         .name       = "Data format",
         .priv       = &output_format,
-        .max        = 8,
+        .max        = 9,
         .select     = output_format_select,
         .update     = output_format_update,
         .choices    = CHOICES(
@@ -5426,6 +5430,7 @@ static struct menu_entry raw_format_menu[] =
                         "14-bit CRX",
                         "12-bit CRX",
                         "10-bit CRX",
+                        "12-bit C-RAW lossy",
                       ),
         .help       = "Choose the output format (bit depth, compression) for the raw stream:",
         .help2      = "14-bit: native uncompressed format used in Canon firmware.\n"
@@ -5437,6 +5442,7 @@ static struct menu_entry raw_format_menu[] =
                       "Canon's lossless CR3 encoder, 14-bit sensor data.\n"
                       "2 LSB trimmed by the sensor DMA, then lossless CR3.\n"
                       "4 LSB trimmed by the sensor DMA, then lossless CR3.\n"
+                      "Canon's lossy C-RAW, 12-bit sensor data. Experimental.\n"
     },
     MENU_EOL,
 };
@@ -6006,7 +6012,7 @@ static unsigned int raw_rec_init()
     crx_supported = is_camera("R8", "1.5.0");       /* ROM addresses in craw_crx.c */
     audio_supported = is_camera("R8", "1.5.0");     /* ROM addresses in r8_audio.c */
     output_format_max =
-        crx_supported ? OUTPUT_10BIT_CRX :
+        crx_supported ? OUTPUT_12BIT_CRAW :
         version == 5  ? OUTPUT_AUTO_BIT_LOSSLESS :  // so far, only Digic 5 has working lossless JPEG
                         OUTPUT_10BIT_UNCOMPRESSED;
 
