@@ -61,6 +61,7 @@
 #include "lvinfo.h"
 #include "beep.h"
 #include "craw_crx.h"
+#include "crx_size.h"
 #include "raw.h"
 #include "zebra.h"
 #include "focus.h"
@@ -247,6 +248,9 @@ static CONFIG_INT("raw.res_x_fine", res_x_fine, 0);
 static CONFIG_INT("raw.max_area", max_area_mode, 0);
 static CONFIG_INT("raw.aspect.ratio", aspect_ratio_index, 10);
 
+/* CRX: one of the fixed sizes in crx_size.h, instead of the settings above */
+static CONFIG_INT("raw.crx_size", crx_size_index, 0);
+
 static CONFIG_INT("raw.write.speed", measured_write_speed, 0);
 static int measured_write_speeds[CARD_COUNT] = {0};
 static int measured_compression_ratio = 0;
@@ -407,6 +411,7 @@ static GUARDED_BY(settings_sem) int res_y = 0;
 static GUARDED_BY(settings_sem) int max_res_x = 0;
 static GUARDED_BY(settings_sem) int max_res_y = 0;
 static GUARDED_BY(settings_sem) float squeeze_factor = 0;
+static GUARDED_BY(settings_sem) int crx_size_fits = 0;      /* the readout is large enough for raw.crx_size */
 static GUARDED_BY(settings_sem) int max_frame_size = 0;
 static GUARDED_BY(settings_sem) int frame_size_uncompressed = 0;
 static GUARDED_BY(settings_sem) int configured_max_frame_size = 0;
@@ -889,7 +894,6 @@ void update_resolution_params()
 
     /* res X */
     res_x = MIN(resolution_presets_x[resolution_index_x] + res_x_fine, max_res_x);
-    res_x &= OUTPUT_CRX ? ~31 : ~0;
 
     /* Max area: biggest window this video mode allows. The chosen aspect is kept
      * in a LOCAL so the user's saved raw.aspect.ratio is never overwritten (the
@@ -921,6 +925,12 @@ void update_resolution_params()
     int num = aspect_ratio_presets_num[aspect_for_y];
     int den = aspect_ratio_presets_den[aspect_for_y];
     res_y = calc_res_y(res_x, max_res_y, num, den, squeeze_factor);
+
+    if (OUTPUT_CRX)
+    {
+        /* fixed size: replaces all of the above */
+        crx_size_fits = crx_size_fit(crx_size_index, max_res_x, max_res_y, squeeze_factor, &res_x, &res_y);
+    }
 
     if (!OUTPUT_VARSIZE)
     {
@@ -1268,6 +1278,16 @@ static int calc_crop_factor()
     return camera_crop * (sensor_res_x / sampling_x) / res_x;
 }
 
+/* Does the selected CRX size fit in the current readout? Unknown outside LiveView. */
+static MENU_UPDATE_FUNC(crx_size_check)
+{
+    if (OUTPUT_CRX && raw_video_enabled && lv && max_res_x > 0 && !crx_size_fits)
+    {
+        MENU_SET_WARNING(MENU_WARN_NOT_WORKING, "Max %dx%d now. Use Canon 4K/crop, Standby low res OFF.",
+            max_res_x, max_res_y);
+    }
+}
+
 static MENU_UPDATE_FUNC(raw_main_update)
 {
     // reset_movie_cropmarks if raw_rec is disabled
@@ -1310,6 +1330,7 @@ static MENU_UPDATE_FUNC(raw_main_update)
         if (crop_factor) MENU_SET_RINFO("%s%d.%02dx", FMT_FIXEDPOINT2( crop_factor ));
     }
 
+    crx_size_check(entry, info);
     write_speed_update(entry, info);
 }
 
@@ -1396,7 +1417,7 @@ static MENU_SELECT_FUNC(resolution_change_fine_value)
     }
     
     /* fine-tune resolution in small increments */
-    int step = OUTPUT_CRX ? 32 : 16;
+    int step = 16;
     int cur_res = ((resolution_presets_x[resolution_index_x] + res_x_fine) + step - 1) & ~(step - 1);
     cur_res = COERCE(cur_res + delta * step, resolution_presets_x[0], max_res_x);
 
@@ -1443,7 +1464,37 @@ static MENU_UPDATE_FUNC(aspect_ratio_update)
     write_speed_update(entry, info);
 }
 
+static MENU_UPDATE_FUNC(crx_size_update)
+{
+    /* can be chosen at any time; the rest is only known in LiveView */
+    if (!raw_video_enabled || !lv) return;
+
+    refresh_raw_settings(1);
+    crx_size_check(entry, info);
+    if (!crx_size_fits) return;
+
+    int crop_factor = calc_crop_factor();
+    if (crop_factor) MENU_SET_RINFO("%s%d.%02dx", FMT_FIXEDPOINT2( crop_factor ));
+    if (squeeze_factor > 1.0f)
+    {
+        MENU_SET_HELP("Recorded as %dx%d in this readout, to be stretched in post.", res_x, res_y);
+    }
+    write_speed_update(entry, info);
+}
+
 static int output_format_max = OUTPUT_AUTO_BIT_LOSSLESS;
+
+static struct menu_entry raw_format_menu[];
+static struct menu_entry * raw_menu_entry_by_priv(struct menu_entry *arr, void *priv);
+
+/* CRX has one list of fixed sizes, the other formats have Resolution, Max area and Aspect ratio */
+static void size_menus_update()
+{
+    raw_menu_entry_by_priv(raw_format_menu, &crx_size_index)->shidden     = !OUTPUT_CRX;
+    raw_menu_entry_by_priv(raw_format_menu, &resolution_index_x)->shidden = OUTPUT_CRX;
+    raw_menu_entry_by_priv(raw_format_menu, &max_area_mode)->shidden      = OUTPUT_CRX;
+    raw_menu_entry_by_priv(raw_format_menu, &aspect_ratio_index)->shidden = OUTPUT_CRX;
+}
 
 /* cameras with CRX have no lossless JPEG: skip its choices */
 static MENU_SELECT_FUNC(output_format_select)
@@ -1453,6 +1504,8 @@ static MENU_SELECT_FUNC(output_format_select)
         menu_numeric_toggle(&output_format, delta, 0, output_format_max);
     }
     while (OUTPUT_COMPRESSION && crx_supported);
+
+    size_menus_update();
 
     /* measured at another bit depth */
     measured_compression_ratio = 0;
@@ -4262,6 +4315,14 @@ int crx_clip_start()
 
     if (!crx_supported)
         return crx_refuse("camera not supported");
+    if (!crx_size_fits)
+    {
+        static char reason[40];
+        int i = crx_size_valid(crx_size_index);
+        snprintf(reason, sizeof(reason), "%dx%d, sensor gives %dx%d",
+                 crx_sizes[i].w, crx_sizes[i].h, max_res_x, max_res_y);
+        return crx_refuse(reason);
+    }
     if (valid_slot_count < 2)
         return crx_refuse("no memory");
 
@@ -5263,6 +5324,19 @@ static struct menu_entry raw_format_menu[] =
         .choices = RESOLUTION_CHOICES_X,
     },
     {
+        .name = "CRX size",
+        .priv = &crx_size_index,
+        .max = CRX_SIZE_COUNT - 1,
+        .update = crx_size_update,
+        .choices = CRX_SIZE_CHOICES,
+        .help = "Width and height of CRX clips. Nothing else to set.",
+        .help2 = "Full HD, 16:9.\n"
+                 "16:9. Needs Canon 4K or movie crop, Standby low res OFF.\n"
+                 "16:9. Needs Canon 4K or movie crop, Standby low res OFF.\n"
+                 "Full sensor width, short bursts. Canon 4K, Standby low res OFF.\n"
+                 "CinemaScope, short bursts. Canon 4K, Standby low res OFF.\n",
+    },
+    {
         .name = "Max area",
         .priv = &max_area_mode,
         .max = 1,
@@ -5870,6 +5944,9 @@ static unsigned int raw_rec_init()
     struct menu_entry *df = raw_menu_entry_by_priv(raw_format_menu, &output_format);
     if (df) df->max = output_format_max;
 
+    crx_size_index = crx_size_valid(crx_size_index);
+    size_menus_update();
+
     menu_add("Movie", raw_video_menu, COUNT(raw_video_menu));
 
     /* hack: force proper alignment in menu */
@@ -5909,6 +5986,7 @@ MODULE_CONFIGS_START()
     MODULE_CONFIG(res_x_fine)
     MODULE_CONFIG(max_area_mode)
     MODULE_CONFIG(aspect_ratio_index)
+    MODULE_CONFIG(crx_size_index)
     MODULE_CONFIG(measured_write_speed)
     MODULE_CONFIG(pre_record)
     MODULE_CONFIG(rec_trigger)
