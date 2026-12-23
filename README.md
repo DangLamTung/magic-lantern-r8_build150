@@ -28,7 +28,7 @@ A Magic Lantern source tree (`digic-x-is-happening` base) **ported, extended and
 - **`ogate`** — Open Gate 4K: 3:2 `3840×2560` and cinema aspect presets, 8-bit up to 50p, 10-bit 25/30p and **10-bit 50p HEVC 4:2:2 C-Log3 up to 102.72 s**. `ogqpmax` reduces the stripes in 10-bit clips.
 - **`gyro_probe`** — logs the camera's gyro and accelerometer while Canon records, for Gyroflow. Works together with Open Gate; those files are not aligned to the video yet.
 - **`mlv_lite` + `craw_crx`** — RAW and **C-RAW**: Canon's own CRX / CR3 lossless encoder driven directly, 14-bit C-RAW in a standard `.MLV`; 1080p, 1440p and 6K recorded and decoded.
-- **`lvlut`** — realtime 3D LUT: replace Canon's C-Log 3 "Lucky" 25³ cube in RAM (no flash), with `.lut`/`.cube` conversion and a C-Log 3 → C-Log 2 transform; **CLog2 research** (the real 1D tone table) is tracked in [REALTIME_LUT_CLOG2.md](docs/REALTIME_LUT_CLOG2.md).
+- **`lvlut`** — realtime 3D LUT: replace Canon's C-Log 3 "Lucky" 25³ cube in RAM (no flash), with `.lut`/`.cube` conversion and a C-Log 3 → C-Log 2 transform; **CLog2 research** (the real CLog3 gamma tables) is tracked in [REALTIME_LUT_CLOG2.md](docs/REALTIME_LUT_CLOG2.md).
 
 > **No Canon firmware is distributed in this repository.** Magic Lantern is GPLv2; you need a `gang100.bin` dump of firmware `1.5.0` for the QEMU companion, and you supply your own film recipes / LUTs. See [Legal](#legal--credits).
 
@@ -49,7 +49,7 @@ Companion emulator, QEMU regression suite and ROM research notes: **[DangLamTung
 | **RAW** — uncompressed 14-bit MLV, readout/aspect/resolution control | `mlv_lite` | ✅ | [§ RAW & CRX](#raw--c-raw--canon-crx-encoder) |
 | **C-RAW / CRX encoder** — Canon CR3 lossless from the RAW-LV surface | `mlv_lite`, `craw_crx` | 🟡 14-bit 1080p/1440p/6K verified; 12-bit experimental; **serial writer is the bottleneck** | [§ RAW & CRX](#raw--c-raw--canon-crx-encoder) |
 | **Realtime 3D LUT** — replace Canon's C-Log 3 Lucky cube | `lvlut` | ✅ apply + verify + revert on R8; C-Log 3 video/LV only | [§ LUT/CLog2](#realtime-lut--clog2-research) |
-| **CLog 2** — CLog3→CLog2 transform / real 1D tone table | `lvlut`, `ogprobe` | 🧪 research: approximate via cube works; **native 1D tone table not yet** | [§ LUT/CLog2](#realtime-lut--clog2-research) |
+| **CLog 2** — CLog3→CLog2 transform / real gamma tables | `lvlut`, `clogtrc` | 🧪 research: approximate via cube works; the ROM tables that make the CLog3 curve are found, camera test pending | [§ LUT/CLog2](#realtime-lut--clog2-research) |
 | Custom shutter / startup / half-shutter sounds | `audiose` | 🟡 on-card WAV, optional | [§ Other modules](#other-modules) |
 | Post-shot film grain + halation + aspect crop | `fspost` | 🧪 optional, safe default (no processing while LV streams) | [§ Film Sim](#film-simulation) |
 | CRX / tone / state probes | `ogprobe`, `fshook`, `craw_rec` | 🧪 developer tools | [§ Other modules](#other-modules) |
@@ -275,10 +275,10 @@ Full details, readout/aspect tables and ceilings: **[docs/RAW_CRAW_CRX.md](docs/
 
 ### CLog2 research
 
-CLog2 is the correct layer for a real Canon Log 2: R8's develop path has a **512-entry 1D tone table** loaded by `0xE0840C5C(unit, tbl, ch)` (3 channels), separate from the 25³ colour cube. A 25³ cube transform (`CLog2_encode(CLog3_decode(y))`) is an approximation.
+The recorded CLog3 curve comes from two 25-knot gamma tables in ROM (`0xE1476ABC`, `0xE14770CC`, 10 ISO rows each), copied into the develop block by `0xE0B313A8` only when Canon Log is on. They sit before the 25³ colour cube, so they are the place for a real CLog2; a cube transform (`CLog2_encode(CLog3_decode(y))`) is an approximation. This is read from the ROM; the `clogtrc` module tests it on a recorded clip and has not been run on the camera yet.
 
-- Implemented: `clog2.lut` / `clog2.cube` (CLog3→CLog2 transform; apply+verify works and changes CLog3 video), ±1 EV test LUTs; `clog2.prof` (2064 B: `CLG2`, version/flags, 2048-byte tone, CRC32) + `lvlut.tone.addr` / `lvlut.tone.expert`. `ogprobe` has a read-only scan for the live table. The hook that captures it at `0xE0840C5C` is in the research tree, not here.
-- **Not yet native CLog2**: the runtime 1D tone-table address is not found (config), the captured table's packing/range must be decoded, and a true CLog2 tone table generated and verified. Until then "CLog2" is the approximate CLog3→CLog2 look; the tone-table hook is research [CLOG2_ON_R8.md](https://github.com/DangLamTung/qemu-canon-r8/blob/main/analysis/CLOG2_ON_R8.md) §8–§9.
+- Implemented: `clog2.lut` / `clog2.cube` (CLog3→CLog2 transform; apply+verify works and changes CLog3 video), ±1 EV test LUTs; `clog2.prof` (2064 B: `CLG2`, version/flags, 2048-byte tone, CRC32) + `lvlut.tone.addr` / `lvlut.tone.expert`. The 512-entry table that `0xE0840C5C` loads in the movie path is all zeros in ROM, so it is not the CLog3 curve and the `clog2.prof` path cannot give a real CLog2.
+- **Not yet native CLog2**: next is the `clogtrc` clip test, then new gamma rows with a verified black level. Until then "CLog2" is the approximate CLog3→CLog2 look. Steps: [docs/REALTIME_LUT_CLOG2.md](docs/REALTIME_LUT_CLOG2.md) §4.
 
 ```mermaid
 flowchart LR
@@ -287,7 +287,7 @@ flowchart LR
     CUBE --> DEV["Develop path<br/>CLog3 only"]
     DEV --> LV["LiveView<br/>(CLog3)"]
     DEV --> VID["H.264 / HEVC video<br/>(CLog3)"]
-    TONE["CLog2 research<br/>1D tone table 512 entries<br/>0xE0840C5C"] -.->|not yet native| DEV
+    TONE["CLog2 research<br/>CLog3 gamma, 10 ISO rows x 25 knots<br/>0xE1476ABC / 0xE14770CC"] -.->|not yet native| DEV
     RAW["RAW / MLV / CRX"] -->|post| POST["tools/lut/post/*.cube"]
 ```
 
@@ -321,6 +321,7 @@ Full details: **[docs/REALTIME_LUT_CLOG2.md](docs/REALTIME_LUT_CLOG2.md)** · co
 | `lvlut` | `Movie` | Realtime 3D LUT (Lucky cube), `.cube` conversion, CLog2 tone/profile path | ✅ LUT apply; 🧪 CLog2 |
 | `mlv_lite` (`raw_video/`) | `Movie` | RAW / **C-RAW (CRX)** recorder, MLV writer, readouts/aspects | ✅ RAW; 🟡 C-RAW writer |
 | `audiose` | `Audio` | Custom on-card WAV for startup / shutter / half-shutter (`ML/SOUNDS/*.WAV`) | 🟡 optional |
+| `clogtrc` | `Debug` | TEST: clamps or re-shapes the CLog3 gamma tables to prove where the recorded curve is made; OFF by default | 🧪 not run on the camera |
 | `ogprobe` | `Debug` | CRX/algsmgr probes, state dumps, CLog tone-table scan | 🧪 developer |
 | `craw_rec` | — | Early C-RAW container/encoder prototype (superseded by `mlv_lite` + `craw_crx`) | 🧪 legacy |
 | `mvtest`, `mmutest`, `bench` | — | Emulator, MMU and speed tests | 🧪 dev |
@@ -342,7 +343,7 @@ export PATH="/path/to/arm-gnu-toolchain-13.3.../bin:$PATH"
 make -C platform/R8.150 CROSS_COMPILE=arm-none-eabi- build/autoexec.bin build/R8_150.sym
 
 # modules (each links against R8_150.sym; build the ones you need)
-for m in fsgui fspost fshook lvlut ogate ogqpmax xpan_mmu ogprobe audiose gyro_probe batt_v raw_video/mlv_lite; do
+for m in fsgui fspost fshook lvlut clogtrc ogate ogqpmax xpan_mmu ogprobe audiose gyro_probe batt_v raw_video/mlv_lite; do
   make -C modules/$m CROSS_COMPILE=arm-none-eabi- || break
 done
 

@@ -72,10 +72,27 @@ unchanged; Revert → stock.
 
 ## 4. CLog2 research
 
-The R8 firmware has no CLog2, but Canon's develop path has a **1D tone layer** (512 entries,
-loaded by `0xE0840C5C(unit, tbl, ch)` for ch = 0/1/2) in addition to the 25³ colour cube.
-A 25³ 3D-LUT transform (`CLog2_encode(CLog3_decode(y))`) is only an **approximation**; the
-correct place for a real CLog2 is the 512-entry 1D tone table.
+The R8 firmware has no CLog2. Read from the ROM (not yet confirmed on a recorded clip):
+
+- The recorded CLog3 curve is made by **two gamma tables** in the demosaic/develop block, before the 25³ cube:
+  curve A at `0xE1476ABC` and curve B at `0xE14770CC`. Each has 10 ISO rows of 25 knots plus 8 words for the part
+  near black. In ROM the two are equal and follow the CLog3 formula within 5 to 15 of 2048.
+- `0xE0B313A8` copies the row for the current ISO into the develop registers (`+0x7B0` and `+0x954`), only when
+  Canon Log is on (`0xE02996B6`).
+- The 512-entry table that `0xE0840C5C(unit, tbl, ch)` loads in the movie path (`0xE1989A08`) is all zeros, so it
+  is **not** the tone curve, as earlier versions of this page assumed.
+- A 25³ cube transform (`CLog2_encode(CLog3_decode(y))`) stays an **approximation**. A real CLog2 means new gamma rows.
+
+**Test module `clogtrc`** (`Debug ▸ CLog3 curve test`, OFF by default) edits those two tables through the MMU:
+
+1. Movie mode, Canon Log on, a bright lamp or window in the frame.
+2. Record a few seconds with `OFF`, `Clamp 1024`, `Clamp 768`, `OFF`.
+3. `python3 modules/clogtrc/judge_clip.py CLIP...` prints the brightest level. About 640 and 512 (10-bit) in the two
+   clamp clips means these tables make the recorded curve. An unchanged level means they do not.
+4. Repeat with curve A only and curve B only to learn what each one does.
+
+`CLog2 shape` in the same menu is an estimate; its black level is not verified. The module builds and loads in QEMU
+(3 of 3 patch configurations write the intended words). It has not been run on the camera.
 
 What is implemented / known:
 
@@ -84,18 +101,10 @@ What is implemented / known:
   approximate route. `clog2_plus1/minus1` test LUTs cover ±1 EV.
 - `CLog2 profile` (`clog2.prof`, 2064 B: magic `CLG2`, version/flags, size 2048, CRC32,
   2048-byte tone table; embedded default in `clog2_profile.h`) and `lvlut.tone.addr` /
-  `lvlut.tone.expert` — writing a 1D tone table needs the **runtime address** of Canon's 1D
-  tone buffer; it is not a fixed constant and was not located by the ROM/RAM scans.
-- **Tone-table hook** (research tree, not in this repository's `ogprobe`): `0xE0840C5C` is called 3× (R/G/B) whenever LiveView/Log
-  curve is (re)loaded. The research build can install a 2-word MMU patch at
-  `0xE0840C5C`/`0xE0840C60` (ARM trampoline, original prologue replayed, resume
-  `0xE0840C64`), capture the live 2048-byte table per channel into RAM with **zero FIO inside
-  the hook**, and dump `ML/LOGS/TONE_LIVE.BIN` (+ `TONE_LIVE_CH0..2.BIN`, metadata in
-  `OGPROBE.LOG`). Install requires LiveView OFF (Playback); reboot restores stock.
-- Still open: decode the captured table's bit-packing/range, regenerate a **true CLog2** 1D
-  tone table, load it via the profile path, and verify on CLog3 video/LV. Until that is done,
-  "CLog2" on this port means the **approximate CLog3→CLog2 look** (cube/1D transform), not a
-  native Canon CLog2 curve.
+  `lvlut.tone.expert` target the 512-entry table above. That table is not the CLog3 curve, so this path
+  cannot give a real CLog2.
+- Until the gamma rows are confirmed and re-shaped, "CLog2" on this port means the **approximate CLog3→CLog2 look**
+  (cube), not a native Canon CLog2 curve.
 
 ## 5. C-Log / LUT in post (RAW, MLV, CRX)
 
@@ -124,7 +133,7 @@ Both are "SD file → runtime RAM", neither writes flash. See [FILM_SIMULATION.m
 ## 7. Sources
 
 - [`modules/lvlut/lvlut.c`](../modules/lvlut/lvlut.c), `cube_conv.h`, `clog2_profile.h`.
-- [`modules/ogprobe/ogprobe.c`](../modules/ogprobe/ogprobe.c) (tone-table scan).
+- [`modules/clogtrc/`](../modules/clogtrc/) (CLog3 gamma test, clip measurement).
 - Companion research: `analysis/CLOG2_ON_R8.md` (full CLog2 investigation, tone-table hook
   design, `CLOG2_ON_R8.md §8`), `analysis/LUT_TEST_SET.md`, `analysis/CLOG3_LUT_APPLY.md`,
   `analysis/PF3_RE_AND_LOAD_COMPARE.md`; post LUTs `tools/lut/post/` in `qemu-canon-r8`.
