@@ -32,24 +32,42 @@ The R8 exposes exactly four readouts to the RAW path; **there is no 2×2 binning
   `RAWC`, so the post tool must stretch vertically ×2.
 - 2:1 / 3:1 row binning only exists on the **Open Gate movie** path, not on the RAW tap.
 
-### C-RAW maximum per readout
+### CRX sizes per readout
 
-| Readout | Max C-RAW window | Tested? |
+| Readout | CRX sizes that fit | Tested? |
 |---|---|---|
-| 3×6 | 1984×664 (3:2 anamorphic) / 1984×560 (16:9) | 1920×540 tested before the crop-origin fix (M11-0959, 131 frames) |
-| 3×3 | **1984×1136** (3:2, `raw.max_area=1`) / 1984×1128 (16:9) / 1920×1080 | 1920×1080 tested; 3×3 binned window not yet re-tested after the crop fix |
-| 1:1 | 6016×3400 (up to the 6192×3496 tap) | 1920×1080, 2560×1440 and 6016×3400 tested |
+| 3×6 | 1920×1080, recorded as 1920×540 and stretched 2× in post | 1920×540 tested before the crop-origin fix (M11-0959, 131 frames) |
+| 3×3 | 1920×1080 | not yet re-tested after the crop fix |
+| 1:1 | all (up to 6016×3400) | 1920×1080, 2560×1440, 3520×1980 and 6016×3400 recorded; **6016×2516 not yet** |
 
 ## 2. RAW menu: resolutions & aspect ratios
 
 `Movie ▸ RAW video` (`mlv_lite`):
 
-- **Resolution**: presets `640, 960, 1280, 1600, 1920, 2240, 2560, 2880, 3072, 3520, 4096, 5796,
-  6200, 3840, 6016`, limited to the current readout; fine-tuning in steps of 16 px (32 px for CRX,
-  whose widths are multiples of 32). Recorded and decoded on the body so far: **1920, 2560, 3520, 6016**.
+- **CRX size** (`raw.crx_size`, in *Format*, shown when the data format is CRX): one choice sets width and
+  height. *Resolution*, *Max area* and *Aspect ratio* are hidden and not used for CRX.
+
+  | Value | Menu | Ratio | Crop (1:1 readout) |
+  |---|---|---|---|
+  | 0 (default) | `1920x1080` | 16:9 | 3.13× |
+  | 1 | `2560x1440` | 16:9 | 2.34× |
+  | 2 | `3520x1980` | 16:9 | 1.70× |
+  | 3 | `6016x3400 16:9` | 1.769:1, the whole 1:1 readout | 1.00× |
+  | 4 | `6016x2516 2.39:1` | 2.391:1 | 1.00× |
+
+  - Why not 6016×2517: that is exactly 2.39:1, but Bayer rows come in pairs. The encoder splits the frame into
+    four planes of half the height, and LibRaw rejects such frames if the width or height is odd. 2516 is one row
+    less.
+  - 6016 is also the widest possible: the active area of the 6192-pixel readout is columns 154 to 6180, and the
+    crop starts and ends at multiples of 32 (160 to 6176).
+  - Sizes above 1920×1080 need the 1:1 readout: Canon 4K, or movie crop, with *Standby low res* OFF. If the size does
+    not fit, the menu says so and REC is refused (`CRX refused: 6016x2516, sensor gives 1984x1136`).
+  - Unknown values and older config files, where the CRX size came from `raw.res_x`, give 1920×1080.
+- **Resolution** (not CRX): presets `640, 960, 1280, 1600, 1920, 2240, 2560, 2880, 3072, 3520, 4096, 5796,
+  6200, 3840, 6016`, limited to the current readout; fine-tuning in steps of 16 px.
   In the 1:1 readout a smaller size is a tighter crop of the 6000×4000 sensor: 6000 / width, so 3520 is
   1.70×, 2560 is 2.34× and 1920 is 3.13×.
-- **Aspect ratio**: 18 presets from `5:1` to `1:2`, all selectable. Recorded so far: 16:9 and 3:2.
+- **Aspect ratio** (not CRX): 18 presets from `5:1` to `1:2`, all selectable. Recorded so far: 16:9 and 3:2.
 - **Data format** (`raw.output_format`):
 
   | Value | Menu | Notes |
@@ -127,7 +145,8 @@ live (`CRASH01.LOG`, row 6 = 4K 50/60p family). Use 24/25/30p for RAW/C-RAW.
 - Clips longer than a minute, 24p and 30p.
 - In the 14-bit clip, all values below about 3800 were multiples of 4: compare 14 and 12 bits on one scene.
 - Compare 12-bit with `craw.lsb_step` 0 and 1.
-- Binned readouts (3×3 up to 1984×1136, 3×6) and 3840 wide.
+- 6016×2516: first clip, decode it, count dropped frames.
+- 1920×1080 in the binned readouts (3×3, 3×6).
 
 ## 7. Sources in the tree
 
@@ -135,6 +154,7 @@ live (`CRASH01.LOG`, row 6 = 4K 50/60p family). Use 24/25/30p for RAW/C-RAW.
   cropping, slots, writer.
 - [`modules/raw_video/mlv_lite/craw_crx.c`](../modules/raw_video/mlv_lite/craw_crx.c) —
   CRX encoder stage (start/encode/release).
+- [`modules/raw_video/mlv_lite/crx_size.h`](../modules/raw_video/mlv_lite/crx_size.h) — the fixed CRX sizes.
 - [`modules/raw_video/mlv_lite/craw_crx.h`](../modules/raw_video/mlv_lite/craw_crx.h) — CRXV layout.
 - The encoder calls follow the EOS R port by riz
   ([magiclantern-eosr](https://github.com/rizmarino/magiclantern-eosr), `src/crxtest_r.c`); the R8

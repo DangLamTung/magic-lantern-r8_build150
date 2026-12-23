@@ -80,13 +80,25 @@ Needed at 25 fps, using 6.85 bits/pixel measured at 14-bit; 12- and 10-bit are s
 |---|---|---|---|
 | 1920×1080 | 44 MB/s | 31 MB/s | 18 MB/s |
 | 2560×1440 | 79 MB/s | 56 MB/s | 33 MB/s |
-| 3840×2160 | 178 MB/s | 126 MB/s | 74 MB/s |
+| 3520×1980 | 149 MB/s | 106 MB/s | 62 MB/s |
+| 6016×2516 | 324 MB/s | 230 MB/s | 134 MB/s |
+| 6016×3400 | 438 MB/s | 310 MB/s | 182 MB/s |
 
 These are estimates: the size depends on the scene and ISO (the 1080p clip measured 34 MB/s). On a
 card that takes ~43 MB/s, 1080p is continuous at 12 and 10 bits and borderline at 14; everything above the
 card speed records until the memory is full. The card itself is the limit then: use fewer bits, a smaller size, or a faster (UHS-II) card.
 
-6016×3400: encoding took 20–59 ms per frame [M] and the copy adds about 10 ms, so expect dropped frames at 24/25 fps.
+**6K records short bursts only.** The 3520×1980 clip filled about 1.5 GB of memory before it ended. With the same
+memory, the bits/pixel of the first body test and 49.5 MB/s to the card, the memory is full after about [U]:
+
+| Size at 25 fps | 14-bit | 12-bit | 10-bit |
+|---|---|---|---|
+| 6016×2516 | 5 s | 7 s | 17 s |
+| 6016×3400 | 3.5 s | 5 s | 11 s |
+
+These are upper limits, and frames may be missing before that: 6016×3400 took 20–59 ms per frame to encode [M] and
+the copy adds about 10 ms, but there are only 40 ms per frame at 25 fps. 6016×2516 has 26% fewer pixels, so about
+15–44 ms if the time follows the size [U]. The longest 6016 clip so far has 11 frames, made with the old writer.
 
 ## Logs
 
@@ -111,6 +123,9 @@ card and LiveView. Clips at 640 to 6016 pixels wide, 14/12/10 bits, were read ba
 encoder output byte for byte [S]. Also covered: late, rejected and oversized frames, an encoder that stops
 answering, a slow card, a full buffer, pre-recording, no DRAM Ch3. That run was made before the sensor wait and
 the copy retry were added.
+
+The CRX sizes are tested in `tools/host_tests/test_crx_size.c`: every size in every readout, for alignment at 14/12/10
+bits, position inside the active area, and refusal when it does not fit [S].
 
 The sensor wait is tested in `tools/host_tests/test_crx_tail.c` with a simulated DMA and vsync [S]: no torn frame
 with one or two buffers, late and skipped frames; without the wait every frame is torn.

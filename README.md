@@ -210,9 +210,10 @@ Full details: **[docs/GYRO.md](docs/GYRO.md)**.
 | **1:1 zoom** | 6192×4120 | none | 1× | zoom x5 / x10 |
 
 - **There is no 2×2 binning readout on R8** (1×1, 3×3, 3×6 only; 2:1/3:1 row binning belongs to the Open Gate movie path, not the RAW tap). Binning is a whole-sensor mode chosen by the Canon movie mode + "Standby: Low res." (`raw.standby_low_res`); ML cannot set an arbitrary binning.
-- **C-RAW maximum with binning**: 3×3 → **1984×1136** (3:2, `raw.max_area=1`) / 1984×1128 (16:9) / 1920×1080; 3×6 → **1984×664** (3:2 anamorphic) / 1984×560 (16:9). 3×6 1920×540 was tested before the crop-origin fix; the 3×3 binned window still needs a re-test.
-- **Resolution presets**: 640 to 6200, plus **3840** and **6016** (`raw.res_x`, fine-tune with `raw.res_x_fine`), limited to what the readout offers; CRX widths are multiples of 32. Recorded and decoded so far: **1920, 2560, 3520, 6016**. In the 1:1 readout 3520×1980 is a 1.70× crop of the full sensor width.
-- **RAW aspect ratios** (`raw.aspect.ratio`): all 18 presets from `5:1` to `1:2` can be selected. Recorded so far: 16:9 and 3:2.
+- **CRX size** (`raw.crx_size`): one choice for width and height — `1920x1080`, `2560x1440`, `3520x1980`, `6016x3400 16:9`, `6016x2516 2.39:1`. Resolution, Max area and Aspect ratio are hidden for CRX. Everything above 1080p needs the 1:1 readout (otherwise REC is refused); 6K records short bursts of a few seconds. **6016×2516 has not been recorded on the body yet**; it is not 2517 because frame heights must be even.
+- In the binned readouts CRX records 1920×1080 (3×3) or 1920×540 to be stretched 2× (3×6). 3×6 was tested before the crop-origin fix; 3×3 still needs a re-test.
+- **Resolution presets** (not CRX): 640 to 6200, plus **3840** and **6016** (`raw.res_x`, fine-tune with `raw.res_x_fine`), limited to what the readout offers. In the 1:1 readout 3520×1980 is a 1.70× crop of the full sensor width.
+- **RAW aspect ratios** (`raw.aspect.ratio`, not CRX): all 18 presets from `5:1` to `1:2` can be selected. Recorded so far: 16:9 and 3:2.
 - `raw.output_format`: `0` RAW 14-bit, `1` 12-bit, `2` 10-bit, `6` CRX 14-bit, `7` CRX 12-bit, `8` CRX 10-bit (`3–5` LJ92 does not exist on DIGIC X and is skipped in the menu). 12- and 10-bit CRX record a real 12/10-bit sensor stream; clips of both decode correctly.
 - The window is centred in the readout's active area. 3×6 is anamorphic: `RAWC` records the squeeze for post.
 - **50/60p RAW/C-RAW is refused** (Canon `SensorDriverState` assert at 50p when the raw path is live); use 24/25/30p.
