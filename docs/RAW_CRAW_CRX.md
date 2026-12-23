@@ -38,7 +38,7 @@ The R8 exposes exactly four readouts to the RAW path; **there is no 2×2 binning
 |---|---|---|
 | 3×6 | 1920×1080, recorded as 1920×540 and stretched 2× in post | 1920×540 tested before the crop-origin fix (M11-0959, 131 frames) |
 | 3×3 | 1920×1080 | not yet re-tested after the crop fix |
-| 1:1 | all (up to 6016×3400) | 1920×1080, 2560×1440, 3520×1980 and 6016×3400 recorded; **6016×2516 not yet** |
+| 1:1 | all (up to 6016×3400) | all recorded; 6016×3400 only 11 frames, with the old writer |
 
 ## 2. RAW menu: resolutions & aspect ratios
 
@@ -81,7 +81,6 @@ The R8 exposes exactly four readouts to the RAW path; **there is no 2×2 binning
 - `raw.video.enabled` is not persisted across reboots on R8: enable `RAW video` from the ML
   `Movie` menu each session (`RAW video ON`).
 - `raw.standby_low_res` mirrors Canon's "Standby: Low res."; it selects 3×6 (ON) vs 3×3/1:1 (OFF).
-- `craw.lsb_step` (menu *RAW debug > CRX LSB step*): experiment for 12/10-bit CRX, see section 3.
 
 ## 3. CRX encoder path in detail
 
@@ -96,10 +95,9 @@ The R8 exposes exactly four readouts to the RAW path; **there is no 2×2 binning
   and the 12-bit branch of the RAW LiveView writer (`0xE0366D36`) both end there. ML writes the same values
   (`raw_lv_request_bpp()`), sets the DMA pitch to width × depth / 8, and puts the same depth in the
   descriptor. The clip is refused if the registers do not read back as requested.
-- **LSB step.** For 12 and 10 bits the CRM recorder also sets a field in a second register
-  (`0xE08481C8`: mask `0x3F24`, value `0x304` at 12 bits, `0x1704` at 10; `0xD24310B4` on channel 8). The
-  12-bit LiveView branch does not. Its meaning is unknown, possibly how the dropped bits are rounded;
-  `craw.lsb_step = 1` applies it, to compare noise and shadows between two clips.
+- For 12 and 10 bits the CRM recorder also sets a field in a second register (`0xE08481C8`: mask `0x3F24`,
+  value `0x304` at 12 bits, `0x1704` at 10; `0xD24310B4` on channel 8). The 12-bit LiveView branch does not,
+  and neither does ML. Its meaning is unknown.
 - **Result**: the CMP1 main header (52 bytes) and a ring list (9 entries at 1920×540). They are copied
   into a frame slot by EDMAC; the encoder buffer is released right after the copy. See
   [CRAW_WRITE_NOTES.md](CRAW_WRITE_NOTES.md).
@@ -121,7 +119,7 @@ The R8 exposes exactly four readouts to the RAW path; **there is no 2×2 binning
 | **2560×1440 14-bit** (1:1) | **285 / 11.4 s** | **3.16 MB** | **6.85** | decoded 285/285 (`M16-0006.MLV`); stopped by DRAM3 buffer-full, not by encoder; drained ~55 s after stop |
 | **6016×3400 14-bit** (1:1) | **11** | ~14.5–17.5 MB (model) | — | decoded 11/11; encoder 20–59 ms/frame |
 
-All of these clips were made with the old serial writer. Clips made with the new one, the reasons the old one was slow and what to
+These clips were made with the old serial writer. Clips made with the new one, including 6016×2516, and what to
 expect: [CRAW_WRITE_NOTES.md](CRAW_WRITE_NOTES.md).
 
 50/60p RAW/C-RAW is refused: Canon's `SensorDriverState` asserts at 50p when the raw path is
@@ -140,12 +138,10 @@ live (`CRASH01.LOG`, row 6 = 4K 50/60p family). Use 24/25/30p for RAW/C-RAW.
 
 ## 6. Open items
 
-- Pan the camera over vertical lines with the sensor wait in place: no torn frames, `timeouts 0`.
-- 3520×1980 until the memory is full: is a copy error repaired, and what do the EDMAC registers say.
-- Clips longer than a minute, 24p and 30p.
+- 1920×1080 10-bit and 2560×1440 12-bit, panning over vertical lines: both were torn before the sensor wait.
+- 1920×1080 12-bit for 3 minutes; 24p and 30p.
 - In the 14-bit clip, all values below about 3800 were multiples of 4: compare 14 and 12 bits on one scene.
-- Compare 12-bit with `craw.lsb_step` 0 and 1.
-- 6016×2516: first clip, decode it, count dropped frames.
+- 6016×2516 12-bit, 6016×3400 with the new writer.
 - 1920×1080 in the binned readouts (3×3, 3×6).
 
 ## 7. Sources in the tree
