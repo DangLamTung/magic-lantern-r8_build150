@@ -70,17 +70,18 @@ The R8 exposes exactly four readouts to the RAW path; **there is no 2×2 binning
   In the 1:1 readout a smaller size is a tighter crop of the 6000×4000 sensor: 6000 / width, so 3520 is
   1.70×, 2560 is 2.34× and 1920 is 3.13×.
 - **Aspect ratio** (not CRX): 18 presets from `5:1` to `1:2`, all selectable. Recorded so far: 16:9 and 3:2.
-- **Data format** (`raw.output_format`):
+- **Data format** (`raw.output_format`). On the R8 the menu offers three kinds: 14-bit uncompressed (0), CRX lossless
+  at 14, 12 or 10 bits (6 to 8), and `.CRM` (10). Values 1, 2 and 9 still work when set in the config file:
 
   | Value | Menu | Notes |
   |---|---|---|
   | 0, 1, 2 | 14-bit, 12-bit, 10-bit | uncompressed |
   | 3–5 | lossless JPEG (LJ92) | not available on DIGIC X, skipped in the menu |
-  | 6 | 14-bit CRX | recorded and decoded on the body (with the old writer) |
-  | 7 | 12-bit CRX | 12-bit sensor stream, lossless CRX; recorded and decoded at 1080p, 1440p and 3520×1980 |
-  | 8 | 10-bit CRX | 10-bit sensor stream, lossless CRX; recorded and decoded at 1080p |
+  | 6 | 14-bit CRX lossless | recorded and decoded on the body (with the old writer) |
+  | 7 | 12-bit CRX lossless | 12-bit sensor stream, lossless CRX; recorded and decoded at 1080p, 1440p and 3520×1980 |
+  | 8 | 10-bit CRX lossless | 10-bit sensor stream, lossless CRX; recorded and decoded at 1080p |
   | 9 | 12-bit C-RAW MLV | 12-bit sensor stream, Canon's lossy CRX (codec 13, encoder id 22), the one the R6 port uses for `.CRM`; **not tested on the body** |
-  | 10 | 12-bit C-RAW CRM | the same frames in a `.CRM` file, see section 4; **not tested on the body** |
+  | 10 | 12-bit CRM (lossy) | the same frames in a `.CRM` file, see section 4; **not tested on the body** |
 
 - `raw.video.enabled` is not persisted across reboots on R8: enable `RAW video` from the ML
   `Movie` menu each session (`RAW video ON`).
@@ -99,6 +100,9 @@ The R8 exposes exactly four readouts to the RAW path; **there is no 2×2 binning
   Canon's own C-RAW photos use type 2, which differs only in the encoder id (2) and the colour transform (0). No Canon
   caller of codec 13 was found on the R8: photos use types 0 to 12, the movie recorder 0x10 and up. If the free output
   buffer has the lossless layout (4 parts), algsmgr re-cuts it into the lossy one (40 parts, `0xE0881424`).
+- **Lossless means lossless**: in all 15 CRX clips recorded so far the headers say codec profile without wavelet
+  (0 levels) and without rounding (0 bits in all four planes), at 14, 12 and 10 bits. The decoder then gives back exactly
+  the numbers that went in. What 12 and 10 bits drop (2 and 4 low bits) is dropped by the sensor DMA, before CRX.
 - **Encoder workspace**: every encoder init takes a piece of one 128 KB block and never checks its end
   (`0xE088F1E6`): 2,880 bytes lossless, 12,416 lossy. Only a change of the encoder mode empties it. The module gives
   its piece back after the clip; if less than 36 KB is left it refuses the clip and asks for a restart. Before
@@ -141,7 +145,7 @@ frames are the ones of data format 9, unchanged.
 - **Sound** (*Sound in MLV* ON): 48 kHz, 16 bit, big-endian, aligned to the first frame in steps of 1/8 ms.
 - **4 GB limit** (FAT32 cards) and 100,000 frames: the clip continues in a new file. With sound, the new file can
   start with silence, for as long as the sound was ahead of the picture.
-- **Refused**: codec 13 not giving a 64-byte `FF10` header, frame rates other than 23.976, 24, 25 and 29.97, card
+- **Refused**: a squeezed readout (3×6, *Standby low res* ON), codec 13 not giving a 64-byte `FF10` header, frame rates other than 23.976, 24, 25 and 29.97, card
   spanning, pre-record, rec trigger.
 - **Metadata**: size, rate, date, ISO, shutter, aperture, focal length and lens are the clip's. Camera model, colour
   matrices and white balance are still those of the R6/R5 template. With Auto ISO on a core without

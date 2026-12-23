@@ -1515,14 +1515,21 @@ static void size_menus_update()
     raw_menu_entry_by_priv(raw_format_menu, &aspect_ratio_index)->shidden = OUTPUT_CRX;
 }
 
-/* cameras with CRX have no lossless JPEG: skip its choices */
+/* Cameras with CRX have no lossless JPEG. Uncompressed 12/10-bit is left out too (CRX saves the
+ * same data in less space), and C-RAW in an MLV: both still work when set in the config file. */
+static int output_format_hidden()
+{
+    return crx_supported && output_format != OUTPUT_14BIT_NATIVE && !OUTPUT_CRM &&
+           (output_format < OUTPUT_14BIT_CRX || output_format > OUTPUT_10BIT_CRX);
+}
+
 static MENU_SELECT_FUNC(output_format_select)
 {
     do
     {
         menu_numeric_toggle(&output_format, delta, 0, output_format_max);
     }
-    while (OUTPUT_COMPRESSION && crx_supported);
+    while (output_format_hidden());
 
     size_menus_update();
 
@@ -1554,6 +1561,10 @@ static MENU_UPDATE_FUNC(output_format_update)
         if (video_mode_fps > 30)
         {
             MENU_SET_WARNING(MENU_WARN_NOT_WORKING, "RAW needs 24/25/30p on this camera.");
+        }
+        else if (OUTPUT_CRM && squeeze_factor != 1.0f)
+        {
+            MENU_SET_WARNING(MENU_WARN_NOT_WORKING, "CRM needs Standby low res OFF: this image is squeezed.");
         }
     }
     else if (output_format > OUTPUT_14BIT_LOSSLESS)
@@ -4342,6 +4353,7 @@ const char * crm_clip_init()
 {
     if (card_spanning) return "not with Card Spanning";
     if (pre_record || rec_trigger) return "not with Pre-record / Rec trigger";
+    if (squeeze_factor != 1.0f) return "squeezed image, set Standby low res OFF";
 
     struct tm now;
     memset(&now, 0, sizeof(now));
@@ -4720,6 +4732,21 @@ int crx_clip_start()
     {
         crx_cpu_copy = 1;
         size = crx_compress_frame(0, fullsize_buffers[1], 5000);
+    }
+    /* the same for the slots on DRAM Ch3 */
+    for (int i = 1; crm_clip && size > 0 && !crx_cpu_copy && i < total_slot_count; i++)
+    {
+        if (slots[i].dram_ch && slots[i].status == SLOT_FREE)
+        {
+            slots[i].frame_number = 1;
+            size = crx_compress_frame(i, fullsize_buffers[1], 5000);
+            if (size == CRAW_CRX_BAD_FRAME && crx_stat.copy_failed[0] + crx_stat.copy_failed[1])
+            {
+                crx_cpu_copy = 1;
+                size = crx_compress_frame(i, fullsize_buffers[1], 5000);
+            }
+            break;
+        }
     }
     crx_verify_all = 0;
     if (size < 0)
@@ -5397,6 +5424,12 @@ abort_and_check_early_stop:
             if (slot_index < 0)
                 continue;
 
+            /* the last frame may still be in the encoder, which gives up after 1 s */
+            for (int i = 0; OUTPUT_CRX && slots[slot_index].status != SLOT_FULL && i < 150; i++)
+            {
+                msleep(10);
+            }
+
             if (slots[slot_index].status != SLOT_FULL)
             {
                 bmp_printf( FONT_MED, 30, 110, 
@@ -5780,11 +5813,11 @@ static struct menu_entry raw_format_menu[] =
                         "14-bit lossless",
                         "12-bit lossless",
                         "11...8-bit lossless",
-                        "14-bit CRX",
-                        "12-bit CRX",
-                        "10-bit CRX",
+                        "14-bit CRX lossless",
+                        "12-bit CRX lossless",
+                        "10-bit CRX lossless",
                         "12-bit C-RAW MLV",
-                        "12-bit C-RAW CRM",
+                        "12-bit CRM (lossy)",
                       ),
         .help       = "Choose the output format (bit depth, compression) for the raw stream:",
         .help2      = "14-bit: native uncompressed format used in Canon firmware.\n"
@@ -5797,7 +5830,7 @@ static struct menu_entry raw_format_menu[] =
                       "2 LSB trimmed by the sensor DMA, then lossless CR3.\n"
                       "4 LSB trimmed by the sensor DMA, then lossless CR3.\n"
                       "Canon's lossy C-RAW, 12-bit sensor data. Experimental.\n"
-                      "The same, saved as .CRM (Cinema RAW Light). Experimental.\n"
+                      "Canon's lossy C-RAW in a .CRM file (Cinema RAW Light). Experimental.\n"
     },
     MENU_EOL,
 };
