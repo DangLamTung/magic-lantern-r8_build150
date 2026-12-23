@@ -54,6 +54,7 @@ The R8 exposes exactly four readouts to the RAW path; **there is no 2×2 binning
   | 2 | `3520x1980` | 16:9 | 1.70× |
   | 3 | `6016x3400 16:9` | 1.769:1, the whole 1:1 readout | 1.00× |
   | 4 | `6016x2516 2.39:1` | 2.391:1 | 1.00× |
+  | 5 | `3840x2160` | 16:9 | 1.57× (not recorded on the body yet) |
 
   - Why not 6016×2517: that is exactly 2.39:1, but Bayer rows come in pairs. The encoder splits the frame into
     four planes of half the height, and LibRaw rejects such frames if the width or height is odd. 2516 is one row

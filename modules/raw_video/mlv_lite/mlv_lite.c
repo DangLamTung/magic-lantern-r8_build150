@@ -5397,7 +5397,8 @@ static struct menu_entry raw_format_menu[] =
                  "16:9. Needs Canon 4K or movie crop, Standby low res OFF.\n"
                  "16:9. Needs Canon 4K or movie crop, Standby low res OFF.\n"
                  "Full sensor width, short bursts. Canon 4K, Standby low res OFF.\n"
-                 "CinemaScope, short bursts. Canon 4K, Standby low res OFF.\n",
+                 "CinemaScope, short bursts. Canon 4K, Standby low res OFF.\n"
+                 "4K UHD, short bursts. Canon 4K, Standby low res OFF.\n",
     },
     {
         .name = "Max area",
