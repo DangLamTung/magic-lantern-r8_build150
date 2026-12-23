@@ -138,7 +138,7 @@ live (`CRASH01.LOG`, row 6 = 4K 50/60p family). Use 24/25/30p for RAW/C-RAW.
 
 ## 6. Open items
 
-- 1920×1080 10-bit and 2560×1440 12-bit, panning over vertical lines: both were torn before the sensor wait.
+- 1920×1080 10-bit, panning over vertical lines: torn before the sensor wait, not recorded since.
 - 1920×1080 12-bit for 3 minutes; 24p and 30p.
 - In the 14-bit clip, all values below about 3800 were multiples of 4: compare 14 and 12 bits on one scene.
 - 6016×2516 12-bit, 6016×3400 with the new writer.

@@ -55,7 +55,7 @@ sensor DMA (14/12/10-bit) -> full-size buffer A / B (double buffering)
 ## Tests on the body
 
 23 December, 25p. All frames of all clips decoded [M]. The first five were made *before* the sensor wait and the
-copy retry, the last one with them:
+copy retry, the last two with them:
 
 | Clip | Size | Bits | Frames | Bits/pixel | Lost | Torn |
 |---|---|---|---|---|---|---|
@@ -65,13 +65,16 @@ copy retry, the last one with them:
 | M23-1135 | 2560×1440 | 12 | 332 | 5.08 | 0 | **98** |
 | M23-1136 | 3520×1980 | 12 | 533 | 5.45 | 6 | 1 |
 | **M23-1409** | **6016×2516** | **10** | **418** | 2.27 | 1 | **0** |
+| **M23-1443** | **2560×1440** | **12** | **1552** | 6.44 | 0 | **0** |
 
-- Writer: 47–50 MB/s. The 3520 and 6016 clips ended with the memory full, as expected at more than twice that rate.
+- Writer: 47–50 MB/s. The 3520, 6016 and second 1440p clips ended with the memory full: they need more than that. The 1440p
+  one lasted 62 s at 74 MB/s.
 - **Torn frames**: below sensor row 2000–2250 the picture was old. In M23-1409, 405 of 416 marked frames had to
-  wait for the sensor, 5.1 ms after vsync on average and 7.4 ms at most (the limit is 15 ms).
+  wait for the sensor, 5.1 ms after vsync on average and 7.4 ms at most (the limit is 15 ms); in M23-1443 369 of 1551, 4.1 ms at most.
+  A row counts as torn if it is bit for bit the same as in one of the four frames before.
 - **Lost frames**: in the 3520 clip one mem2mem copy did not complete within 200 ms. Why is not known [U]; it did not
-  happen again in M23-1409. There, frame 3 was dropped because frame 2 was handled 39 ms late.
-- **Not recorded again with the fixes [U]:** the two sizes that were torn, the 3520 clip, anything longer than 22 s.
+  happen again in the last two clips. In M23-1409, frame 3 was dropped because frame 2 was handled 39 ms late.
+- **Not recorded with the fixes [U]:** 1080p (10-bit was torn), 3520×1980, anything longer than 62 s.
 
 ## What to expect
 

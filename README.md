@@ -47,7 +47,7 @@ Companion emulator, QEMU regression suite and ROM research notes: **[DangLamTung
 | **Open Gate 10-bit stripe reduction** — narrower encoder QP range | `ogqpmax` | 🟡 range 12-20 at 25p: no visible stripes in the frames checked, not a full repair; 50p untested; OFF at every boot | [§ Open Gate](#open-gate-4k--aspect-ratios) |
 | **Gyro log for Gyroflow** — runs in parallel with REC, also with Open Gate | `gyro_probe` | 🟡 logging works on R8 (4K25 and Open Gate 25p); alignment to the video unproven, Open Gate and 10-bit files are not aligned | [§ Gyro](#gyro-log-for-gyroflow) |
 | **RAW** — uncompressed 14-bit MLV, readout/aspect/resolution control | `mlv_lite` | ✅ | [§ RAW & CRX](#raw--c-raw--canon-crx-encoder) |
-| **C-RAW / CRX encoder** — Canon CR3 lossless from the RAW-LV surface | `mlv_lite`, `craw_crx` | 🟡 14/12/10-bit clips recorded and decoded; 6016×2516 10-bit: 418 frames, none torn; 1080p 10-bit and 1440p 12-bit not re-tested since the fix for torn frames | [§ RAW & CRX](#raw--c-raw--canon-crx-encoder) |
+| **C-RAW / CRX encoder** — Canon CR3 lossless from the RAW-LV surface | `mlv_lite`, `craw_crx` | 🟡 14/12/10-bit clips recorded and decoded; with the fix for torn frames 1440p 12-bit (1,552 frames) and 6016×2516 10-bit (418) have none; 1080p 10-bit not re-tested | [§ RAW & CRX](#raw--c-raw--canon-crx-encoder) |
 | **Realtime 3D LUT** — replace Canon's C-Log 3 Lucky cube | `lvlut` | ✅ apply + verify + revert on R8; C-Log 3 video/LV only | [§ LUT/CLog2](#realtime-lut--clog2-research) |
 | **CLog 2** — CLog3→CLog2 transform / real 1D tone table | `lvlut`, `ogprobe` | 🧪 research: approximate via cube works; **native 1D tone table not yet** | [§ LUT/CLog2](#realtime-lut--clog2-research) |
 | Custom shutter / startup / half-shutter sounds | `audiose` | 🟡 on-card WAV, optional | [§ Other modules](#other-modules) |
@@ -233,6 +233,7 @@ Full details: **[docs/GYRO.md](docs/GYRO.md)**.
 | **1920×1080 14-bit** (1:1) | **149 / 6 s** | **~1.37 MB** | ~5.3 | decoded |
 | **2560×1440 14-bit** (1:1) | **285 / 11.4 s** | **3.16 MB** | **6.85** | decoded 285/285 (`M16-0006.MLV`); buffer-full, not encoder; drained ~55 s |
 | **6016×3400 14-bit** (1:1) | **11** | ~14.5–17.5 MB (model) | — | decoded 11/11; encode 20–59 ms/frame |
+| **2560×1440 12-bit** (1:1), new writer | **1,552 / 62 s** | **2.97 MB** | **6.44** | decoded 1552/1552, none torn, none missing (`M23-1443.MLV`); buffer full |
 | **6016×2516 10-bit** (1:1), new writer | **418 / 16.7 s** | **4.3 MB** | **2.27** | decoded 418/418, none torn, 1 frame missing at the start (`M23-1409.MLV`); buffer full |
 
 C-RAW frame decoded from the `.MLV` (old 1080p clip; left 154 columns are the pre-fix optical-black strip, right is the centred crop):
@@ -401,7 +402,7 @@ All media and card logs are camera media and **not committed**; hashes and log e
 | Realtime LUT apply + verify + revert, 187,500 B, CLog2 `clog2.lut` | `LVLUT.LOG` (`apply … rc=0`, `verify full … ok [0]/[mid]/[last]`, `revert … failed=0`) |
 | C-RAW 14-bit: 1080p 149 f; 1440p **285 f / 11.4 s**; 6K 11 f; decoded | `M16-0006.MLV`, `CRAW_TEST.LOG`, `crxdec`; samples in `docs/` |
 | C-RAW, new writer: 5 clips, 1,875 frames, 14/12/10-bit, 1080p to 3520×1980, all decoded; 47.2 MiB/s; torn frames found | `M23-1128..1136.MLV`, [notes](docs/CRAW_WRITE_NOTES.md#tests-on-the-body) |
-| C-RAW with the sensor wait: 6016×2516 10-bit, 418 frames decoded, none torn, no copy error | `M23-1409.MLV`, [notes](docs/CRAW_WRITE_NOTES.md#tests-on-the-body) |
+| C-RAW with the sensor wait: 6016×2516 10-bit 418 frames, 1440p 12-bit 1,552 frames; all decoded, none torn, no copy error | `M23-1409.MLV`, `M23-1443.MLV`, [notes](docs/CRAW_WRITE_NOTES.md#tests-on-the-body) |
 | C-RAW, old writer: effective 11.5 MB/s; card ≥40 MB/s; buffer full 11.4 s; drain ~55 s | `raw.write.speed=1153`, `CRAW_TEST.LOG`, in-camera 323 Mbit/s clip |
 
 ---
