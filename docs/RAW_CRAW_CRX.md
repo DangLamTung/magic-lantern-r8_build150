@@ -10,8 +10,9 @@ It covers two different recording paths that share the same MLV container:
 
 > The encoder is Canon's: `craw_crx.c` calls the algsmgr functions of the ROM
 > (`ALGSMGR_StartEncode 0xE0A2D0EC`, `GetMainHeader 0xE0A2D656`, `GetRingList 0xE0A2D59C`,
-> `FreeEncBuffer 0xE0A2D6A2`). The only Canon word it writes is the per-encoder "already
-> initialised" flag (`MEM(0x12938)+0x1A8+4*id`), handed back when the clip ends. No flash or ROM patch.
+> `FreeEncBuffer 0xE0A2D6A2`). It writes two Canon words: the per-encoder "already initialised" flag
+> (`MEM(0x12938)+0x1A8+4*id`) and, when the clip ends, the fill level of the encoder workspace
+> (`MEM(0x2BEC4)+0x14`), see section 3. No flash or ROM patch.
 
 ## 1. Sensor readouts (which tap the RAW path can use)
 
@@ -91,8 +92,17 @@ The R8 exposes exactly four readouts to the RAW path; **there is no 2×2 binning
   crop window is applied through the start address; the pitch is the full readout width.
 - **Descriptor**: 22 words. `[0]` type 0 (lossless), `[1]`/`[2]` width and height, `[5]` bit depth of the
   **source data**, `[6]`/`[7]` IBus address, `[8]` pitch in pixels. The encoder computes its read pitch as
-  pitch × depth / 8. Type 0 accepts any depth ≥ 8 (`0xE088F5C4`); only the lossy C-RAW profile insists
-  on 14 (`0xE088F5A2`).
+  pitch × depth / 8. Types 0 and 13 accept any depth ≥ 8 (`0xE088F556`); only the movie types 0x12 and
+  0x13 insist on 14 (`0xE088F596`).
+- **Codec 13 in the ROM** (read, not yet run): same start function and output buffers as type 0, encoder id 22 of
+  30 (`0xE088263A`), profile 5, 3 wavelet levels, colour transform 3 (`0xE08828DA`, accepted at `0xE088F120`).
+  Canon's own C-RAW photos use type 2, which differs only in the encoder id (2) and the colour transform (0). No Canon
+  caller of codec 13 was found on the R8: photos use types 0 to 12, the movie recorder 0x10 and up. If the free output
+  buffer has the lossless layout (4 parts), algsmgr re-cuts it into the lossy one (40 parts, `0xE0881424`).
+- **Encoder workspace**: every encoder init takes a piece of one 128 KB block and never checks its end
+  (`0xE088F1E6`): 2,880 bytes lossless, 12,416 lossy. Only a change of the encoder mode empties it. The module gives
+  its piece back after the clip; if less than 36 KB is left it refuses the clip and asks for a restart. Before
+  this fix, about 40 lossless or 9 lossy clips without power-off filled the block.
 - **How 12 and 10 bits are set.** Canon selects the depth in the pack unit of the sensor DMA:
   `0xE0848504` writes `0x01` / `0x11` / `0x21` for 10 / 12 / 14 bits. The CRM recorder (`0xE0C083C4`)
   and the 12-bit branch of the RAW LiveView writer (`0xE0366D36`) both end there. ML writes the same values
@@ -111,7 +121,7 @@ The R8 exposes exactly four readouts to the RAW path; **there is no 2×2 binning
   matching the EOS R fork's `crx2mlv.py`). 14-bit lossless frames decode with the LibRaw-based
   `crxdec` tool; PC post-LUTs are not needed to decode (the stream is linear sensor data —
   apply a C-Log/look LUT in post only if you want one).
-- **No ROM/flash modification**: only the one encoder-init word is touched at runtime.
+- **No ROM/flash modification**: only the two words named at the top are written at runtime.
 
 ## 4. `.CRM` files (Cinema RAW Light)
 
