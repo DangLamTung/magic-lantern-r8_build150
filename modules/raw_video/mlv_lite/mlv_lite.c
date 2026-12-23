@@ -100,6 +100,7 @@ extern WEAK_FUNC(ret_0) int edmac_copy_rectangle_ibus(uint64_t dst, uint64_t src
                                                       int src_width, int src_x, int src_y,
                                                       int dst_width, int dst_x, int dst_y,
                                                       int w, int h);
+extern WEAK_FUNC(ret_0) int edmac_memcpy_dx_report(char *buf, int size);
 extern WEAK_FUNC(ret_0) int FIO_WriteFileIBus(FILE *stream, uint64_t ibus, size_t count);
 
 /* camera-specific tricks */
@@ -219,7 +220,7 @@ static void mlv_tail_repair(void)
 }
 
 /* Recording post-mortem: why did a clip end / get no frames? Filled in by the
- * paths below and written to ML/LOGS/RAWREC.LOG after REC stops (never while
+ * paths below and added to ML/LOGS/RAWREC.LOG after REC stops (never while
  * LiveView is streaming - SD writes then starve Canon's INT-10h). */
 static volatile int dbg_vsync_calls;
 static volatile int dbg_frames_queued;
@@ -2262,6 +2263,12 @@ static LVINFO_UPDATE_FUNC(recording_status)
     prev_color = item->color_bg = update_status(buffer, sizeof(buffer));
 }
 
+/* bytes and ms -> MiB/s x100 */
+static int write_speed_mib_x100(int64_t bytes, int ms)
+{
+    return ms > 0 ? (int) (bytes * 1000 / 1024 * 100 / 1024 / ms) : 0;
+}
+
 /* Display the 'Recording...' icon and status */
 static REQUIRES(ShootTask)
 void show_recording_status()
@@ -2285,7 +2292,7 @@ void show_recording_status()
         {
             if (writing_time[i])
             {
-                speed[i] += written_total[i] * 100 / 1024 / writing_time[i]; // KiB and msec -> MiB/s x100
+                speed[i] = write_speed_mib_x100(written_total[i], writing_time[i]);
                 idle_percent[i] = idle_time[i] * 100 / (writing_time[i] + idle_time[i]);
                 measured_write_speeds[i] = speed[i];
                 measured_write_speed += measured_write_speeds[i];
@@ -3131,14 +3138,33 @@ static struct
     int too_big;            /* did not fit in the slot */
     int late;               /* dropped, the previous frame was still in work */
     int copy_ms_max, copy_ms_sum;
-    int busy_ms_max;        /* encode + copy */
+    int busy_ms_max;        /* encode + copy, good frames */
+    int total_ms_max;       /* vsync -> done, all frames */
     int size_max;
     int64_t size_sum;
     int redirect_checked, redirect_failed;
+    int copy_failed[2];     /* first attempts that failed: EDMAC error, wrong data */
+    int copy_recovered;     /* ... and worked when repeated */
+    int unverified;         /* chunks on DRAM Ch3, the CPU cannot compare them */
+    int lost_count;
+    struct { int frame, ms; const char * reason; } lost[8];     /* first lost frames */
 } crx_stat;
 
 static int crx_clip_active = 0;     /* craw_crx_start was called for this clip */
 static const char * crx_error = "none";     /* last lost frame */
+static char crx_edmac_report[400];          /* EDMAC state at the first failed copy of the clip */
+
+/* wait until the sensor has finished a frame */
+static void crx_tail_pause()
+{
+    uint32_t t0 = get_us_clock();
+    while ((uint32_t) get_us_clock() - t0 < 50) { }
+}
+#define CRX_TAIL_NOW()   ((uint32_t) get_us_clock())
+#define CRX_TAIL_PAUSE() crx_tail_pause()
+#include "crx_tail.h"
+static struct crx_tail crx_tail;
+#define CRX_MAX_TIMEOUTS 5          /* incomplete frames in a row that end the clip */
 
 #define CRX_AL64(x) (((x) + 63) & ~63)
 
@@ -3185,13 +3211,50 @@ static int crx_copy_verify(int slot_index, int offset, uint64_t src, int size)
 {
     const volatile uint32_t *cpu = craw_crx_cpu(src);
     int last = (size - 1) & ~3;
-    return !cpu || (slot_read32(slot_index, offset) == cpu[0] &&
-                    slot_read32(slot_index, offset + last) == cpu[last / 4]);
+    if (!cpu)
+    {
+        crx_stat.unverified++;
+        return 1;
+    }
+    return slot_read32(slot_index, offset) == cpu[0] &&
+           slot_read32(slot_index, offset + last) == cpu[last / 4];
+}
+
+/* Copy and check, with a second attempt: the encoder keeps its buffer until we
+ * release it, so a failed transfer does not have to cost the frame. */
+static int crx_copy_checked(int slot_index, int offset, int limit, uint64_t src, int size)
+{
+    for (int attempt = 0; attempt < 2; attempt++)
+    {
+        int wrong_data = 0;
+        if (crx_copy(slot_index, offset, limit, src, size) == 0)
+        {
+            if (crx_copy_verify(slot_index, offset, src, size))
+            {
+                crx_stat.copy_recovered += attempt;
+                return 1;
+            }
+            wrong_data = 1;
+        }
+
+        crx_error = wrong_data ? "copy from encoder: wrong data" : "copy from encoder: EDMAC error";
+        if (attempt == 0)
+        {
+            crx_stat.copy_failed[wrong_data]++;
+            if (!crx_edmac_report[0])
+            {
+                int len = snprintf(crx_edmac_report, sizeof(crx_edmac_report), "frame %d, %d bytes: ",
+                                   slots[slot_index].frame_number - 1, size);
+                edmac_memcpy_dx_report(crx_edmac_report + len, sizeof(crx_edmac_report) - len);
+            }
+        }
+    }
+    return 0;
 }
 
 /* Compress the frame from a full-size buffer into a slot.
  * Returns the size of the CRXV record, or CRAW_CRX_BAD_FRAME / CRAW_CRX_DEAD. */
-static int crx_compress_frame(int slot_index, void * fullsize_buffer, int timeout_ms, int verify)
+static int crx_compress_frame(int slot_index, void * fullsize_buffer, int timeout_ms)
 {
     struct craw_crx_frame f;
     int limit = slots[slot_index].size - 4;     /* room for the EDMAC check */
@@ -3250,9 +3313,7 @@ static int crx_compress_frame(int slot_index, void * fullsize_buffer, int timeou
     /* the bitstream with EDMAC */
     for (int i = 0; ok && i < f.n; i++)
     {
-        ok = crx_copy(slot_index, offset, limit, f.chunk_ibus[i], f.chunk_size[i]) == 0 &&
-             (!verify || crx_copy_verify(slot_index, offset, f.chunk_ibus[i], f.chunk_size[i]));
-        if (!ok) crx_error = "copy from encoder failed";
+        ok = crx_copy_checked(slot_index, offset, limit, f.chunk_ibus[i], f.chunk_size[i]);
         offset += CRX_AL64(f.chunk_size[i]);
     }
 
@@ -3276,14 +3337,39 @@ static int crx_compress_frame(int slot_index, void * fullsize_buffer, int timeou
     return size;
 }
 
+/* a word in the crop window of a full-size buffer; x and y relative to the crop */
+static volatile uint32_t * crx_crop_word(int fullsize_index, int x, int y)
+{
+    return (volatile uint32_t *) (((uint32_t) UNCACHEABLE(fullsize_buffers[fullsize_index]) +
+        (crop_y() + y) * raw_info.pitch + (crop_x() + x) * BPP / 8) & ~3);
+}
+
+/* the last word the encoder reads (res_x is a multiple of 32 pixels) */
+static volatile uint32_t * crx_tail_mark(int fullsize_index)
+{
+    return crx_crop_word(fullsize_index, res_x, res_y - 1) - 1;
+}
+
+/* both indexes mean the same buffer without double buffering */
+static int crx_tail_index(int fullsize_index)
+{
+    return fullsize_buffers[0] == fullsize_buffers[1] ? 0 : fullsize_index;
+}
+
+/* from vsync */
+static void crx_redirect(int fullsize_index)
+{
+    raw_lv_redirect_edmac(fullsize_buffers[fullsize_index]);
+    crx_tail_capture(&crx_tail, crx_tail_index(fullsize_index));
+}
+
 /* Double buffering relies on raw_lv_redirect_edmac. Mark the middle of our buffer
  * before the clip: if the first frame that should be there did not overwrite the
  * mark, the redirection does not work in this mode. */
 #define CRX_REDIRECT_MARK 0x5AC35AC3
 static volatile uint32_t * crx_redirect_mark()
 {
-    return (volatile uint32_t *) (((uint32_t) UNCACHEABLE(fullsize_buffers[0]) +
-        (crop_y() + res_y / 2) * raw_info.pitch + (crop_x() + res_x / 2) * BPP / 8) & ~3);
+    return crx_crop_word(0, res_x / 2, res_y / 2);
 }
 
 static int crx_redirect_ok(int fullsize_index)
@@ -3301,7 +3387,10 @@ static int crx_redirect_ok(int fullsize_index)
 
     /* go on with Canon's buffer only */
     crx_stat.redirect_failed = 1;
+    crx_error = "double buffering does not work";
     fullsize_buffers[0] = fullsize_buffers[1];
+    crx_tail.writes[0] = crx_tail.writes[1] = 2;
+    crx_tail.timeouts_in_row = 0;
     return 0;
 }
 
@@ -3309,9 +3398,50 @@ static int crx_redirect_ok(int fullsize_index)
 static void crx_process_slot(int slot_index, int fullsize_index)
 {
     int size = CRAW_CRX_BAD_FRAME;
+    int late = crx_stat.late;
+
+    /* first let the sensor finish this frame */
+    int complete = crx_tail_wait(&crx_tail, crx_tail_index(fullsize_index), crx_tail_mark(fullsize_index));
+
     if (crx_redirect_ok(fullsize_index))
     {
-        size = crx_compress_frame(slot_index, fullsize_buffers[fullsize_index], 1000, 0);
+        if (complete)
+        {
+            size = crx_compress_frame(slot_index, fullsize_buffers[fullsize_index], 1000);
+        }
+        else
+        {
+            crx_error = "sensor data incomplete";
+            crx_stat.bad++;
+            if (crx_tail.timeouts_in_row >= CRX_MAX_TIMEOUTS)
+            {
+                size = CRAW_CRX_DEAD;
+            }
+        }
+    }
+
+    /* The buffer is ours until edmac_active is cleared: mark it for its next frame.
+     * Without double buffering, a frame that came in meanwhile is still being written
+     * to it and would remove the mark too early: the mark does not count then. */
+    crx_tail_arm(&crx_tail, crx_tail_index(fullsize_index), crx_tail_mark(fullsize_index));
+    if (fullsize_buffers[0] == fullsize_buffers[1] && late != crx_stat.late)
+    {
+        crx_tail.writes[0] = 2;
+    }
+
+    /* all frames, also the lost ones */
+    int ms = ((uint32_t) get_us_clock() - crx_tail.vsync_us) / 1000;
+    crx_stat.total_ms_max = MAX(crx_stat.total_ms_max, ms);
+
+    if (size <= 0)
+    {
+        if (crx_stat.lost_count < COUNT(crx_stat.lost))
+        {
+            crx_stat.lost[crx_stat.lost_count].frame = slots[slot_index].frame_number - 1;
+            crx_stat.lost[crx_stat.lost_count].ms = ms;
+            crx_stat.lost[crx_stat.lost_count].reason = crx_error;
+        }
+        crx_stat.lost_count++;
     }
 
     if (size > 0)
@@ -3332,7 +3462,7 @@ static void crx_process_slot(int slot_index, int fullsize_index)
     {
         printf("CRX: %s\n", crx_error);
         NotifyBox(5000, "CRX: %s", crx_error);
-        DBG_REASON("CRX encoder stopped, see CRAW_TEST.LOG");
+        DBG_REASON(crx_error);
         buffer_full = 1;
     }
 }
@@ -3628,14 +3758,22 @@ unsigned int FAST raw_rec_vsync_cbr(unsigned int unused)
         /* The previous frame is still being compressed: drop this one, and let the next
          * capture overwrite it instead of the buffer in use. The missing frame number
          * shows the gap (pre-recorded frames have to be numbered without gaps). */
-        raw_lv_redirect_edmac(fullsize_buffers[(fullsize_buffer_pos + 1) % 2]);
+        crx_redirect((fullsize_buffer_pos + 1) % 2);
         if (raw_recording_state != RAW_PRE_RECORDING) frame_count++;
         crx_stat.late++;
         return 0;
     }
 
     /* double-buffering */
-    raw_lv_redirect_edmac(fullsize_buffers[fullsize_buffer_pos % 2]);
+    if (OUTPUT_CRX)
+    {
+        crx_tail.vsync_us = get_us_clock();
+        crx_redirect(fullsize_buffer_pos % 2);
+    }
+    else
+    {
+        raw_lv_redirect_edmac(fullsize_buffers[fullsize_buffer_pos % 2]);
+    }
 
     /* advance to next buffer for the upcoming capture */
     int next_fullsize_buffer_pos = (fullsize_buffer_pos + 1) % 2;
@@ -4057,6 +4195,48 @@ static void crx_lsb_step_set(int enable)
     sei(old_int);
 }
 
+/* after REC: add to ML/LOGS/M23-1136.LOG, named after the clip. Append, as names repeat
+ * every month. Clips that did not start have no name and are only in RAWREC.LOG. */
+static void log_append(const char * path, const char * text, int len)
+{
+    FILE * f = FIO_CreateFileOrAppend(path);
+    if (f)
+    {
+        FIO_WriteFile(f, text, len);
+        FIO_CloseFile(f);
+    }
+}
+
+static REQUIRES(RawRecTask)
+const char * clip_name()
+{
+    static char name[16];
+    const char * p = raw_movie_filename;
+    if (!p || !p[0]) return "(no clip)";
+
+    for (const char * q = p; *q; q++)
+    {
+        if (*q == '/') p = q + 1;
+    }
+    int len = 0;
+    while (p[len] && p[len] != '.' && len < (int) sizeof(name) - 1)
+    {
+        name[len] = p[len];
+        len++;
+    }
+    name[len] = 0;
+    return name;
+}
+
+static REQUIRES(RawRecTask)
+void clip_log_write(const char * text, int len)
+{
+    char path[48];
+    int has_clip = raw_movie_filename && raw_movie_filename[0];
+    snprintf(path, sizeof(path), "ML/LOGS/%s.LOG", has_clip ? clip_name() : "RAWREC");
+    log_append(path, text, len);
+}
+
 static int crx_refuse(const char * reason)
 {
     static char msg[64];
@@ -4077,6 +4257,8 @@ int crx_clip_start()
 
     memset(&crx_stat, 0, sizeof(crx_stat));
     crx_error = "none";
+    crx_edmac_report[0] = 0;
+    crx_tail_reset(&crx_tail);
 
     if (!crx_supported)
         return crx_refuse("camera not supported");
@@ -4098,7 +4280,7 @@ int crx_clip_start()
     if (craw_crx_start(res_x, res_y, BPP, raw_info.width) != 0)
         return crx_refuse(craw_crx_error());
 
-    int size = crx_compress_frame(0, fullsize_buffers[1], 5000, 1);
+    int size = crx_compress_frame(0, fullsize_buffers[1], 5000);
     if (size < 0)
         return crx_refuse(crx_error);
 
@@ -4109,6 +4291,8 @@ int crx_clip_start()
     if (fullsize_buffers[0] != fullsize_buffers[1])
     {
         *crx_redirect_mark() = CRX_REDIRECT_MARK;
+        /* Canon is still writing to the other one: no mark there yet */
+        crx_tail_arm(&crx_tail, 0, crx_tail_mark(0));
     }
     return 1;
 }
@@ -4135,7 +4319,7 @@ void crx_clip_stop()
     }
     craw_crx_stop();
 
-    static char log[2048];
+    static char log[4096];
     int frames = MAX(crx_stat.frames, 1);
     int avg = crx_stat.size_sum / frames;
     int bpp100 = (int64_t) avg * 800 / (res_x * res_y);
@@ -4143,24 +4327,36 @@ void crx_clip_stop()
         "CRX %dx%d %d-bit, raw %dx%d pitch %d, crop %d,%d, lsb step %d\n"
         "frames %d, bad %d, too big %d, late %d\n"
         "size: avg %d max %d bytes, %s%d.%02d bits/pixel\n"
-        "copy ms: avg %d max %d; encode + copy max %d of %d ms\n"
+        "copy ms: avg %d max %d; encode + copy max %d; vsync to done, lost frames included, max %d of %d ms\n"
+        "sensor wait: %d frames checked, %d had to wait, done %d us after vsync on average, max %d; "
+        "timeouts %d, without mark %d\n"
+        "copy errors: EDMAC %d, wrong data %d, repaired by 2nd copy %d; chunks not verified %d\n"
         "double buffering: %s, last error: %s\n",
         res_x, res_y, BPP, raw_info.width, raw_info.height, raw_info.pitch, crop_x(), crop_y(), crx_lsb_step,
         crx_stat.frames, crx_stat.bad, crx_stat.too_big, crx_stat.late,
         avg, crx_stat.size_max, FMT_FIXEDPOINT2(bpp100),
-        crx_stat.copy_ms_sum / frames, crx_stat.copy_ms_max, crx_stat.busy_ms_max,
+        crx_stat.copy_ms_sum / frames, crx_stat.copy_ms_max, crx_stat.busy_ms_max, crx_stat.total_ms_max,
         1000000 / MAX(fps_get_current_x1000(), 1),
+        crx_tail.frames, crx_tail.waited, (int) (crx_tail.sum_us / MAX(crx_tail.frames, 1)), crx_tail.max_us,
+        crx_tail.timeouts, crx_tail.unmarked,
+        crx_stat.copy_failed[0], crx_stat.copy_failed[1], crx_stat.copy_recovered, crx_stat.unverified,
         crx_stat.redirect_failed ? "FAILED, used Canon's buffer only" :
         crx_stat.redirect_checked ? "ok" : "not used", crx_error);
     len = MIN(len, (int) sizeof(log) - 1);
+    for (int i = 0; i < MIN(crx_stat.lost_count, COUNT(crx_stat.lost)); i++)
+    {
+        len += snprintf(log + len, sizeof(log) - len, "lost frame %d after %d ms: %s\n",
+                        crx_stat.lost[i].frame, crx_stat.lost[i].ms, crx_stat.lost[i].reason);
+        len = MIN(len, (int) sizeof(log) - 1);
+    }
+    if (crx_edmac_report[0])
+    {
+        len += snprintf(log + len, sizeof(log) - len, "first copy error: %s\n", crx_edmac_report);
+        len = MIN(len, (int) sizeof(log) - 1);
+    }
     len += craw_crx_report(log + len, sizeof(log) - len);
 
-    FILE * f = FIO_CreateFile("ML/LOGS/CRAW_TEST.LOG");
-    if (f)
-    {
-        FIO_WriteFile(f, log, len);
-        FIO_CloseFile(f);
-    }
+    clip_log_write(log, len);
 }
 
 extern thunk ErrCardForLVApp_handler;
@@ -4521,7 +4717,7 @@ void raw_video_rec_task(uint32_t card_index)
         /* if we are about to overflow, save a smaller number of frames, so they can be freed quicker */
         if (measured_write_speeds[card_index])
         {
-            /* measured_write_speed unit: 0.01 MB/s */
+            /* measured_write_speed unit: 0.01 MiB/s */
             /* FPS unit: 0.001 Hz */
             /* float: these numbers overflow 32-bit integers with DRAM Ch3 memory or fast cards */
             float avg_frame_size = (float) group_size / num_frames;
@@ -4856,13 +5052,14 @@ cleanup:
         /* post-mortem, written only now that REC has stopped */
         {
             char pm[600];
-            int speed = writing_time[0] ? (int)(written_total[0] / 1024 * 100 / writing_time[0]) : 0;
+            int speed = write_speed_mib_x100(written_total[0], writing_time[0]);
+            int speed_mb = writing_time[0] ? (int)(written_total[0] / 10 / writing_time[0]) : 0;   /* bytes/ms -> 10^6 bytes/s x100 */
             int n = snprintf(pm, sizeof(pm),
-                "RAWREC: reason=%s | fmt=%d fps=%d lv=%d vsync_calls=%d queued=%d "
+                "RAWREC: clip=%s reason=%s | fmt=%d fps=%d lv=%d vsync_calls=%d queued=%d "
                 "written_frames=%d KB=%d skipped=%d buffer_full=%d slots=%d/%d "
                 "state=%d res=%dx%d dram3=%d req_bpp=%d hw_pack=0x%02X hw_xb=%d "
-                "raw_pitch=%d writes=%d KB_per_write=%d write_ms=%d idle_ms=%d write_speed=%s%d.%02d MB/s\n",
-                dbg_reason_txt, (int)output_format, (int)video_mode_fps, (int)lv,
+                "raw_pitch=%d writes=%d KB_per_write=%d write_ms=%d idle_ms=%d write_speed=%d.%02d MiB/s (%d.%02d MB/s)\n",
+                clip_name(), dbg_reason_txt, (int)output_format, (int)video_mode_fps, (int)lv,
                 (int)dbg_vsync_calls, (int)dbg_frames_queued,
                 (int)dbg_frames_written, (int)(written_total[0] >> 10), (int)skipped_frames,
                 (int)buffer_full, (int)valid_slot_count, (int)total_slot_count,
@@ -4870,10 +5067,10 @@ cleanup:
                 (int)BPP, (unsigned)raw_lv_hw_pack_ctrl(),
                 (int)(raw_lv_hw_stride() & 0x3FFFE), (int)raw_info.pitch,
                 dbg_writes, dbg_writes ? (int)(written_total[0] / dbg_writes / 1024) : 0,
-                writing_time[0], idle_time[0], FMT_FIXEDPOINT2(speed));
+                writing_time[0], idle_time[0], speed / 100, speed % 100, speed_mb / 100, speed_mb % 100);
             if (n > (int)sizeof(pm) - 1) n = (int)sizeof(pm) - 1;   /* snprintf may truncate */
-            FILE *lf = FIO_CreateFile("ML/LOGS/RAWREC.LOG");
-            if (lf) { FIO_WriteFile(lf, pm, n); FIO_CloseFile(lf); }
+            log_append("ML/LOGS/RAWREC.LOG", pm, n);        /* one line per clip */
+            if (raw_movie_filename && raw_movie_filename[0]) clip_log_write(pm, n);
             if (dbg_frames_written == 0)
                 NotifyBox(8000, "RAW: 0 frames saved\n%s", dbg_reason_txt);
         }

@@ -66,7 +66,7 @@ void craw_crx_pack_header(const struct craw_crx_frame *f, uint32_t *dst);
 
 const char *craw_crx_error(void);
 
-/* Encoder part of ML/LOGS/CRAW_TEST.LOG; returns the text length */
+/* Encoder part of the clip's log file; returns the text length */
 int  craw_crx_report(char *buf, int size);
 
 #endif /* _craw_crx_h_ */
