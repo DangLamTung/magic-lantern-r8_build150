@@ -81,12 +81,8 @@ static const char *crx_error = "none";
 
 static struct
 {
-    int      ok, bad, dead;
-    int      ms_min, ms_max, ms_sum, ms_first;
-    int      free_timeouts, orphans, orphans_lost;
-    uint32_t desc[CRX_DESC_WORDS];          /* first descriptor of the clip */
-    struct craw_crx_frame first;            /* first result: sizes and addresses */
-    int      ring_n;
+    int ok, ms_max, ms_sum;                 /* times without the first, slow one */
+    int free_timeouts, orphans, orphans_lost;
 } crx_stat;
 
 const char *craw_crx_error(void)
@@ -305,7 +301,6 @@ static int crx_read_result(struct craw_crx_frame *out)
         ok = ok && out->chunk_ibus[out->n];
         out->n++;
     }
-    crx_stat.ring_n = n;
 
     if (!ok || !out->n)
     {
@@ -327,7 +322,6 @@ int craw_crx_encode(uint64_t src_ibus, struct craw_crx_frame *out, int timeout_m
     if (!crx_wait_free())
     {
         crx_error = "buffer not freed";
-        crx_stat.dead++;
         return CRAW_CRX_DEAD;
     }
 
@@ -336,7 +330,6 @@ int craw_crx_encode(uint64_t src_ibus, struct craw_crx_frame *out, int timeout_m
     if (!crx_issued && RD32(crx_flag_addr) != 0)
     {
         crx_error = "encoder used by Canon";
-        crx_stat.dead++;
         return CRAW_CRX_DEAD;
     }
 
@@ -358,16 +351,10 @@ int craw_crx_encode(uint64_t src_ibus, struct craw_crx_frame *out, int timeout_m
     {
         crx_waiting = 0;
         crx_error = "StartEncode refused";
-        crx_stat.bad++;
         return CRAW_CRX_BAD_FRAME;
     }
 
-    if (!crx_issued)
-    {
-        crx_issued = 1;
-        memcpy(crx_stat.desc, desc, sizeof(desc));
-    }
-
+    crx_issued = 1;
     take_semaphore(crx_sem, timeout_ms);
     crx_waiting = 0;
     if (!crx_handle)
@@ -375,7 +362,6 @@ int craw_crx_encode(uint64_t src_ibus, struct craw_crx_frame *out, int timeout_m
         /* Do not reset algsmgr's ring here: it also holds Canon's own buffers,
          * and doing so froze the camera. */
         crx_error = "encoder timeout";
-        crx_stat.dead++;
         return CRAW_CRX_DEAD;
     }
 
@@ -384,23 +370,14 @@ int craw_crx_encode(uint64_t src_ibus, struct craw_crx_frame *out, int timeout_m
     if (!crx_read_result(out))
     {
         craw_crx_release();
-        crx_stat.bad++;
         return CRAW_CRX_BAD_FRAME;
     }
 
-    if (!crx_stat.ok)
+    if (crx_stat.ok++)
     {
-        /* includes the encoder's own start-up: kept out of the statistics */
-        crx_stat.ms_first = ms;
-        crx_stat.first = *out;
-    }
-    else
-    {
-        if (crx_stat.ok == 1 || ms < crx_stat.ms_min) crx_stat.ms_min = ms;
-        if (ms > crx_stat.ms_max) crx_stat.ms_max = ms;
+        crx_stat.ms_max = MAX(crx_stat.ms_max, ms);
         crx_stat.ms_sum += ms;
     }
-    crx_stat.ok++;
     return CRAW_CRX_OK;
 }
 
@@ -429,28 +406,8 @@ void craw_crx_pack_header(const struct craw_crx_frame *f, uint32_t *dst)
 
 int craw_crx_report(char *buf, int size)
 {
-    int len = 0;
-
-    #define ADD(fmt, ...) do { \
-        if (len < size - 1) len += snprintf(buf + len, size - len, fmt, ## __VA_ARGS__); \
-        if (len > size - 1) len = size - 1; } while (0)
-
-    int n = crx_stat.ok - 1;
-    ADD("encoder: %dx%d %d-bit line %d px, last error: %s\n",
-        crx_w, crx_h, crx_bpp, crx_line_px, crx_error);
-    ADD("encoded: ok %d bad %d dead %d, free timeouts %d, orphans %d lost %d\n",
-        crx_stat.ok, crx_stat.bad, crx_stat.dead, crx_stat.free_timeouts,
-        crx_stat.orphans, crx_stat.orphans_lost);
-    ADD("encode ms: first %d, then min %d avg %d max %d\n", crx_stat.ms_first,
-        crx_stat.ms_min, n > 0 ? crx_stat.ms_sum / n : 0, crx_stat.ms_max);
-    ADD("desc:");
-    for (int i = 0; i < CRX_DESC_WORDS; i++)
-        ADD(" %x", crx_stat.desc[i]);
-    ADD("\nfirst result: ring %d, hdr %x:%x size %d\n", crx_stat.ring_n,
-        IBUS_DRAM_CH(crx_stat.first.hdr_ibus), IBUS_LO(crx_stat.first.hdr_ibus), crx_stat.first.hs);
-    for (int i = 0; i < crx_stat.first.n; i++)
-        ADD("  chunk %d: %x:%x size %d\n", i, IBUS_DRAM_CH(crx_stat.first.chunk_ibus[i]),
-            IBUS_LO(crx_stat.first.chunk_ibus[i]), crx_stat.first.chunk_size[i]);
-    #undef ADD
-    return len;
+    int len = snprintf(buf, size, "encode avg %d max %d; encoder buffers: not freed %d, late %d, lost %d\n",
+                       crx_stat.ms_sum / MAX(crx_stat.ok - 1, 1), crx_stat.ms_max,
+                       crx_stat.free_timeouts, crx_stat.orphans, crx_stat.orphans_lost);
+    return MIN(len, size - 1);
 }

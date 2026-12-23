@@ -177,19 +177,9 @@ static struct semaphore *m2m_done_sem = NULL;   /* given by completion CBR */
 static volatile uint32_t m2m_done = 0;
 static int m2m_power_refs = 0;                  /* guarded by m2m_mutex */
 
-/* reason of the last failed copy, for the debug messages */
+/* reason of the last failed copy, for debug messages and log files */
 static const char *m2m_last_error = "none";
-
-/* since boot; registers of the last transfer that timed out, read before it was stopped */
-struct m2m_regs { uint32_t region, addr, xb, yb, status, irq_enable; };
-static struct
-{
-    int copies, timeouts, rejected;
-    int ms_max;                     /* slowest good copy */
-    int fail_ms, fail_late;         /* fail_late: completed after all, while being stopped */
-    uint32_t fail_bytes;
-    struct m2m_regs rd, wr;
-} m2m_stat;
+static char m2m_timeout_msg[128];
 
 /* transfer mode, see EDMAC_DX_M2M_MODE; checked against the channel
  * capabilities once at init (falls back to 0) */
@@ -230,20 +220,6 @@ static void m2m_power_put(void)
 {
     if (--m2m_power_refs == 0)
         PwrMng_SuspendSubChips(m2m_subchips);
-}
-
-/* requires m2m_mutex and power */
-static void m2m_read_regs(uint32_t edmac_ch, struct m2m_regs *r)
-{
-    volatile struct edmac_mmio *mmio = (volatile struct edmac_mmio *)edmac_dx_base(edmac_ch);
-    if (!mmio)
-        return;
-    r->region     = mmio->region;
-    r->addr       = mmio->ram_addr;
-    r->xb         = mmio->xb;
-    r->yb         = mmio->yb;
-    r->status     = mmio->status;
-    r->irq_enable = mmio->irq_enable;
 }
 
 static int m2m_mode_supported(uint32_t mode)
@@ -288,7 +264,6 @@ static int m2m_transfer(uint64_t src, uint64_t dst,
     uint64_t dst_ibus = m2m_check_ibus(dst, EDMAC_DX_M2M_WR_CH);
     if (!src_ibus || !dst_ibus)
     {
-        m2m_stat.rejected++;
         DryosDebugMsg(0, 15, "[EDMAC_DX] reject %d:%08x -> %d:%08x: %s",
                       IBUS_DRAM_CH(src), IBUS_LO(src), IBUS_DRAM_CH(dst), IBUS_LO(dst), m2m_last_error);
         return 1;
@@ -320,14 +295,16 @@ static int m2m_transfer(uint64_t src, uint64_t dst,
     MemToMemE1_SetSize(&size);
     MemToMemE1_Start();
 
-    int t0 = get_ms_clock();
     int timeout = take_semaphore(m2m_done_sem, M2M_TIMEOUT_MS + (bytes >> 18));
-    int ms = get_ms_clock() - t0;
 
+    uint32_t regs[4] = { 0 };
     if (timeout)
     {
-        m2m_read_regs(EDMAC_DX_M2M_RD_CH, &m2m_stat.rd);
-        m2m_read_regs(EDMAC_DX_M2M_WR_CH, &m2m_stat.wr);
+        /* where did it stop? must be read before the channels are stopped */
+        volatile struct edmac_mmio *rd = (volatile struct edmac_mmio *)edmac_dx_base(EDMAC_DX_M2M_RD_CH);
+        volatile struct edmac_mmio *wr = (volatile struct edmac_mmio *)edmac_dx_base(EDMAC_DX_M2M_WR_CH);
+        if (rd) { regs[0] = rd->ram_addr; regs[1] = rd->status; }
+        if (wr) { regs[2] = wr->ram_addr; regs[3] = wr->status; }
     }
 
     MemToMemE1_Stop();
@@ -341,18 +318,12 @@ static int m2m_transfer(uint64_t src, uint64_t dst,
 
     m2m_power_put();
     int ok = m2m_done;
-    m2m_stat.copies++;
     if (timeout || !ok)
     {
-        m2m_stat.timeouts++;
-        m2m_stat.fail_ms = ms;
-        m2m_stat.fail_late = ok;
-        m2m_stat.fail_bytes = bytes;
-        m2m_last_error = "timeout";
-    }
-    else if (ms > m2m_stat.ms_max)
-    {
-        m2m_stat.ms_max = ms;
+        snprintf(m2m_timeout_msg, sizeof(m2m_timeout_msg),
+                 "timeout%s, %d bytes, rd %x now %x st %x, wr %x now %x st %x", ok ? " (done late)" : "", bytes,
+                 IBUS_LO(src), regs[0], regs[1], IBUS_LO(dst), regs[2], regs[3]);
+        m2m_last_error = m2m_timeout_msg;
     }
     give_semaphore(m2m_mutex);
 
@@ -464,22 +435,10 @@ int edmac_copy_rectangle_ibus(uint64_t dst, uint64_t src,
                         &src_info, &dst_info, w * h);
 }
 
-/* One line about the copies since boot and the last one that timed out. For log files. */
-int edmac_memcpy_dx_report(char *buf, int size)
+/* why the last failed copy failed */
+const char * edmac_memcpy_dx_error()
 {
-    int len = snprintf(buf, size, "%s; since boot: %d copies, slowest %d ms, %d timeouts, %d rejected",
-                       m2m_last_error, m2m_stat.copies, m2m_stat.ms_max, m2m_stat.timeouts, m2m_stat.rejected);
-    if (m2m_stat.timeouts && len < size)
-    {
-        const struct m2m_regs *r = &m2m_stat.rd, *w = &m2m_stat.wr;
-        len += snprintf(buf + len, size - len,
-            "; last timeout: %d bytes, %d ms, late %d"
-            ", rd%d %x:%x %xx%x st %x irq %x, wr%d %x:%x %xx%x st %x irq %x",
-            m2m_stat.fail_bytes, m2m_stat.fail_ms, m2m_stat.fail_late,
-            EDMAC_DX_M2M_RD_CH, r->region, r->addr, r->xb, r->yb, r->status, r->irq_enable,
-            EDMAC_DX_M2M_WR_CH, w->region, w->addr, w->xb, w->yb, w->status, w->irq_enable);
-    }
-    return MIN(len, size - 1);
+    return m2m_last_error;
 }
 
 /* nothing to clean up: m2m_transfer() leaves the module idle */
