@@ -1,7 +1,7 @@
 6K movie (experimental)
 =======================
 
-Records 5952x2176 HEVC 10-bit MP4 with Canon's own encoder
+HEVC 10-bit MP4 wider than 4K with Canon's own encoder (5952x2176: black LiveView so far)
 
 :Author: qemu-r8 project
 :License: GPL

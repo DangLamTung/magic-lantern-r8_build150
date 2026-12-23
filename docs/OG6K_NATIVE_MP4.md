@@ -2,9 +2,12 @@
 
 EOS R8, firmware 1.5.0. Module `modules/og6k`, separate from `ogate`.
 
-**Status: never run on a camera.** It builds, loads in QEMU, and all patches go
-on and come off again there. QEMU has no image pipeline, so that says nothing
-about whether the camera can record this size.
+**Status: 5952x2176 does not work yet.** First camera run, 2026-12-23: every patch
+and RAM word went on, LiveView restarted, and the screen stayed black. No crash log
+and no recording. The most likely cause is the width limit of the Orca stage,
+described below. The menu now also offers two narrower sizes that show which stage
+fails; they have not run on a camera. QEMU has no image pipeline, so it only shows
+that the module loads and that all edits go on and come off again.
 
 Labels: **[V]** checked in the ROM, **[I]** inferred, **[U]** unknown.
 
@@ -20,7 +23,41 @@ The module keeps that readout and changes the stages after it:
 | PostDevelop | 3840x2160 | crops 5952x2176 at x=24, y=598 |
 | Encoder (H.265 10-bit 4:2:2, IPB) | level 5.1, 170 Mbit/s | level 6.1, 240 Mbit/s |
 
-The picture is 2.735:1, 24/25p. Reasons for the size:
+### Why the screen is probably black: Orca
+
+Orca takes the PostDevelop picture and makes the LCD, EVF and encoder pictures.
+
+- Its split routine (`0xE09A23AA`, run from the ROM in Unicorn) cuts a wide picture
+  into two halves, one per pipe: 1920 pixels each for 4K, 2976 for 5952. [V]
+- One pipe is used up to 2304 pixels (`0xE09A2498`). In Canon's multi-part path,
+  pictures wider than 4608 = 2 x 2304 pixels are cut into four (`0xE09A292C`). [V]
+- That path is not usable on the R8: in its resize modes 2 and 3 the wrapper's
+  set-up functions (`0xE0A1D916`, `0xE0A1D952`, `0xE0A1D98E`) return without doing
+  anything. [V]
+- So 2304 pixels per pipe is probably the hardware limit, and 5952 exceeds it. [I]
+
+If the test below confirms this, 4608 is the widest picture this route can deliver,
+to the screen and to the encoder alike.
+
+### Test sizes
+
+| Menu choice | Tests | If the screen is black |
+|---|---|---|
+| 3840x2160 | develop 1:1, two develop slots, PostDevelop input 3000 per pipe | the fault is before Orca |
+| 4608x2176 | PostDevelop output and Orca at 2304 per pipe, two YUV slots | the limit is below 4608 |
+| 5952x2176 | 2976 per pipe | expected, if Orca is the limit |
+
+All three crop the 1:1 picture, so narrower sizes show a tighter view.
+
+Orca keeps a flag word per frame (table `0x144CF8`, flags at +0x414: 2 = handed to
+Orca, 4 = finished) [V]. The module logs both for the first 5 seconds of LiveView,
+once for Canon's LiveView as a reference. If no picture gets through, it logs
+"stops before Orca" or "stops in Orca", saves Canon's messages with `dumpf`, and
+leaves the mode through Canon's menu by itself.
+
+### Reasons for 5952x2176
+
+It is 2.735:1, 24/25p.
 
 - **Width 5952** is the largest multiple of 64 inside the 6000 columns.
 - **Height 2176** stays below 2207 rows, where the encoder switches to 64-row QP
@@ -41,8 +78,9 @@ therefore the shorter route, and the module refuses to record in 8-bit.
 ## What is patched
 
 `gen_tables.py ROM1.BIN > og6k_tables.h` generates every value and stops if a
-stock word differs from the ROM. The result: 82 ROM words in 25 patches on 15 of
-the 32 available MMU pages, five copied record tables, and a few RAM words.
+stock word differs from the ROM. The result for the two wide sizes: 76 ROM words in
+25 patches on 15 of the 32 available MMU pages, five copied record tables, and a few
+RAM words. 3840x2160 needs only the six words that select the copied tables.
 
 - **Playback:** size checks and `MVP_GetMovieSizeIndex` accept 5952 pixels.
 - **Encoder:** size class, size getters, work buffers, level and bit rate.
@@ -79,6 +117,7 @@ asserts on it (item 2 above). Copy the clips to a computer.
 
 ## Not known until it runs on a camera
 
+- Whether Orca is what stops 5952, see above. [I]
 - Can the encoder hardware take 5952-wide pictures at 24/25p? [U] The ROM has 8K
   HEVC rows, but this model does not offer them.
 - PostDevelop line width: 2976 pixels per pipe; Canon's largest is 2742 in and
@@ -102,16 +141,19 @@ and RAW video off.
 1. Canon: movie mode, 4K 25p, IPB, no crop, movie standby in high resolution,
    Digital IS off, Canon Log or HDR PQ on, and all lens aberration correction off
    (it made PostDevelop take 18.5 ms instead of 4 ms at 3840x2560).
-2. Turn on *Movie > 6K 10-bit MP4* and close the ML menu. The module opens and
-   closes Canon's menu by itself. Wait for "6K ready: 5952x2176"; if it does not
-   come within 5 seconds, press Canon MENU and wait.
-3. Watch LiveView for 10 seconds. If the picture is broken or frozen, pull
-   the battery and stop there.
-4. Record 3 seconds. Stop, press MENU, and wait 3 seconds for the log.
-5. Turn the option off, wait for LiveView to return, and check that normal 4K
-   still records.
-6. Keep `ML/LOGS/OG6K.LOG`, any crash log, and the clip.
+2. After power on, leave LiveView alone for 15 seconds (reference for the log).
+3. Choose *3840x2160 test* in *Movie > 6K 10-bit MP4* and close the ML menu. The
+   module opens and closes Canon's menu by itself. Wait 10 seconds. If the screen is
+   black, the module should leave the mode by itself within about 10 seconds; if it
+   does not, pull the battery and stop there.
+4. The same with *4608x2176 test*, if step 3 showed a picture.
+5. If 4608 shows a picture, record 3 seconds, stop, and press MENU.
+6. Turn the option off, wait for LiveView, and check that normal 4K still records.
+7. Keep `ML/LOGS/OG6K.LOG`, `LOGnnn.LOG`, any crash log, and the clip.
 
-On the computer, `ffprobe` must report 5952x2176, `yuv422p10le`, 25 fps. Step
+After a battery pull ML skips the modules on the next start. Switch the camera off
+normally and start it again.
+
+On the computer, `ffprobe` must report the chosen size, `yuv422p10le`, 25 fps. Step
 through the frames to look for torn lines, wrong colours or stripes. Only then
 try 30 seconds, and after that a full-length clip.

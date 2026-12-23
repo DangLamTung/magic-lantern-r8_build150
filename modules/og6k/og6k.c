@@ -1,11 +1,13 @@
-/** og6k - 5952x2176 10-bit MP4 with Canon's own movie path (EOS R8, FW 1.5.0)
+/** og6k - wide 10-bit MP4 with Canon's own movie path (EOS R8, FW 1.5.0)
  *
  * EXPERIMENT. Full description, evidence and test plan: docs/OG6K_NATIVE_MP4.md
  *
  * Canon reads 6000x3374 pixels for 16:9 4K and scales them to 3840x2160 in the
  * develop stage. This module keeps that sensor readout and changes what follows:
  *
- *     develop 6000x3374 (1:1) -> PostDevelop crop 5952x2176 -> HEVC -> MP4
+ *     develop 6000x3374 (1:1) -> PostDevelop crop W x H -> HEVC -> MP4
+ *
+ * W x H is 5952x2176, or a narrower size that shows which stage fails.
  *
  * All values live in og6k_tables.h, generated from the ROM by gen_tables.py.
  * This file only applies and removes them, all or nothing:
@@ -41,7 +43,23 @@ struct og6k_word { uint32_t addr, stock, val; };
 struct og6k_lit { uint32_t addr, stock; int table; uint32_t offset; };
 enum { OG6K_DEV, OG6K_MD, OG6K_PATH, OG6K_POST, OG6K_CROP, OG6K_TABLES };
 
+#define WORDS(t) t, COUNT(t)
+struct og6k_size {
+    uint32_t w, h;
+    uint32_t e01_size, e01_count;           /* YUV slots */
+    uint32_t post_ofs;                      /* first row << 16 | first column of the crop */
+    const struct og6k_word *rom;    int roms;
+    const struct og6k_word *path;   int paths;
+    const struct og6k_word *post;   int posts;
+    const struct og6k_word *crop;   int crops;
+    const struct og6k_word *win;    int wins;
+};
+
 #include "og6k_tables.h"
+
+static int want;                            /* menu: 0 = off, else og6k_sizes[want - 1] */
+static int active;                          /* same, for what is in place */
+static const struct og6k_size *sz = &og6k_sizes[0];
 
 /* ---------------------------------------------------------------- log */
 
@@ -49,7 +67,7 @@ static char logbuf[4096];
 static int loglen;
 static int log_lost;
 
-/* RAM only; log_flush() writes it, never next to a running LiveView or REC. */
+/* RAM only; log_flush() writes it. */
 #define LOG(fmt, ...) do { \
     if ((int)sizeof(logbuf) - loglen > 200) \
         loglen += snprintf(logbuf + loglen, 200, "%d ms: " fmt "\n", \
@@ -70,7 +88,7 @@ static void log_flush(void)
 {
     FILE *f;
 
-    if (!loglen || !safe_point())
+    if (!loglen || RECORDING)
         return;
     if (log_lost)
         loglen += snprintf(logbuf + loglen, 60, "(%d lines lost)\n", log_lost);
@@ -136,7 +154,7 @@ static void ram_restore(void)
 
 /* MemoryNavigator: ten maps, 16-byte entries {region, offset, size, count}.
  * Entry 0 is the develop output, entry 1 the YUV picture. The 4K movie map is
- * m7. Two larger slots replace three stock ones; both regions stay in bounds
+ * m7. Fewer, larger slots replace three stock ones; both regions stay in bounds
  * (checked in gen_tables.py), and no other entry has to move. */
 #define MNAV_PTR    0x000088BC
 #define MNAV_MOVIE  6
@@ -153,7 +171,7 @@ static int entry_is(uint32_t e, uint32_t region, uint32_t ofs, uint32_t size, ui
 static int mnav_ready(void)
 {
     uint32_t m = rd32(MNAV_PTR), e = m + mnav_map[MNAV_MOVIE];
-    return is_ram(m) && entry_is(e, 3, 0, OG6K_E00_SIZE, 2) && entry_is(e + 16, 4, 0, OG6K_E01_SIZE, 2);
+    return is_ram(m) && entry_is(e, 3, 0, OG6K_E00_SIZE, 2) && entry_is(e + 16, 4, 0, sz->e01_size, sz->e01_count);
 }
 
 /* Changes every map with the stock layout. 0 if that includes the 4K movie map. */
@@ -172,7 +190,7 @@ static int mnav_apply(void)
             && entry_is(e12, 4, 0x02640000, 0x0138A980, 2))
         {
             if (ram_set(e0 + 8, 0x02A70000, OG6K_E00_SIZE) || ram_set(e0 + 12, 3, 2)
-                || ram_set(e1 + 8, 0x00CC0000, OG6K_E01_SIZE) || ram_set(e1 + 12, 3, 2))
+                || ram_set(e1 + 8, 0x00CC0000, sz->e01_size) || ram_set(e1 + 12, 3, sz->e01_count))
                 return -1;
         }
     }
@@ -190,8 +208,8 @@ static int live_apply(void)
     {
         uint32_t a = live_size[i];
         if (rd32(a) == 3840 && rd32(a + 4) == 2160)
-            bad |= ram_set(a, 3840, OG6K_W) | ram_set(a + 4, 2160, OG6K_H);
-        else if (rd32(a) != OG6K_W || rd32(a + 4) != OG6K_H)
+            bad |= ram_set(a, 3840, sz->w) | ram_set(a + 4, 2160, sz->h);
+        else if (rd32(a) != sz->w || rd32(a + 4) != sz->h)
             bad = -1;
     }
     return bad;
@@ -199,20 +217,15 @@ static int live_apply(void)
 
 /* ---------------------------------------------------------------- ROM records */
 
-#define WORDS(t) t, COUNT(t)
-static const struct {
-    uint32_t src, len, edit_at;
-    const struct og6k_word *edit;
-    int edits;
-} table[OG6K_TABLES] = {
-    [OG6K_DEV]  = { 0xE22C3E80, 32 * 0x57C, 19 * 0x57C, WORDS(og6k_dev) },
-    [OG6K_MD]   = { 0xE22D9D30, 0x1428, 0x30, WORDS(og6k_md) },
-    [OG6K_PATH] = { 0xE1042D58, 85 * 0x190, 0, WORDS(og6k_path) },
-    [OG6K_POST] = { 0xE22658C4, 0x110, 0, WORDS(og6k_post) },
-    [OG6K_CROP] = { 0xE2263444, 0xA0, 0, WORDS(og6k_crop) },
+static const struct { uint32_t src, len; } table[OG6K_TABLES] = {
+    [OG6K_DEV]  = { 0xE22C3E80, 32 * 0x57C },
+    [OG6K_MD]   = { 0xE22D9D30, 0x1428 },
+    [OG6K_PATH] = { 0xE1042D58, 85 * 0x190 },
+    [OG6K_POST] = { 0xE22658C4, 0x110 },
+    [OG6K_CROP] = { 0xE2263444, 0xA0 },
 };
 static uint32_t copy[OG6K_TABLES];
-static uint32_t post_ofs[3] = { 0x00010000, OG6K_POST_OFS, 0 };     /* zoom 1.0, y:x */
+static uint32_t post_ofs[3] = { 0x00010000, 0, 0 };     /* zoom 1.0, y:x */
 
 /* PostDevelop record pointers used while Digital IS is off. */
 static const struct { uint32_t addr, stock; } post_ptr[] = {
@@ -221,6 +234,13 @@ static const struct { uint32_t addr, stock; } post_ptr[] = {
 
 static int copy_tables(void)
 {
+    const struct { uint32_t at; const struct og6k_word *w; int n; } edit[OG6K_TABLES] = {
+        [OG6K_DEV]  = { 19 * 0x57C, WORDS(og6k_dev) },
+        [OG6K_MD]   = { 0x30, WORDS(og6k_md) },
+        [OG6K_PATH] = { 0, sz->path, sz->paths },
+        [OG6K_POST] = { 0, sz->post, sz->posts },
+        [OG6K_CROP] = { 0, sz->crop, sz->crops },
+    };
     int t, i;
 
     for (t = 0; t < OG6K_TABLES; t++)
@@ -234,17 +254,18 @@ static int copy_tables(void)
             return -1;
         }
         memcpy((void *)copy[t], (void *)table[t].src, table[t].len);
-        for (i = 0; i < table[t].edits; i++)
+        for (i = 0; i < edit[t].n; i++)
         {
-            uint32_t *w = (uint32_t *)(copy[t] + table[t].edit_at + table[t].edit[i].addr);
-            if (*w != table[t].edit[i].stock)
+            uint32_t *w = (uint32_t *)(copy[t] + edit[t].at + edit[t].w[i].addr);
+            if (*w != edit[t].w[i].stock)
             {
-                LOG("table %d +%x: %x is not stock", t, table[t].edit[i].addr, *w);
+                LOG("table %d +%x: %x is not stock", t, edit[t].w[i].addr, *w);
                 return -1;
             }
-            *w = table[t].edit[i].val;
+            *w = edit[t].w[i].val;
         }
     }
+    post_ofs[1] = sz->post_ofs;
     ((uint32_t *)copy[OG6K_POST])[0xB0 / 4] = copy[OG6K_CROP];
     ((uint32_t *)copy[OG6K_POST])[0xB4 / 4] = (uint32_t)post_ofs;
     ((uint32_t *)copy[OG6K_POST])[0xB8 / 4] = (uint32_t)post_ofs;
@@ -256,7 +277,7 @@ static int copy_tables(void)
 
 /* ---------------------------------------------------------------- ROM words */
 
-#define ROM_WORDS (COUNT(og6k_rom) + COUNT(og6k_lits))
+#define ROM_WORDS (sz->roms + COUNT(og6k_lits))
 #define MERGE_GAP 0x100         /* words this close, in one page, share a patch */
 
 static uint32_t rom_addr[32];   /* patches in place, for removal */
@@ -266,8 +287,8 @@ static int rom_n;
 static struct og6k_word next_word(int *a, int *b)
 {
     if (*b == COUNT(og6k_lits)
-        || (*a < COUNT(og6k_rom) && og6k_rom[*a].addr < og6k_lits[*b].addr))
-        return og6k_rom[(*a)++];
+        || (*a < sz->roms && sz->rom[*a].addr < og6k_lits[*b].addr))
+        return sz->rom[(*a)++];
 
     const struct og6k_lit *l = &og6k_lits[(*b)++];
     return (struct og6k_word) { l->addr, l->stock, copy[l->table] + l->offset };
@@ -376,7 +397,6 @@ static int rom_restore(void)
 /* ---------------------------------------------------------------- on / off */
 
 enum { ST_OFF, ST_ON, ST_FAILED, ST_STUCK };
-static int want;                /* menu */
 static volatile int state = ST_OFF;
 static const char *why = "";    /* reason of the last refusal */
 
@@ -450,8 +470,8 @@ static int apply_all(void)
     for (i = 0; i < COUNT(post_ptr); i++)
         if (ram_set(post_ptr[i].addr, post_ptr[i].stock, copy[OG6K_POST]))
             return -1;
-    for (i = 0; i < COUNT(og6k_win); i++)
-        if (ram_set(og6k_win[i].addr, og6k_win[i].stock, og6k_win[i].val))
+    for (i = 0; i < sz->wins; i++)
+        if (ram_set(sz->win[i].addr, sz->win[i].stock, sz->win[i].val))
             return -1;
     live_apply();       /* Canon fills these later, see og6k_tick */
     why = "";
@@ -460,6 +480,8 @@ static int apply_all(void)
 
 static void turn_on(void)
 {
+    active = want;
+    sz = &og6k_sizes[active - 1];
     log_state("before");
     if (apply_all())
     {
@@ -472,7 +494,7 @@ static void turn_on(void)
     }
     state = ST_ON;
     log_state("on");
-    NotifyBox(3000, "6K ready: %dx%d", OG6K_W, OG6K_H);
+    NotifyBox(3000, "6K ready: %dx%d", sz->w, sz->h);
 }
 
 #define TICK_MS     100
@@ -492,7 +514,7 @@ static void cycle_menu(int pending)
         last_want = want;
         armed = 1;
         ticks = 0;
-        LOG("setting %s, %s", want ? "ON" : "OFF", problem ? problem : "mode ok");
+        LOG("setting %d, %s", want, problem ? problem : "mode ok");
     }
     ticks++;
     if (opened)
@@ -526,6 +548,63 @@ static void cycle_menu(int pending)
     }
 }
 
+/* Which stage stops? Canon keeps a table of the frames in flight; each has a flag
+ * word: 2 = handed to Orca (the stage that feeds screen and encoder), 4 = Orca is
+ * done with it. Logs that for the first seconds of LiveView, once for the stock
+ * one as a reference, and leaves 6K if no picture gets through. */
+#define ORCA_FRAMES     0x00144CF8
+#define WATCH_TICKS     50
+
+static void watch_liveview(void)
+{
+    static int ticks;
+    static uint32_t first, last, sent, done;
+    static int table_ok;            /* the stock LiveView was seen in the table */
+    int i;
+
+    if (!lv || RECORDING || gui_menu_shown() || !is_movie_mode()
+        || (state != ST_ON && table_ok))
+    {
+        ticks = 0;
+        return;
+    }
+    if (ticks > WATCH_TICKS)
+        return;
+    if (!ticks++)
+        first = last = sent = done = 0;
+    for (i = 0; i < 8; i++)
+    {
+        uint32_t f = rd32(ORCA_FRAMES + i * 4), n, flags;
+        if (!is_ram(f))
+            continue;
+        n = rd32(f + 8);
+        flags = rd32(f + 0x414);
+        first = first ? MIN(first, n) : n;
+        last = MAX(last, n);
+        if (flags & 2)
+            sent = MAX(sent, n);
+        if (flags & 4)
+            done = MAX(done, n);
+    }
+    if (ticks % 10 == 0)
+        LOG("LiveView %d.%d s, size %d: frames %d..%d, to Orca %d, Orca done %d",
+            ticks / 10, ticks % 10, state == ST_ON ? sz->w : 0, first, last, sent, done);
+    if (ticks == WATCH_TICKS)
+    {
+        /* 25 fps: a healthy LiveView has finished about 100 frames by now. */
+        if (state != ST_ON)
+            table_ok = done >= first + 20;
+        else if (table_ok && done < first + 20)
+        {
+            LOG("no picture, stops %s", sent < first + 20 ? "before Orca" : "in Orca");
+            log_flush();
+            call("dumpf");          /* Canon's own messages, LOGnnn.LOG */
+            want = 0;               /* cycle_menu() now leaves LiveView and undoes it */
+        }
+        log_flush();
+    }
+}
+
 static void og6k_tick(void)
 {
     static int safe_ticks, was_rec;
@@ -555,9 +634,9 @@ static void og6k_tick(void)
     {
         if (want && state == ST_OFF && !problem)
             turn_on();
-        else if (!want && state == ST_FAILED)
+        else if (want != active && state == ST_FAILED)
             state = ST_OFF;
-        else if (!want && state == ST_ON)
+        else if (want != active && state == ST_ON)
             turn_off();
         else if (state == ST_ON)
             mnav_apply();           /* Canon may have rebuilt the maps */
@@ -566,7 +645,8 @@ static void og6k_tick(void)
     if (state == ST_ON && !RECORDING)
         live_apply();
 
-    cycle_menu(want ? state == ST_OFF && !problem : state == ST_ON);
+    watch_liveview();
+    cycle_menu((want && state == ST_OFF && !problem) || (want != active && state == ST_ON));
 }
 
 /* Own task, not CBR_SECONDS_CLOCK: that callback never fires in QEMU, so the
@@ -578,19 +658,24 @@ static void og6k_task(void *unused)
     (void)unused;
     msleep(5000);       /* leave Canon's boot alone */
 #ifdef OG6K_SELFTEST
-    int i;
-    for (want = 1, i = 0; i < SAFE_TICKS + 2; i++)
-        og6k_tick();
-    for (i = 0; i < ROM_WORDS && state == ST_ON; i++)
-        if (i < COUNT(og6k_rom) && rd32(og6k_rom[i].addr) != og6k_rom[i].val)
-            LOG("SELFTEST: %x reads %x", og6k_rom[i].addr, rd32(og6k_rom[i].addr));
-    for (want = 0, i = 0; i < SAFE_TICKS + 2; i++)
-        og6k_tick();
-    for (i = 0; i < COUNT(og6k_rom); i++)
-        if (rd32(og6k_rom[i].addr) != og6k_rom[i].stock)
-            LOG("SELFTEST: %x not restored", og6k_rom[i].addr);
-    LOG("SELFTEST done, state %d", state);
-    log_flush();
+    int i, s;
+    for (s = COUNT(og6k_sizes); s >= 0; s--)    /* each size, straight to the next, then off */
+    {
+        const struct og6k_size *old = sz;
+        int bad = 0;
+
+        for (want = s, i = 0; i < 2 * SAFE_TICKS + 2; i++)
+            og6k_tick();
+        for (i = 0; i < old->roms && (!s || old->rom != sz->rom); i++)
+            if (!sz->roms || !s)
+                bad += rd32(old->rom[i].addr) != old->rom[i].stock;
+        for (i = 0; s && i < sz->roms; i++)
+            bad += rd32(sz->rom[i].addr) != sz->rom[i].val;
+        for (i = 0; i < COUNT(og6k_lits); i++)
+            bad += (rd32(og6k_lits[i].addr) != og6k_lits[i].stock) != !!s;
+        LOG("SELFTEST want %d: state %d, active %d, %d wrong words", s, state, active, bad);
+        log_flush();
+    }
 #endif
     while (!stop)
     {
@@ -619,7 +704,7 @@ static unsigned int og6k_keypress(unsigned int ctx)
         ;
     else if (state == ST_FAILED)
         no = "refused, turn it off in the ML menu";
-    else if (state == ST_OFF || !want)
+    else if (state == ST_OFF || want != active)
         no = "not switched yet, press MENU, wait 2 s";
     else if (mp && mp[0xE] == 8)
         no = "set Canon Log or HDR PQ (10-bit)";
@@ -641,7 +726,7 @@ static MENU_UPDATE_FUNC(og6k_update)
         MENU_SET_WARNING(MENU_WARN_NOT_WORKING, "Refused: %s. See OG6K.LOG.", why);
     else if (want && mode_problem())
         MENU_SET_WARNING(MENU_WARN_NOT_WORKING, "6K %s.", mode_problem());
-    else if (want != (state == ST_ON))
+    else if (state == ST_ON ? want != active : want)
         MENU_SET_WARNING(MENU_WARN_INFO, "Close this menu, it switches by itself in 3 s.");
 }
 
@@ -650,8 +735,9 @@ static struct menu_entry og6k_menu[] = {
         .name   = "6K 10-bit MP4",
         .priv   = &want,
         .update = og6k_update,
-        .max    = 1,
-        .help   = "EXPERIMENT: 5952x2176 HEVC 24/25p. Always OFF after power on.",
+        .max    = COUNT(og6k_sizes),
+        .choices = CHOICES("OFF", "3840x2160 test", "4608x2176 test", "5952x2176"),
+        .help   = "EXPERIMENT: HEVC 24/25p, 1:1 pixels. Always OFF after power on.",
         .help2  = "Canon Log/HDR PQ on, IPB. Digital IS, lens correction, Open Gate off.",
     },
 };
