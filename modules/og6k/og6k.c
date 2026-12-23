@@ -34,6 +34,8 @@ extern int mmu_reserve_pages_for_patches(const struct patch *patches, uint32_t c
 extern void dcache_clean(uint32_t addr, uint32_t size);
 extern void dcache_clean_multicore(uint32_t addr, uint32_t size);
 extern int raw_lv_is_enabled(void);
+extern void fake_simple_button(int bgmt_code);
+extern int gui_menu_shown(void);
 
 struct og6k_word { uint32_t addr, stock, val; };
 struct og6k_lit { uint32_t addr, stock; int table; uint32_t offset; };
@@ -475,6 +477,54 @@ static void turn_on(void)
 
 #define TICK_MS     100
 #define SAFE_TICKS  10      /* LiveView has been off for a second */
+#define BGMT_REC    0x2D
+#define BGMT_MENU   0x0C
+
+/* A switch needs LiveView off. Open Canon's menu for the user, once per change
+ * of the setting, and close it again afterwards. */
+static void cycle_menu(int pending)
+{
+    static int last_want, armed, opened, ticks, idle;
+
+    if (want != last_want)
+    {
+        const char *problem = mode_problem();
+        last_want = want;
+        armed = 1;
+        ticks = 0;
+        LOG("setting %s, %s", want ? "ON" : "OFF", problem ? problem : "mode ok");
+    }
+    ticks++;
+    if (opened)
+    {
+        idle = pending ? 0 : idle + 1;
+        if (idle >= 5)              /* done or refused: back to LiveView */
+        {
+            opened = 0;
+            if (!lv)
+                fake_simple_button(BGMT_MENU);
+        }
+        else if (pending && ticks >= 50)
+        {
+            opened = 0;
+            NotifyBox(4000, "6K: press Canon MENU, wait 2 s");
+        }
+        return;
+    }
+    if (!pending || gui_menu_shown() || RECORDING || !lv)
+    {
+        ticks = 0;
+        return;
+    }
+    if (armed && ticks >= 5)
+    {
+        armed = 0;
+        opened = 1;
+        ticks = idle = 0;
+        NotifyBox(2000, "6K: switching %s...", want ? "on" : "off");
+        fake_simple_button(BGMT_MENU);
+    }
+}
 
 static void og6k_tick(void)
 {
@@ -515,6 +565,8 @@ static void og6k_tick(void)
     }
     if (state == ST_ON && !RECORDING)
         live_apply();
+
+    cycle_menu(want ? state == ST_OFF && !problem : state == ST_ON);
 }
 
 /* Own task, not CBR_SECONDS_CLOCK: that callback never fires in QEMU, so the
@@ -548,23 +600,27 @@ static void og6k_task(void *unused)
     running = 0;
 }
 
-/* REC with a half-applied or unsuitable setup could hang the camera: drop the
- * key press and say why. A press that stops a recording always passes. */
-#define BGMT_REC 0x2D
-
+/* REC while 6K is wanted but not ready would record plain 4K, or hang if the setup
+ * is unsuitable: drop the key press and say why. Stopping always passes. */
 static unsigned int og6k_keypress(unsigned int ctx)
 {
     struct event *ev = (struct event *)ctx;
     const uint8_t *mp = movie_param();
     const char *no;
 
-    if (state == ST_OFF || state == ST_FAILED || !ev || ev->param != BGMT_REC || RECORDING)
+    if (!ev || ev->param != BGMT_REC || RECORDING)
+        return 1;
+    if (!want && state != ST_ON && state != ST_STUCK)
         return 1;
     no = mode_problem();
     if (state == ST_STUCK)
         no = "restart the camera first";
     else if (no)
         ;
+    else if (state == ST_FAILED)
+        no = "refused, turn it off in the ML menu";
+    else if (state == ST_OFF || !want)
+        no = "not switched yet, press MENU, wait 2 s";
     else if (mp && mp[0xE] == 8)
         no = "set Canon Log or HDR PQ (10-bit)";
     else if (!mnav_ready() || live_apply())
@@ -586,7 +642,7 @@ static MENU_UPDATE_FUNC(og6k_update)
     else if (want && mode_problem())
         MENU_SET_WARNING(MENU_WARN_NOT_WORKING, "6K %s.", mode_problem());
     else if (want != (state == ST_ON))
-        MENU_SET_WARNING(MENU_WARN_INFO, "Press Canon MENU and wait 2 s to switch.");
+        MENU_SET_WARNING(MENU_WARN_INFO, "Close this menu, it switches by itself in 3 s.");
 }
 
 static struct menu_entry og6k_menu[] = {

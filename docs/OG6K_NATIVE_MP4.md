@@ -64,14 +64,15 @@ the 32 available MMU pages, five copied record tables, and a few RAM words.
 ## Safety
 
 - Always OFF after power on. A battery pull restores Canon's code.
-- Switches only while LiveView is off (Canon MENU) and nothing is recording.
+- Switches only while LiveView is off and nothing is recording. It opens Canon's
+  menu for that and closes it again.
 - All or nothing: one stock word that differs, for example because `ogate` is
   active, cancels the whole change and restores what was already written.
 - Choosing another movie mode in Canon's menu turns it off while the menu is
-  still open. Moving the switch to photo turns it off the next time LiveView
-  stops, so turn it off by hand first.
-- REC is refused, with a message, in 8-bit, in a wrong mode, or if the buffers
-  are not in place.
+  still open. After a move to photo mode the module opens Canon's menu itself to
+  get there, a second or so later; turning it off by hand first is cleaner.
+- REC is refused, with a message, in 8-bit, in a wrong mode, if the buffers are
+  not in place, or if the option is on but the switch has not happened yet.
 
 **Do not open a 6K clip in the camera while the module is OFF.** Canon's player
 asserts on it (item 2 above). Copy the clips to a computer.
@@ -101,12 +102,14 @@ and RAW video off.
 1. Canon: movie mode, 4K 25p, IPB, no crop, movie standby in high resolution,
    Digital IS off, Canon Log or HDR PQ on, and all lens aberration correction off
    (it made PostDevelop take 18.5 ms instead of 4 ms at 3840x2560).
-2. Turn on *Movie > 6K 10-bit MP4*, then press Canon MENU and wait for
-   "6K ready: 5952x2176".
-3. Return to LiveView for 10 seconds. If the picture is broken or frozen, pull
+2. Turn on *Movie > 6K 10-bit MP4* and close the ML menu. The module opens and
+   closes Canon's menu by itself. Wait for "6K ready: 5952x2176"; if it does not
+   come within 5 seconds, press Canon MENU and wait.
+3. Watch LiveView for 10 seconds. If the picture is broken or frozen, pull
    the battery and stop there.
 4. Record 3 seconds. Stop, press MENU, and wait 3 seconds for the log.
-5. Turn the option off, press MENU, and check that normal 4K still records.
+5. Turn the option off, wait for LiveView to return, and check that normal 4K
+   still records.
 6. Keep `ML/LOGS/OG6K.LOG`, any crash log, and the clip.
 
 On the computer, `ffprobe` must report 5952x2176, `yuv422p10le`, 25 fps. Step
