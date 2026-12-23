@@ -19,10 +19,11 @@ static const struct { short w, h; } crx_sizes[] = {
     { 3520, 1980 },
     { 6016, 3400 },     /* everything the 1:1 readout offers; 1.769:1 */
     { 6016, 2516 },     /* 2.391:1 */
+    { 3840, 2160 },
 };
 
 #define CRX_SIZE_COUNT  ((int) (sizeof(crx_sizes) / sizeof(crx_sizes[0])))
-#define CRX_SIZE_CHOICES CHOICES("1920x1080", "2560x1440", "3520x1980", "6016x3400 16:9", "6016x2516 2.39:1")
+#define CRX_SIZE_CHOICES CHOICES("1920x1080", "2560x1440", "3520x1980", "6016x3400 16:9", "6016x2516 2.39:1", "3840x2160")
 
 /* a value from a damaged config file, or from a later version: smallest size */
 static int crx_size_valid(int index)
