@@ -47,7 +47,7 @@ Companion emulator, QEMU regression suite and ROM research notes: **[DangLamTung
 | **Open Gate 10-bit stripe reduction** — narrower encoder QP range | `ogqpmax` | 🟡 range 12-20 at 25p: no visible stripes in the frames checked, not a full repair; 50p untested; OFF at every boot | [§ Open Gate](#open-gate-4k--aspect-ratios) |
 | **Gyro log for Gyroflow** — runs in parallel with REC, also with Open Gate | `gyro_probe` | 🟡 logging works on R8 (4K25 and Open Gate 25p); alignment to the video unproven, Open Gate and 10-bit files are not aligned | [§ Gyro](#gyro-log-for-gyroflow) |
 | **RAW** — uncompressed 14-bit MLV, readout/aspect/resolution control | `mlv_lite` | ✅ | [§ RAW & CRX](#raw--c-raw--canon-crx-encoder) |
-| **C-RAW / CRX encoder** — Canon CR3 lossless from the RAW-LV surface | `mlv_lite`, `craw_crx` | 🟡 14-bit 1080p/1440p/6K verified; 12/10-bit and the new grouped writer not yet tested on the body | [§ RAW & CRX](#raw--c-raw--canon-crx-encoder) |
+| **C-RAW / CRX encoder** — Canon CR3 lossless from the RAW-LV surface | `mlv_lite`, `craw_crx` | 🟡 14/12/10-bit clips recorded and decoded; the fix for torn frames is not yet tested on the body | [§ RAW & CRX](#raw--c-raw--canon-crx-encoder) |
 | **Realtime 3D LUT** — replace Canon's C-Log 3 Lucky cube | `lvlut` | ✅ apply + verify + revert on R8; C-Log 3 video/LV only | [§ LUT/CLog2](#realtime-lut--clog2-research) |
 | **CLog 2** — CLog3→CLog2 transform / real 1D tone table | `lvlut`, `ogprobe` | 🧪 research: approximate via cube works; **native 1D tone table not yet** | [§ LUT/CLog2](#realtime-lut--clog2-research) |
 | Custom shutter / startup / half-shutter sounds | `audiose` | 🟡 on-card WAV, optional | [§ Other modules](#other-modules) |
@@ -211,16 +211,16 @@ Full details: **[docs/GYRO.md](docs/GYRO.md)**.
 
 - **There is no 2×2 binning readout on R8** (1×1, 3×3, 3×6 only; 2:1/3:1 row binning belongs to the Open Gate movie path, not the RAW tap). Binning is a whole-sensor mode chosen by the Canon movie mode + "Standby: Low res." (`raw.standby_low_res`); ML cannot set an arbitrary binning.
 - **C-RAW maximum with binning**: 3×3 → **1984×1136** (3:2, `raw.max_area=1`) / 1984×1128 (16:9) / 1920×1080; 3×6 → **1984×664** (3:2 anamorphic) / 1984×560 (16:9). 3×6 1920×540 was tested before the crop-origin fix; the 3×3 binned window still needs a re-test.
-- **Resolution presets**: 640 to 6200, plus **3840** and **6016** (`raw.res_x`, fine-tune with `raw.res_x_fine`), limited to what the readout offers; CRX widths are multiples of 32. Recorded and decoded so far: **1920, 2560, 6016**.
+- **Resolution presets**: 640 to 6200, plus **3840** and **6016** (`raw.res_x`, fine-tune with `raw.res_x_fine`), limited to what the readout offers; CRX widths are multiples of 32. Recorded and decoded so far: **1920, 2560, 3520, 6016**. In the 1:1 readout 3520×1980 is a 1.70× crop of the full sensor width.
 - **RAW aspect ratios** (`raw.aspect.ratio`): all 18 presets from `5:1` to `1:2` can be selected. Recorded so far: 16:9 and 3:2.
-- `raw.output_format`: `0` RAW 14-bit, `1` 12-bit, `2` 10-bit, `6` CRX 14-bit, `7` CRX 12-bit, `8` CRX 10-bit (`3–5` LJ92 does not exist on DIGIC X and is skipped in the menu). 12- and 10-bit CRX record a real 12/10-bit sensor stream; **not tested on the body yet**.
+- `raw.output_format`: `0` RAW 14-bit, `1` 12-bit, `2` 10-bit, `6` CRX 14-bit, `7` CRX 12-bit, `8` CRX 10-bit (`3–5` LJ92 does not exist on DIGIC X and is skipped in the menu). 12- and 10-bit CRX record a real 12/10-bit sensor stream; clips of both decode correctly.
 - The window is centred in the readout's active area. 3×6 is anamorphic: `RAWC` records the squeeze for post.
 - **50/60p RAW/C-RAW is refused** (Canon `SensorDriverState` assert at 50p when the raw path is live); use 24/25/30p.
 
 ### CRX encoder — how it works
 
 - **Canon's CRX encoder via algsmgr**: `ALGSMGR_StartEncode 0xE0A2D0EC`, `GetMainHeader 0xE0A2D656`, `GetRingList 0xE0A2D59C`, `FreeEncBuffer 0xE0A2D6A2`. The 22-word descriptor holds the size, the bit depth the sensor data is packed with (14, 12 or 10), its IBus address and its pitch in pixels.
-- **Source**: the full-size frame the sensor DMA just wrote (double buffering), with the crop window applied. One frame is encoded while the next one is captured.
+- **Source**: the full-size frame written by the sensor DMA (double buffering), with the crop window applied. The encoder starts when the last row of the window has arrived. One frame is encoded while the next one is captured.
 - **Storage**: the result is copied into a frame slot that shrinks to the compressed size; the writer saves all consecutive frames with one large write. Details: [`docs/CRAW_WRITE_NOTES.md`](docs/CRAW_WRITE_NOTES.md).
 - **Container**: each VIDF payload is a `CRXV` record — 192-byte header (`CRXV`, ver 1, `n`, `hs`, sizes at +32), CMP1 main header at +192, bitstream chunks, everything 64-byte padded. MLV `videoClass = 0x1001` (`RAW | CRX`, flag `0x1000`, matching the EOS R `crx2mlv.py` convention). Decode with the LibRaw-based `crxdec`; C-RAW is linear — use `tools/lut/post/*.cube` in post if you want C-Log/look. No ROM/flash patch: only the encoder-init word is touched and restored.
 
@@ -244,7 +244,7 @@ C-RAW 1080p preview — [`docs/craw_1080p_6s.mp4`](docs/craw_1080p_6s.mp4) · 14
 ### Write speed
 
 - Old writer, measured on the body: 11.5 MB/s, on a card that takes 42.9 MiB/s in large blocks. 1440p 14-bit filled the memory in 11.4 s and needed another ~55 s to save it.
-- New writer: frames are compressed when they are captured and saved in blocks of up to 32 MB, so the card should be the limit. **Its speed has not been measured on the body yet**; `ML/LOGS/RAWREC.LOG` reports it after each clip.
+- New writer: frames are compressed when they are captured and saved in blocks of up to 32 MB, so the card is the limit: **47.2 MiB/s (49.5 MB/s)** measured on the body. Each clip gets its own log, `ML/LOGS/<clip>.LOG`.
 - At 25 fps, 1080p needs about 44 / 31 / 18 MB/s at 14 / 12 / 10 bits, 1440p about 79 / 56 / 33 MB/s (estimates, depending on the scene).
 
 Full details, readout/aspect tables and ceilings: **[docs/RAW_CRAW_CRX.md](docs/RAW_CRAW_CRX.md)** · writer notes: **[docs/CRAW_WRITE_NOTES.md](docs/CRAW_WRITE_NOTES.md)**.
@@ -398,7 +398,8 @@ All media and card logs are camera media and **not committed**; hashes and log e
 | Film Sim: PF3/User Def 1 LiveView switching `VELVIA → TREX_BW → CCHROME/PORTRA4` | `FSGUI.LOG: ACTIVE: FJ_CLNEG rc=0`; Film Shelf screenshots `tools/shelf_art/screens/` |
 | Realtime LUT apply + verify + revert, 187,500 B, CLog2 `clog2.lut` | `LVLUT.LOG` (`apply … rc=0`, `verify full … ok [0]/[mid]/[last]`, `revert … failed=0`) |
 | C-RAW 14-bit: 1080p 149 f; 1440p **285 f / 11.4 s**; 6K 11 f; decoded | `M16-0006.MLV`, `CRAW_TEST.LOG`, `crxdec`; samples in `docs/` |
-| C-RAW writer: effective 11.5 MB/s; card ≥40 MB/s; buffer full 11.4 s; drain ~55 s | `raw.write.speed=1153`, `CRAW_TEST.LOG`, in-camera 323 Mbit/s clip |
+| C-RAW, new writer: 5 clips, 1,875 frames, 14/12/10-bit, 1080p to 3520×1980, all decoded; 47.2 MiB/s; torn frames found, fix not yet tested | `M23-1128..1136.MLV`, [notes](docs/CRAW_WRITE_NOTES.md#first-test-on-the-body) |
+| C-RAW, old writer: effective 11.5 MB/s; card ≥40 MB/s; buffer full 11.4 s; drain ~55 s | `raw.write.speed=1153`, `CRAW_TEST.LOG`, in-camera 323 Mbit/s clip |
 
 ---
 

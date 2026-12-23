@@ -46,7 +46,9 @@ The R8 exposes exactly four readouts to the RAW path; **there is no 2×2 binning
 
 - **Resolution**: presets `640, 960, 1280, 1600, 1920, 2240, 2560, 2880, 3072, 3520, 4096, 5796,
   6200, 3840, 6016`, limited to the current readout; fine-tuning in steps of 16 px (32 px for CRX,
-  whose widths are multiples of 32). Recorded and decoded on the body so far: **1920, 2560, 6016**.
+  whose widths are multiples of 32). Recorded and decoded on the body so far: **1920, 2560, 3520, 6016**.
+  In the 1:1 readout a smaller size is a tighter crop of the 6000×4000 sensor: 6000 / width, so 3520 is
+  1.70×, 2560 is 2.34× and 1920 is 3.13×.
 - **Aspect ratio**: 18 presets from `5:1` to `1:2`, all selectable. Recorded so far: 16:9 and 3:2.
 - **Data format** (`raw.output_format`):
 
@@ -55,8 +57,8 @@ The R8 exposes exactly four readouts to the RAW path; **there is no 2×2 binning
   | 0, 1, 2 | 14-bit, 12-bit, 10-bit | uncompressed |
   | 3–5 | lossless JPEG (LJ92) | not available on DIGIC X, skipped in the menu |
   | 6 | 14-bit CRX | recorded and decoded on the body (with the old writer) |
-  | 7 | 12-bit CRX | 12-bit sensor stream, lossless CRX; **not tested on the body** |
-  | 8 | 10-bit CRX | 10-bit sensor stream, lossless CRX; **not tested on the body** |
+  | 7 | 12-bit CRX | 12-bit sensor stream, lossless CRX; recorded and decoded at 1080p, 1440p and 3520×1980 |
+  | 8 | 10-bit CRX | 10-bit sensor stream, lossless CRX; recorded and decoded at 1080p |
 
 - `raw.video.enabled` is not persisted across reboots on R8: enable `RAW video` from the ML
   `Movie` menu each session (`RAW video ON`).
@@ -101,8 +103,8 @@ The R8 exposes exactly four readouts to the RAW path; **there is no 2×2 binning
 | **2560×1440 14-bit** (1:1) | **285 / 11.4 s** | **3.16 MB** | **6.85** | decoded 285/285 (`M16-0006.MLV`); stopped by DRAM3 buffer-full, not by encoder; drained ~55 s after stop |
 | **6016×3400 14-bit** (1:1) | **11** | ~14.5–17.5 MB (model) | — | decoded 11/11; encoder 20–59 ms/frame |
 
-All of these clips were made with the old serial writer. Write speed, the reasons it was slow and what to
-expect from the new one: [CRAW_WRITE_NOTES.md](CRAW_WRITE_NOTES.md).
+All of these clips were made with the old serial writer. Clips made with the new one, the reasons the old one was slow and what to
+expect: [CRAW_WRITE_NOTES.md](CRAW_WRITE_NOTES.md).
 
 50/60p RAW/C-RAW is refused: Canon's `SensorDriverState` asserts at 50p when the raw path is
 live (`CRASH01.LOG`, row 6 = 4K 50/60p family). Use 24/25/30p for RAW/C-RAW.
@@ -120,8 +122,10 @@ live (`CRASH01.LOG`, row 6 = 4K 50/60p family). Use 24/25/30p for RAW/C-RAW.
 
 ## 6. Open items
 
-- Record 14-bit CRX with the new writer: write speed, dropped frames, picture position.
-- Record 12- and 10-bit CRX: does the encoder accept them, do the clips decode, colours and black level.
+- Pan the camera over vertical lines with the sensor wait in place: no torn frames, `timeouts 0`.
+- 3520×1980 until the memory is full: is a copy error repaired, and what do the EDMAC registers say.
+- Clips longer than a minute, 24p and 30p.
+- In the 14-bit clip, all values below about 3800 were multiples of 4: compare 14 and 12 bits on one scene.
 - Compare 12-bit with `craw.lsb_step` 0 and 1.
 - Binned readouts (3×3 up to 1984×1136, 3×6) and 3840 wide.
 
