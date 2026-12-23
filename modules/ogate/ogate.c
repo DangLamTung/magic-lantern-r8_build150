@@ -865,7 +865,6 @@ static int ogate_rawpipe_apply(int with_timing);
 static void ogate_slot0_apply(void *priv, int delta);
 static void ogate_slot_remap_apply(void *priv, int delta);
 static void ogate_ae_grid_apply(void *priv, int delta);
-static void ogate_canvas_apply(void *priv, int delta);
 static void ogate_postdev_apply(void *priv, int delta);
 static void ogate_encpool_apply(void *priv, int delta);
 static void ogate_timing_apply(void *priv, int delta);
@@ -1378,7 +1377,6 @@ static int og_devpath_applied;
 static int og_orcactrl_applied;
 static int og_sblob_applied;
 static int og_ae_applied;
-static int og_canvas_applied;
 static int og_postdev_applied;
 static int og_timing_applied;
 static int og_sapall_applied;
@@ -3070,54 +3068,6 @@ static void ogate_ae_grid_apply(void *priv, int delta) {
     og_ae_applied = 1;
 }
 
-/* Patch #17 (V4.4, R6 og_canvas_words 1:1 port - 1 merged ROM slot):
- * R6 header: Canon puts AF area / AF frame / face+eye frames in FaceYuv
- * coordinates and maps them onto a canvas that is (3H/2, H) when 3H > 2W,
- * else a HARD-CODED 640x426 - so a 640x360 movie FaceYuv is squeezed into the
- * middle 360 of 426 and faces were drawn up to 15 px low. R6's else branch
- * makes the canvas (W, W - H/2 - 1): 640x360 -> 640x459.
- *
- * R8 stock else branch @ 0xE066BF4A (module = the E066Bxxx FaceYuv/DAF
- * cluster): e066bf4a  mov.w r1,#640       (0x7120F44F) e066bf4e  strh
- * r1,[r0,#0] e066bf50  mov.w r1,#426       (0x71D5F44F) e066bf54  strh
- * r1,[r0,#2] R8 patch (verified by objdump simulation, identical semantics to
- * R6): e066bf48  b.n + ; strh r2,[r0]        strh r2,[r0] e066bf4c  sub.w
- * r1,r2,r1,lsr #1       H = W - H/2 e066bf50  subs r1,#1 ; nop            ...
- * -
- * 1 */
-static const struct og_ae_cell og_r8_canvas_cells[3] = {
-    {0xE066BF48u, 0xF44FE004u,
-     0x8002E004u}, /* strh r2,[r0]  (canvas W = frame W) */
-    {0xE066BF4Cu, 0x80017120u,
-     0x0151EBA2u}, /* sub.w r1,r2,r1,lsr #1 = W - H/2 */
-    {0xE066BF50u, 0x71D5F44Fu, 0xBF003901u}, /* subs r1,#1 ; nop */
-};
-static uint32_t og_canvas_paddrs[3];
-static int og_canvas_np;
-
-static void ogate_canvas_apply(void *priv, int delta) {
-  char b[170];
-  int rc, rc_res = 0;
-
-  (void)priv;
-  (void)delta;
-  if (og_canvas_applied) {
-    NotifyBox(2500, "OG: canvas already patched");
-    return;
-  }
-  rc = ogate_apply_cells(og_r8_canvas_cells, 3, "ogate AF/face canvas",
-                         og_canvas_paddrs, &og_canvas_np, &rc_res, 1);
-  snprintf(b, sizeof(b),
-           "canvas apply n=3 (%d slots) rc_res=%d rc=%d w0=0x%08X\n",
-           og_canvas_np, rc_res, rc,
-           (unsigned)*(volatile uint32_t *)(uintptr_t)0xE066BF48u);
-  ogate_log(b);
-  if (rc == E_PATCH_OK) {
-    og_canvas_applied = 1;
-    NotifyBox(3000, "OG canvas: W x (W-H/2-1)");
-  }
-}
-
 /* Patch #21 (Dot 2 — R6 OG_POST_* + OG_CROP_TBL 1:1 port, 0 ROM patch slots):
  * R8 MvPostDevelop .data pointer table in live RAM:
  *   slots 0..3 @ { 0x0003D1C4, 0x0003D1C8, 0x0003D1CC, 0x0003D1D4 } (Digital IS
@@ -4728,7 +4678,7 @@ static void ogate_devpath_apply(void *priv, int delta) {
 #define OG_SLOT_ROW6_ADDR 0xE1393CB4u
 #define OG_SLOT_ROW6_OLD 6u
 #define OG_SLOT_ROW6_NEW 0u
-#define OG_SLOT_ROW13_ADDR 0xE1393CD0u
+#define OG_SLOT_ROW13_ADDR 0xE1393CD0u /* ogqpmax reads this as "Open Gate on" */
 #define OG_SLOT_ROW13_OLD 6u
 #define OG_SLOT_ROW13_NEW 0u
 
@@ -4769,6 +4719,18 @@ static const struct og_ae_cell og_r8_dafmode_cells[7] = {
      0x18221818u}, /* mode 92 (0x5C) byte[0]: 0x1A -> 0x18 */
 };
 
+/* AF frame averaging. Canon's AF averages up to N dual-pixel AF frames per
+ * measurement; N is u32[14] @ 0xE1C0D2F0, indexed by DafCaptureMode and read by
+ * 0xE09D2B9A at AF set-up. Stock 4K (modes 5 and 4) has 3, mode 6 used by Open
+ * Gate has 1. Canon also uses mode 6 without Open Gate, so this is applied and
+ * reverted together with the slot remap. See docs/OPEN_GATE_AF.md. */
+#define OG_AFADD_ADDR 0xE1C0D308u /* 0xE1C0D2F0 + 6 * 4 */
+#define OG_AFADD_OLD 1u
+
+static CONFIG_INT("ogate.af_frames", og_af_frames, 3);
+static uint32_t og_afadd_paddrs[1];
+static int og_afadd_np;
+
 static uint32_t og_dafcap_ram[(OG_DAFCAP_MAIN_CNT + OG_DAFCAP_FACT_CNT) * 3u]
     __attribute__((aligned(32)));
 static uint32_t og_dafcap_paddrs[2];
@@ -4806,6 +4768,29 @@ static uint32_t ogate_patch_dafcap_table(uint32_t rom_base, uint32_t *dst,
     }
   }
   return hits;
+}
+
+/* Not fatal: without it AF works as before, with one frame. */
+static void ogate_afadd_apply(void) {
+  struct og_ae_cell cell = {OG_AFADD_ADDR, OG_AFADD_OLD, 0};
+  char b[120];
+  int rc, rc_res = 0;
+
+  if (og_afadd_np > 0 || og_af_frames < 2 || og_af_frames > 3)
+    return;
+  cell.val = (uint32_t)og_af_frames;
+  rc = ogate_apply_cells(&cell, 1, "ogate AF frames", og_afadd_paddrs,
+                         &og_afadd_np, &rc_res, 0);
+  snprintf(b, sizeof(b), "afadd apply rc_res=%d rc=%d frames=%d\n", rc_res, rc,
+           (int)*(volatile uint32_t *)(uintptr_t)OG_AFADD_ADDR);
+  ogate_log(b);
+}
+
+static void ogate_afadd_revert(void) {
+  if (og_afadd_np <= 0)
+    return;
+  ogate_unpatch_addrs(og_afadd_paddrs, og_afadd_np);
+  og_afadd_np = 0;
 }
 
 static void ogate_slot_remap_apply(void *priv, int delta) {
@@ -4914,6 +4899,7 @@ static void ogate_slot_remap_apply(void *priv, int delta) {
     return;
   }
   og_slot_applied = 1;
+  ogate_afadd_apply();
 }
 
 /* Direction A entry point: RAW pipe first
@@ -6627,7 +6613,7 @@ static void ogate_revert_impl(int force_ram) {
       !og_live_applied && !og_enclive_applied && !og_orcap_applied &&
       !og_devpath_applied && !og_orcactrl_applied && !og_sblob_applied &&
       !og_ae_applied && !og_postdev_applied && !og_encpool_applied &&
-      !og_canvas_applied && !og_timing_applied && !og_sapall_applied &&
+      !og_timing_applied && !og_sapall_applied &&
       !og_hivtbl_applied && !og_mvraw_applied && !og_sapio_applied &&
       !og_obi_applied && !og_shditg_applied && !og_cshd_applied &&
       !og_mnav_applied && !og_slot_applied && !og_slot_pending &&
@@ -6692,6 +6678,7 @@ static void ogate_revert_impl(int force_ram) {
   }
 
   if (og_slot_applied) {
+    ogate_afadd_revert();
     ogate_unpatch_addrs(og_slot_paddrs, og_slot_np);
     og_slot_np = 0;
     if (og_dafmode_np > 0) {
@@ -6821,14 +6808,6 @@ static void ogate_revert_impl(int force_ram) {
     ogate_lv_win_revert();
     og_postdev_applied = 0;
     ogate_log("revert postdev done\n");
-    ok++;
-  }
-
-  if (og_canvas_applied) {
-    ogate_unpatch_addrs(og_canvas_paddrs, og_canvas_np);
-    og_canvas_np = 0;
-    og_canvas_applied = 0;
-    ogate_log("revert canvas done\n");
     ok++;
   }
 
@@ -7174,12 +7153,11 @@ static int ogate_pre_reserve_mmu(int want_og, int want_sblob) {
       0xE07BCDE0u, /* MovieRecorder H */
       0xE1F80BACu, /* 4K size table */
   };
-  static const uint32_t og_pages[14] = {
+  static const uint32_t og_pages[13] = {
       0xE0902C80u, /* encpool M1..M4/ring */
       0xE053BBB4u, /* encpool R2 */
       0xE222996Cu, /* encpool H264/HEVC/HFR */
       0xE05E77F8u, /* encpool CVrmCalc HeightCMEReduct */
-      0xE066BF48u, /* AF/face canvas */
       0xE1F64788u, /* OutImageSize + sapall + DefMk2 */
       0xE13AB68Cu, /* AE 3:2 grid */
       0xE138D608u, /* timing T0..T6 + HFR */
@@ -7190,10 +7168,11 @@ static int ogate_pre_reserve_mmu(int want_og, int want_sblob) {
       0xE0CC3138u, /* ShadingItg literal */
       0xE1F7251Cu, /* ColorCshd */
   };
-  static const uint32_t slot0_pages[3] = {
+  static const uint32_t slot0_pages[4] = {
       0xE0731A14u, /* dafcap literals */
       0xE0C2277Cu, /* dafmode */
       0xE1393CB4u, /* slot row6/13 -> 0 */
+      OG_AFADD_ADDR, /* AF frame averaging */
   };
   struct patch p[32];
   char b[96];
@@ -7205,10 +7184,10 @@ static int ogate_pre_reserve_mmu(int want_og, int want_sblob) {
   if (og_th >= 2160)
     p[n++].addr = (uint8_t *)(uintptr_t)0xE021370Cu; /* scaler literals */
   if (want_og) {
-    for (i = 0; i < 14; i++)
+    for (i = 0; i < 13; i++)
       p[n++].addr = (uint8_t *)(uintptr_t)og_pages[i];
     if (!want_sblob) {
-      for (i = 0; i < 3; i++)
+      for (i = 0; i < 4; i++)
         p[n++].addr = (uint8_t *)(uintptr_t)slot0_pages[i];
     }
     if (og_orca_disp)
@@ -7338,14 +7317,12 @@ static void ogate_enable_all(void *priv, int delta) {
     ogate_postdev_apply(0, 0);
   if (og_th > 2160 && !og_encpool_applied)
     ogate_encpool_apply(0, 0);
-  if (og_th > 2160 && !og_canvas_applied)
-    ogate_canvas_apply(0, 0);
   if (og_lvl >= 51 && !og_lvl_applied && !og_encpool_applied)
     ogate_enclevel_apply(0, 0);
   if (og_th > 2160) {
     /* Everything the 2560-row frame needs must be in before the sensor is
      * switched. Not listed because Open Gate records without them: playback
-     * index, AF canvas, and the live RAM copies (not always present). */
+     * index, AF frame count, and the live RAM copies (not always present). */
     const char *missing = !og_enccls_applied    ? "enccls"
                           : !og_scaler_applied  ? "scaler"
                           : !og_encsz_applied   ? "encsize2"
@@ -7458,6 +7435,17 @@ static struct menu_entry ogate_top_menu[] = {
                                 .choices = CHOICES("OFF (16:9)", "ON (3:2 full)"),
                                 .help = "Expand LCD/EVF window to full 3:2 "
                                         "when Open Gate is ON.",
+                            },
+                            {
+                                .name = "AF averaging",
+                                .priv = &og_af_frames,
+                                .min = 1,
+                                .max = 3,
+                                .choices = CHOICES("OFF (1 frame)", "2 frames",
+                                                   "3 frames"),
+                                .help = "Less focus hunting. Stock 4K uses 3; "
+                                        "try 2 if AF lags.",
+                                .help2 = "Set before enabling OG.",
                             },
                             {
                                 .name = "HIVSHD bypass",
@@ -7773,7 +7761,7 @@ static unsigned int ogate_deinit(void) {
       og_scaler_applied || og_encsz_applied || og_live_applied ||
       og_enclive_applied || og_orcap_applied || og_devpath_applied ||
       og_orcactrl_applied || og_sblob_applied || og_ae_applied ||
-      og_postdev_applied || og_encpool_applied || og_canvas_applied ||
+      og_postdev_applied || og_encpool_applied ||
       og_timing_applied || og_sapall_applied || og_hivtbl_applied ||
       og_mvraw_applied || og_sapio_applied || og_obi_applied ||
       og_shditg_applied || og_cshd_applied || og_mnav_applied ||
@@ -7816,4 +7804,5 @@ MODULE_CONFIG(og_hfr60_t6)
 MODULE_CONFIG(og_orca_disp)
 MODULE_CONFIG(og_dmlog)
 MODULE_CONFIG(og_livelog)
+MODULE_CONFIG(og_af_frames)
 MODULE_CONFIGS_END()
