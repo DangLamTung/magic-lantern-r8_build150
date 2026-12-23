@@ -144,6 +144,31 @@ int lens_get_live_wb_gains(uint32_t *r, uint32_t *g, uint32_t *b)
     return 1;
 }
 
+/* Card and bus mode, as Canon's SD driver set it up (slot 0). Reads RAM only.
+ * 0x1D4A8: driver ready, +0x10: UHS mode; 0x128EDC: +0xC manufacturer, +0xD name,
+ * +0x1C / +0x20: UHS-II write / read duplex mode (filled in 0xe01a3012). */
+int sd_card_mode_str(char *buf, int size)
+{
+    static const char * const duplex[] = { "full duplex", "half duplex" };
+    const uint8_t *card = (const uint8_t *) 0x128EDC;
+    uint32_t ready = MEM(0x1D4A8), uhs = MEM(0x1D4B8);
+    uint32_t wr = MEM(0x128EF8), rd = MEM(0x128EFC);
+
+    if (ready != 1) return snprintf(buf, size, "card: not ready");
+
+    char name[6];
+    for (int i = 0; i < 5; i++)
+    {
+        uint8_t c = card[0xD + i];
+        name[i] = (c >= 32 && c < 127) ? c : '?';
+    }
+    name[5] = 0;
+
+    if (uhs == 2 && wr < 2 && rd < 2)
+        return snprintf(buf, size, "card: %s, maker %d, UHS-II, write %s, read %s", name, card[0xC], duplex[wr], duplex[rd]);
+    return snprintf(buf, size, "card: %s, maker %d, UHS mode %d", name, card[0xC], uhs);
+}
+
 int get_task_info_by_id(int unknown_flag, int task_id, void *task_attr)
 {
     // task_id is something like two u16s concatenated.  The flag argument,

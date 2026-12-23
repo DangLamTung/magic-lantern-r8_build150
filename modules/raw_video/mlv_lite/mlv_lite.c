@@ -102,6 +102,7 @@ extern WEAK_FUNC(ret_0) int edmac_copy_rectangle_ibus(uint64_t dst, uint64_t src
                                                       int dst_width, int dst_x, int dst_y,
                                                       int w, int h);
 extern WEAK_FUNC(ret_0) const char * edmac_memcpy_dx_error();
+extern WEAK_FUNC(ret_0) int sd_card_mode_str(char *buf, int size);
 extern WEAK_FUNC(ret_0) int FIO_WriteFileIBus(FILE *stream, uint64_t ibus, size_t count);
 
 /* camera-specific tricks */
@@ -4346,6 +4347,15 @@ void crx_clip_stop()
     len += craw_crx_report(log + len, sizeof(log) - len);
 
     clip_log_write(log, len);
+
+    char card[96];
+    int n = sd_card_mode_str(card, sizeof(card) - 1);
+    if (n > 0)
+    {
+        n = MIN(n, (int) sizeof(card) - 2);
+        card[n++] = '\n';
+        clip_log_write(card, n);
+    }
 }
 
 extern thunk ErrCardForLVApp_handler;
