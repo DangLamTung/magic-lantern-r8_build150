@@ -105,6 +105,45 @@ void LoadCalendarFromRTC(struct tm *tm)
     _LoadCalendarFromRTC(tm, 0, 0, 16);
 }
 
+/* Exposure and white balance of the latest live view frame, from the results
+ * Canon keeps per frame.  Without a published result the getters return
+ * defaults, so check first. */
+#define IMG_RESULT_AE_FRAME 0x11
+#define IMG_RESULT_WB_GAIN  0x16
+extern int img_result_can_read(int kind);
+extern const int16_t *img_result_ae_frame(uint32_t frame);
+extern const uint32_t *img_result_wb_gain(uint32_t frame);
+
+int lens_get_live_iso(void)
+{
+    if (!lv || !img_result_can_read(IMG_RESULT_AE_FRAME)) return 0;
+    const int16_t *ae = img_result_ae_frame(0);
+    if (!ae) return 0;
+
+    /* +0x14: Sv in 1/768 stop; Canon prints 3.125 * 2^(Sv/768) (0xe0463ad0) */
+    int sv = ae[0x14 / 2];
+    if (sv < 4 * 768 || sv > 18 * 768) return 0;        /* ISO 50 .. 819200 */
+    return (int) roundf(3.125f * powf(2.0f, sv / 768.0f));
+}
+
+int lens_get_live_wb_gains(uint32_t *r, uint32_t *g, uint32_t *b)
+{
+    if (!lv || !img_result_can_read(IMG_RESULT_WB_GAIN)) return 0;
+    const uint32_t *gain = img_result_wb_gain(0);
+    if (!gain) return 0;
+
+    uint32_t rggb[4];
+    memcpy(rggb, gain, sizeof(rggb));
+    for (int i = 0; i < 4; i++)
+    {
+        if (rggb[i] < 256 || rggb[i] > 16384) return 0; /* 1024 = 1.0 */
+    }
+    *r = rggb[0];
+    *g = (rggb[1] + rggb[2]) / 2;
+    *b = rggb[3];
+    return 1;
+}
+
 int get_task_info_by_id(int unknown_flag, int task_id, void *task_attr)
 {
     // task_id is something like two u16s concatenated.  The flag argument,
