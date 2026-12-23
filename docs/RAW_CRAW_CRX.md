@@ -78,7 +78,8 @@ The R8 exposes exactly four readouts to the RAW path; **there is no 2×2 binning
   | 6 | 14-bit CRX | recorded and decoded on the body (with the old writer) |
   | 7 | 12-bit CRX | 12-bit sensor stream, lossless CRX; recorded and decoded at 1080p, 1440p and 3520×1980 |
   | 8 | 10-bit CRX | 10-bit sensor stream, lossless CRX; recorded and decoded at 1080p |
-  | 9 | 12-bit C-RAW lossy | 12-bit sensor stream, Canon's lossy CRX (codec 13, encoder id 22), the one the R6 port uses for `.CRM`; **not tested on the body** |
+  | 9 | 12-bit C-RAW MLV | 12-bit sensor stream, Canon's lossy CRX (codec 13, encoder id 22), the one the R6 port uses for `.CRM`; **not tested on the body** |
+  | 10 | 12-bit C-RAW CRM | the same frames in a `.CRM` file, see section 4; **not tested on the body** |
 
 - `raw.video.enabled` is not persisted across reboots on R8: enable `RAW video` from the ML
   `Movie` menu each session (`RAW video ON`).
@@ -112,7 +113,36 @@ The R8 exposes exactly four readouts to the RAW path; **there is no 2×2 binning
   apply a C-Log/look LUT in post only if you want one).
 - **No ROM/flash modification**: only the one encoder-init word is touched at runtime.
 
-## 4. Measured results (real EOS R8 1.5.0)
+## 4. `.CRM` files (Cinema RAW Light)
+
+With data format 10 the clip is a `.CRM` instead of an MLV. The container comes from the EOS R6 port; the
+frames are the ones of data format 9, unchanged.
+
+- **Layout**: 16 MiB header region (metadata, preview, tables), then frames and sound on 512-byte sectors. A
+  frame is its number (4 bytes, big-endian), 4 zero bytes, 34,836 bytes of Canon metadata (CTMD), and the CRX
+  data at +34,848. The CMP1 main header is stored once, in the file header.
+- **The header is written when the clip ends.** Until then the region is empty: after a crash or a pulled
+  battery the file cannot be opened.
+- **Copying**: the encoder's chunks must follow each other without gaps, so EDMAC copies to addresses that are only
+  multiples of 8 (all chunks of a 14-bit R8 clip were). That is tested with a full compare on one LiveView frame
+  before each clip; if it fails, the CPU copies the frames and the log says so.
+- **Lost frames** are replaced by showing the previous one again, so picture and sound keep the same length. The
+  message after REC and the log give the number.
+- **Sound** (*Sound in MLV* ON): 48 kHz, 16 bit, big-endian, aligned to the first frame in steps of 1/8 ms.
+- **4 GB limit** (FAT32 cards) and 100,000 frames: the clip continues in a new file. With sound, the new file can
+  start with silence, for as long as the sound was ahead of the picture.
+- **Refused**: codec 13 not giving a 64-byte `FF10` header, frame rates other than 23.976, 24, 25 and 29.97, card
+  spanning, pre-record, rec trigger.
+- **Metadata**: size, rate, date, ISO, shutter, aperture, focal length and lens are the clip's. Camera model, colour
+  matrices and white balance are still those of the R6/R5 template. With Auto ISO on a core without
+  `lens_get_live_iso`, the ISO is the template's too.
+- The camera cannot play these files.
+
+`tools/host_tests/test_crm.c` writes files with lost frames, early and late sound and a split, and reads them back
+through their own tables. The header is byte-identical to the one of the unchanged R6 writer for the same frames.
+Not known until a clip exists: whether codec 13 works on the R8, and whether Premiere or Resolve accept its frames.
+
+## 5. Measured results (real EOS R8 1.5.0)
 
 | Configuration | Frames / duration | Bytes/frame | bpp | Notes |
 |---|---|---|---|---|
@@ -127,7 +157,7 @@ expect: [CRAW_WRITE_NOTES.md](CRAW_WRITE_NOTES.md).
 50/60p RAW/C-RAW is refused: Canon's `SensorDriverState` asserts at 50p when the raw path is
 live (`CRASH01.LOG`, row 6 = 4K 50/60p family). Use 24/25/30p for RAW/C-RAW.
 
-## 5. Post-processing & decode
+## 6. Post-processing & decode
 
 - **Decode**: `MLV` + `CRXV` frames decode with the LibRaw-based `crxdec` tool in the companion
   research tree (`analysis/craw_hw/M13-2346_dng/`); `tools/crx_pack.py` can inspect/repack the
@@ -138,7 +168,7 @@ live (`CRASH01.LOG`, row 6 = 4K 50/60p family). Use 24/25/30p for RAW/C-RAW.
   (`linear_to_clog3.cube`, `linear_to_clog2.cube`, `clog3_to_clog2.cube`).
 - The crop window is centred in the readout's active area.
 
-## 6. Open items
+## 7. Open items
 
 - 1920×1080 10-bit, panning over vertical lines: torn before the sensor wait, not recorded since.
 - 1920×1080 12-bit for 3 minutes; 24p and 30p.
@@ -146,13 +176,17 @@ live (`CRASH01.LOG`, row 6 = 4K 50/60p family). Use 24/25/30p for RAW/C-RAW.
 - 6016×2516 12-bit, 6016×3400 with the new writer.
 - 1920×1080 in the binned readouts (3×3, 3×6).
 
-## 7. Sources in the tree
+## 8. Sources in the tree
 
 - [`modules/raw_video/mlv_lite/mlv_lite.c`](../modules/raw_video/mlv_lite/mlv_lite.c) — readout,
   cropping, slots, writer.
 - [`modules/raw_video/mlv_lite/craw_crx.c`](../modules/raw_video/mlv_lite/craw_crx.c) —
   CRX encoder stage (start/encode/release).
 - [`modules/raw_video/mlv_lite/crx_size.h`](../modules/raw_video/mlv_lite/crx_size.h) — the fixed CRX sizes.
+- [`modules/raw_video/mlv_lite/crm_rec.c`](../modules/raw_video/mlv_lite/crm_rec.c) — `.CRM` recording. The files
+  in `crm/` are from `modules/crmraw` of
+  [simoneluconi/magiclantern-eosr](https://github.com/simoneluconi/magiclantern-eosr) (d0727d5), a port of Lucian
+  Paraian's EOS R6 CRM recorder (GPL); only `crm_writer.h` is changed.
 - [`modules/raw_video/mlv_lite/craw_crx.h`](../modules/raw_video/mlv_lite/craw_crx.h) — CRXV layout.
 - The encoder calls follow the EOS R port by riz
   ([magiclantern-eosr](https://github.com/rizmarino/magiclantern-eosr), `src/crxtest_r.c`); the R8
