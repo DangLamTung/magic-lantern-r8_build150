@@ -67,7 +67,9 @@ the 32 available MMU pages, five copied record tables, and a few RAM words.
 - Switches only while LiveView is off (Canon MENU) and nothing is recording.
 - All or nothing: one stock word that differs, for example because `ogate` is
   active, cancels the whole change and restores what was already written.
-- Leaving 4K 24/25p turns it off at the next point where LiveView is off.
+- Choosing another movie mode in Canon's menu turns it off while the menu is
+  still open. Moving the switch to photo turns it off the next time LiveView
+  stops, so turn it off by hand first.
 - REC is refused, with a message, in 8-bit, in a wrong mode, or if the buffers
   are not in place.
 
@@ -80,6 +82,11 @@ asserts on it (item 2 above). Copy the clips to a computer.
   HEVC rows, but this model does not offer them.
 - PostDevelop line width: 2976 pixels per pipe; Canon's largest is 2742 in and
   1920 out. [U]
+- Encoder mode mix. Motion estimation follows the width and runs in its 8K mode
+  (16 x 8 reduction; the buffers match it [V]), while QP control follows the
+  height and stays in 4K mode, with one tile. Canon's parameter check accepts
+  this (`0xE08E92E2`: width up to 8192, one tile below 4320 rows) [V], but no
+  Canon movie mode uses it. The Open Gate stripes came from the opposite mix.
 - Develop speed: 20.2 Mpixel per frame; Canon's largest output is 16.9. [U]
 - How LiveView looks and whether AF keeps working. [U]
 - Per-record values in table `0xE22CEE00`, left at their 4K setting. [U]
@@ -91,7 +98,9 @@ A freeze is possible at the first LiveView or the first REC.
 Use a card without important files, and load no other test module. Turn Open Gate
 and RAW video off.
 
-1. Canon: movie mode, 4K 25p, IPB, no crop, Digital IS off, Canon Log or HDR PQ on.
+1. Canon: movie mode, 4K 25p, IPB, no crop, movie standby in high resolution,
+   Digital IS off, Canon Log or HDR PQ on, and all lens aberration correction off
+   (it made PostDevelop take 18.5 ms instead of 4 ms at 3840x2560).
 2. Turn on *Movie > 6K 10-bit MP4*, then press Canon MENU and wait for
    "6K ready: 5952x2176".
 3. Return to LiveView for 10 seconds. If the picture is broken or frozen, pull

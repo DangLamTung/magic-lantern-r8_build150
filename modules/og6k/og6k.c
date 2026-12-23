@@ -385,13 +385,19 @@ static const uint8_t *movie_param(void)
     return is_ram(p) ? (const uint8_t *)(p + 0x1CC) : NULL;
 }
 
-static int mode_ok(void)
+/* What is wrong with the current movie mode, or NULL. */
+static const char *mode_problem(void)
 {
 #ifdef OG6K_SELFTEST
-    return 1;       /* QEMU load test: apply and remove without a movie mode */
+    return NULL;    /* QEMU load test: apply and remove without a movie mode */
 #endif
-    return is_movie_mode() && video_mode_crop == 0 && video_mode_uhd
-        && video_mode_fps >= 23 && video_mode_fps <= 25;
+    if (!is_movie_mode() || video_mode_crop || !video_mode_uhd
+        || video_mode_fps < 23 || video_mode_fps > 25)
+        return "needs movie mode, 4K 24/25p, no crop";
+    /* LiveView would run another readout and switch to 4K only on REC. */
+    if (video_mode_standby_low_res)
+        return "set movie standby to high resolution";
+    return NULL;
 }
 
 static void log_state(const char *when)
@@ -467,9 +473,13 @@ static void turn_on(void)
     NotifyBox(3000, "6K ready: %dx%d", OG6K_W, OG6K_H);
 }
 
+#define TICK_MS     100
+#define SAFE_TICKS  10      /* LiveView has been off for a second */
+
 static void og6k_tick(void)
 {
     static int safe_ticks, was_rec;
+    const char *problem = mode_problem();
 
     if (RECORDING != was_rec)
     {
@@ -480,16 +490,20 @@ static void og6k_tick(void)
     safe_ticks = safe_point() ? safe_ticks + 1 : 0;
 
     /* No other mode may run on the changed 4K path. A new movie mode is chosen in
-     * Canon's menu, so this normally undoes everything before LiveView is back. */
-    if (state == ST_ON && !mode_ok())
+     * Canon's menu, where LiveView is off: undo everything there at once, before
+     * the user can leave the menu. */
+    if (state == ST_ON && problem)
     {
+        if (want)
+            NotifyBox(3000, "6K off: %s", problem);
         want = 0;
-        NotifyBox(3000, "6K off: needs 4K 24/25p, no crop");
+        if (safe_ticks >= 2)
+            turn_off();
     }
 
-    if (safe_ticks >= 2)
+    if (safe_ticks >= SAFE_TICKS)
     {
-        if (want && state == ST_OFF && mode_ok())
+        if (want && state == ST_OFF && !problem)
             turn_on();
         else if (!want && state == ST_FAILED)
             state = ST_OFF;
@@ -513,12 +527,12 @@ static void og6k_task(void *unused)
     msleep(5000);       /* leave Canon's boot alone */
 #ifdef OG6K_SELFTEST
     int i;
-    for (want = 1, i = 0; i < 6; i++)
+    for (want = 1, i = 0; i < SAFE_TICKS + 2; i++)
         og6k_tick();
     for (i = 0; i < ROM_WORDS && state == ST_ON; i++)
         if (i < COUNT(og6k_rom) && rd32(og6k_rom[i].addr) != og6k_rom[i].val)
             LOG("SELFTEST: %x reads %x", og6k_rom[i].addr, rd32(og6k_rom[i].addr));
-    for (want = 0, i = 0; i < 6; i++)
+    for (want = 0, i = 0; i < SAFE_TICKS + 2; i++)
         og6k_tick();
     for (i = 0; i < COUNT(og6k_rom); i++)
         if (rd32(og6k_rom[i].addr) != og6k_rom[i].stock)
@@ -529,7 +543,7 @@ static void og6k_task(void *unused)
     while (!stop)
     {
         og6k_tick();
-        msleep(500);
+        msleep(TICK_MS);
     }
     running = 0;
 }
@@ -542,14 +556,15 @@ static unsigned int og6k_keypress(unsigned int ctx)
 {
     struct event *ev = (struct event *)ctx;
     const uint8_t *mp = movie_param();
-    const char *no = NULL;
+    const char *no;
 
     if (state == ST_OFF || state == ST_FAILED || !ev || ev->param != BGMT_REC || RECORDING)
         return 1;
+    no = mode_problem();
     if (state == ST_STUCK)
         no = "restart the camera first";
-    else if (!mode_ok())
-        no = "set 4K 24/25p, no crop";
+    else if (no)
+        ;
     else if (mp && mp[0xE] == 8)
         no = "set Canon Log or HDR PQ (10-bit)";
     else if (!mnav_ready() || live_apply())
@@ -568,8 +583,8 @@ static MENU_UPDATE_FUNC(og6k_update)
         MENU_SET_WARNING(MENU_WARN_NOT_WORKING, "Could not be removed, restart the camera.");
     else if (state == ST_FAILED)
         MENU_SET_WARNING(MENU_WARN_NOT_WORKING, "Refused: %s. See OG6K.LOG.", why);
-    else if (want && !mode_ok())
-        MENU_SET_WARNING(MENU_WARN_NOT_WORKING, "Needs movie mode, 4K 24/25p, no crop.");
+    else if (want && mode_problem())
+        MENU_SET_WARNING(MENU_WARN_NOT_WORKING, "6K %s.", mode_problem());
     else if (want != (state == ST_ON))
         MENU_SET_WARNING(MENU_WARN_INFO, "Press Canon MENU and wait 2 s to switch.");
 }
@@ -581,7 +596,7 @@ static struct menu_entry og6k_menu[] = {
         .update = og6k_update,
         .max    = 1,
         .help   = "EXPERIMENT: 5952x2176 HEVC 24/25p. Always OFF after power on.",
-        .help2  = "Canon Log or HDR PQ on, IPB, Digital IS off. Open Gate must be off.",
+        .help2  = "Canon Log/HDR PQ on, IPB. Digital IS, lens correction, Open Gate off.",
     },
 };
 
