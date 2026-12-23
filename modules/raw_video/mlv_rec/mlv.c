@@ -31,6 +31,10 @@
 #include "mlv.h"
 #include "../../trace/trace.h"
 
+/* only in cores that can read them */
+extern WEAK_FUNC(ret_0) int lens_get_live_iso(void);
+extern WEAK_FUNC(ret_0) int lens_get_live_wb_gains(uint32_t *r, uint32_t *g, uint32_t *b);
+
 extern uint32_t raw_rec_trace_ctx;
 
 extern uint64_t get_us_clock();
@@ -75,6 +79,15 @@ void mlv_fill_wbal(mlv_wbal_hdr_t *hdr, uint64_t start_timestamp)
     hdr->wbgain_r = lens_info.WBGain_R;
     hdr->wbgain_g = lens_info.WBGain_G;
     hdr->wbgain_b = lens_info.WBGain_B;
+
+    uint32_t r = 0, g = 0, b = 0;
+    if (lens_get_live_wb_gains(&r, &g, &b))
+    {
+        /* this block holds the raw colour of a neutral, not the multipliers */
+        hdr->wbgain_r = 1024 * 1024 / r;
+        hdr->wbgain_g = 1024 * 1024 / g;
+        hdr->wbgain_b = 1024 * 1024 / b;
+    }
     hdr->wbs_gm = lens_info.wbs_gm;
     hdr->wbs_ba = lens_info.wbs_ba;
 }
@@ -107,6 +120,12 @@ void mlv_fill_expo(mlv_expo_hdr_t *hdr, uint64_t start_timestamp)
     {
         hdr->isoMode = 1;
         hdr->isoValue = lens_info.iso_auto;
+
+        int live_iso = lens_get_live_iso();
+        if (live_iso)
+        {
+            hdr->isoValue = live_iso;
+        }
     }
     else
     {
@@ -130,6 +149,13 @@ void mlv_fill_rtci(mlv_rtci_hdr_t *hdr, uint64_t start_timestamp)
 
     /* get calendar time from real time clock */
     LoadCalendarFromRTC(&now);
+
+    /* newer cameras return the full year and month 1-12 */
+    if (now.tm_year >= 1900)
+    {
+        now.tm_year -= 1900;
+        now.tm_mon -= 1;
+    }
 
     hdr->tm_sec = now.tm_sec;
     hdr->tm_min = now.tm_min;
