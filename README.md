@@ -203,6 +203,10 @@ Clip data (`ffprobe`, hashes) for stock 4K50 10-bit, Open Gate 10-bit 50p and th
 
 `gyro_probe` (menu `Gyro`) records the camera's own gyro (2 kHz) and accelerometer (about 330 Hz) while Canon records video.
 
+![Open Gate clip before and after stabilisation with the gyro log](docs/img/gyroflow_og25p.webp)
+
+*Top: original. Bottom: stabilised with the gyro log, same crop. Handheld, Open Gate 3840×2560 25p 10-bit, 1/50, EF 40mm. The correction comes from Gyroflow's own core; the gyro file was made on a computer by the module's code from the camera's log. [MP4, 4.5 s](docs/img/gyroflow_og25p.mp4)*
+
 | Recording | File next to the clip | Aligned to the video? |
 |---|---|---|
 | **Open Gate** `3840×2560` 25p, 8 or 10-bit, Digital IS OFF, fixed shutter | `MVI_xxxx.GCSV` | Yes, checked against the picture at 1/50 |
