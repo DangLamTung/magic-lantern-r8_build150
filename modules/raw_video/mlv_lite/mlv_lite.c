@@ -4859,34 +4859,32 @@ int crm_next_file(FILE **pf)
 static REQUIRES(RawRecTask)
 int64_t crm_write(FILE **pf, void *ptr, int dram_ch, int size, int is_sound)
 {
+    /* Canon's write stops at this size on the R8, with part of the data written (M24-1216,
+     * M24-1341). So don't run into it, start the next file before. */
     const int64_t max_size = 0xFFFFFFFF;
     int64_t reserve = is_sound ? 0 : 1024 * 1024;       /* sound that comes before the next frames */
 
     if (!*pf) return CRM_FAILED;
 
-    for (int attempt = 0; attempt < 2; attempt++)
+    if (written_chunk[0] + size + reserve > max_size || (!is_sound && crm_rec_full()))
     {
-        if ((file_size_limit && written_chunk[0] + size + reserve > max_size) || (!is_sound && crm_rec_full()))
+        if (is_sound) return CRM_LATER;
+        if (!crm_next_file(pf))
         {
-            if (is_sound) return CRM_LATER;
-            if (attempt || !crm_next_file(pf)) break;
+            DBG_REASON("next file could not be started (card full?)");
+            writing_queue_head = writing_queue_tail;
+            return CRM_FAILED;
         }
-
-        int64_t offset = written_chunk[0];
-        if (write_buffer(*pf, ptr, dram_ch, size) == size)
-        {
-            written_chunk[0] += size;
-            written_total[0] += size;
-            return offset;
-        }
-
-        if (offset + size + reserve <= max_size)
-        {
-            DBG_REASON("write error (card full?)");
-            break;
-        }
-        file_size_limit = 1;        /* FAT32: try again in a new file */
     }
+
+    int64_t offset = written_chunk[0];
+    if (write_buffer(*pf, ptr, dram_ch, size) == size)
+    {
+        written_chunk[0] += size;
+        written_total[0] += size;
+        return offset;
+    }
+    DBG_REASON("write error (card full?)");
 
     writing_queue_head = writing_queue_tail;    /* give up on the remaining frames */
     return CRM_FAILED;

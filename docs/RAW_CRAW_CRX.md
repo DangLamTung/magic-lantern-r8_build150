@@ -125,13 +125,17 @@ The R8 exposes exactly four readouts to the RAW path; **there is no 2×2 binning
   `WRITE` with size and time. If the picture freezes, a photo of them tells where. If no frame comes out for 2.5 s the
   clip is ended, with a header for the frames already in memory. The clip log has the write speed per 5 s.
   `RAW debug > CRX status on LCD` turns the drawing off.
-- **Autofocus stops during long clips (open, 2026-12-24)**: in two clips (`M24-1216`, 3840x2560, 111 s; `M24-1219`,
-  3840x2160, 103 s) no frame was lost, but the focus did not move any more after 32-79 s and 18-67 s, and after the second
-  one the camera did not respond. In `M24-1115` (3520x1980, 76 s) the focus still moved at the end. Cause not known.
-  One possible cause: Canon's auto power off kept counting, because `powersave_prohibit()` does nothing on the R8 (the property
-  is not in the write list). The module now sends the request itself (`0x80030024` = 2, after the clip 1, the values of
-  Canon's GUI at `0xE08272AC`). The clip log says per 5 s how often the lens moved, when the last button event came,
-  when the display went off, and whether REC or LiveView ended the clip. **Not tested on the body yet.**
+- **Autofocus stopped in two long clips (2026-12-24)**: in `M24-1216` (3840x2560, 111 s) and `M24-1219` (3840x2160,
+  103 s) no frame was lost, but the focus did not move any more after 32-79 s and 18-67 s, and after the second one the camera
+  did not respond. The next build sends the request against auto power off itself, because `powersave_prohibit()` does
+  nothing on the R8 (the property is not in the write list): `0x80030024` = 2, after the clip 1, the values of Canon's GUI at
+  `0xE08272AC`. With it, and with `CRX status on LCD` off, the lens still moved at 117 s of 118 (`M24-1338`,
+  3840x2160) and at 78 s of 87 (`M24-1341`, 6016x2516), and the camera stayed usable. Which of the two changes
+  made the difference is not known. The clip log says per 5 s how often the lens moved, when the last button event
+  came, when the display went off, and what ended the clip.
+- **6016x2516, 25p, on the body** (`M24-1341`): 2,186 frames in 87 s, none lost by the encoder. The rate follows the scene:
+  40-48 MiB/s for a dark table, 82 MiB/s for 10 s of a screen full of text; the card took 47 MiB/s. The clip ended
+  at 4 GB because of an error in the module, not because of the card.
 - **Lossless means lossless**: in all 15 CRX clips recorded so far the headers say codec profile without wavelet
   (0 levels) and without rounding (0 bits in all four planes), at 14, 12 and 10 bits. The decoder then gives back exactly
   the numbers that went in. What 12 and 10 bits drop (2 and 4 low bits) is dropped by the sensor DMA, before CRX.
@@ -177,7 +181,8 @@ frames are 12-bit, compressed with codec 13.
 - **Lost frames** are replaced by showing the previous one again, so picture and sound keep the same length. The
   message after REC and the log give the number.
 - **Sound** (*Sound in MLV* ON): 48 kHz, 16 bit, big-endian, aligned to the first frame in steps of 1/8 ms.
-- **4 GB limit** (FAT32 cards) and 100,000 frames: the clip continues in a new file. With sound, the new file can
+- **4 GB limit** and 100,000 frames: the clip continues in a new file, started before the limit is reached. Canon's write
+  also stops at 4,294,967,295 bytes on the 64 GB test card. (Before, the clip ended there: `M24-1216`, `M24-1341`.) With sound, the new file can
   start with silence, for as long as the sound was ahead of the picture.
 - **Refused**: a squeezed readout (3×6, *Standby low res* ON), codec 13 not giving a 64-byte `FF10` header, frame rates other than 23.976, 24, 25 and 29.97, card
   spanning, pre-record, rec trigger.
