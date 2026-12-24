@@ -88,6 +88,9 @@ Memory layout and known issues: [OPEN_GATE.md](OPEN_GATE.md).
 | `img/gyroflow_og25p.mp4` | `MVI_7839.MP4`, frames 0-111 | full frame, faces blurred, contrast raised, original left and stabilised right, 1920×684, 25p, H.264, no sound | `18661dd53559043d9ddb2141bba11afe34aac7d183f599b1cebe6acc7e521f2e` |
 | `img/gyroflow_og25p.webp` | `MVI_7839.MP4`, frames 0-111 | full frame, faces blurred, contrast raised, original left and stabilised right, 1200×428, 12.5p, no sound | `4852f23d4deae705febff7c68b8a9fb17f0231d79bb3193c4349ef26eeab4cd2` |
 | `img/site_hero.jpg` | `M24-1750.CRM` frame 129, from `crm_6k_lantern.jpg` | web page: cropped to 2.39:1 | `5fbf7b49cf929849487efeab271e68f8210ccedbcef9ac062d78fbf1a03996e4` |
+| `img/site_tree_0ev.jpg` | `M24-1752.CRM` frame 0 | web page: whole frame, not brightened, not denoised, faces blurred, 2400 px | `8f674a787203fa11fcaea3f29024956072043d29d1fb35052b109a40c0382dc4` |
+| `img/site_lantern_0ev.jpg` | `M24-1750.CRM` frame 129 | web page: whole frame, not brightened, not denoised, 2400 px | `f7909a351b66172083b8e625d0c4b050505ec1c21def337b0704389604699219` |
+| `img/site_lantern_3ev.jpg` | `M24-1750.CRM` frame 129 | web page: whole frame, +3 EV, denoised, 2400 px | `defc36aa10a64a2e275db148aafda5a04fb8b4ce11847ea7ce89d163f9c12fbf` |
 | `img/site_open_gate.jpg` | `MVI_7734.MP4` at 8.0 s, from `og_4k50_3x2.jpg` | web page: without the recording data, 1800×1200 | `4e1d23656993174f039a8f7fcf6c605dc79d026d3b393d88054b514723f4b3b2` |
 | `img/site_gyro_poster.jpg` | `gyroflow_og25p.mp4` | web page: still of the video | `8c82d38a2a1635160c86174f01f9da3dbbfb64f3de1fb12821c3296e2410f4fe` |
 | `img/film_ektar100.jpg` | EOS 6D, `samples/dalat/07-yellow-flowers.jpg` in the XPan-Digital-Canon-6D repository | web page: preview computed with the 17³ colour table made for the R8 recipe (Ektar 100), not an R8 photo | `2945a7e82d7a426cf092c4da422d01c97c04b9c0c23579686a04224325ad9144` |

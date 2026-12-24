@@ -148,14 +148,42 @@
         card, which writes 44 to 52 MB/s in the camera; faster cards are not tested yet.
       </p>
 
-      <figure class="photo-card" style="margin-top:20px">
-        <img src="img/crm_6k_tree.jpg" width="2400" height="1356" loading="lazy"
-          alt="A Christmas tree with gold ornaments, presents and a reindeer made of lights, one whole 6K RAW frame" data-zoom>
+      <h3 style="margin-top:40px">What the RAW holds in the dark</h3>
+      <div class="filter-bar" id="ev-picker" aria-label="Choose the frame">
+        <button class="filter-btn active" type="button" data-ev="tree" aria-pressed="true">Christmas tree</button>
+        <button class="filter-btn" type="button" data-ev="lantern" aria-pressed="false">Lantern</button>
+      </div>
+      <figure class="photo-card" id="ev-tree">
+        <div class="ba">
+          <img src="img/crm_6k_tree.jpg" width="2400" height="1356" loading="lazy"
+            alt="A Christmas tree with gold ornaments, presents and a reindeer made of lights, one whole 6K RAW frame, brightened">
+          <img class="ba-before" src="img/site_tree_0ev.jpg" width="2400" height="1356" loading="lazy" alt="The same frame as recorded, almost black">
+          <span class="ba-tag">As recorded</span><span class="ba-tag right">+3.6 EV, denoised</span>
+          <span class="ba-line"></span>
+          <input type="range" min="0" max="100" value="50" step="0.5" aria-label="Christmas tree: move between as recorded and brightened">
+        </div>
         <figcaption class="photo-cap">
-          <span><b>One whole 6016×3400 frame</b> · 1/45, f/2.8, EF 40mm f/2.8 STM, brightened 3.6 stops and denoised on a computer, faces blurred · <a class="link" href="img/crm_6k_tree_6016.jpg">open at full size (3.4 MB)</a></span>
+          <span><b>One whole 6016×3400 frame</b> · 1/45, f/2.8, EF 40mm f/2.8 STM, edited on a computer, faces blurred · <a class="link" href="img/crm_6k_tree_6016.jpg">open the bright one at full size (3.1 MB)</a></span>
           <code>M24-1752.CRM</code>
         </figcaption>
       </figure>
+      <figure class="photo-card hidden" id="ev-lantern">
+        <div class="ba">
+          <img src="img/site_lantern_3ev.jpg" width="2400" height="1356" loading="lazy" alt="Red Christmas lantern with a snowy toy village inside, one whole 6K RAW frame, brightened">
+          <img class="ba-before" src="img/site_lantern_0ev.jpg" width="2400" height="1356" loading="lazy" alt="The same frame as recorded, dark around the lantern">
+          <span class="ba-tag">As recorded</span><span class="ba-tag right">+3 EV, denoised</span>
+          <span class="ba-line"></span>
+          <input type="range" min="0" max="100" value="50" step="0.5" aria-label="Lantern: move between as recorded and brightened">
+        </div>
+        <figcaption class="photo-cap">
+          <span><b>One whole 6016×3400 frame</b> · 1/45, f/2.8, EF 40mm f/2.8 STM, edited on a computer</span>
+          <code>M24-1750.CRM</code>
+        </figcaption>
+      </figure>
+      <p class="table-note">
+        Drag the line. With Canon Log on, the camera exposes darker to protect the lights, and RAW keeps the picture that way.
+      </p>
+
       <figure class="photo-card" style="margin-top:20px">
         <img src="img/crm_6k_crop_map.jpg" width="2424" height="1863" loading="lazy"
           alt="Both 6K frames inside the 3:2 sensor area, with boxes that mark the 2.39:1 picture at the top of this page and a 100% detail of the tree" data-zoom>
@@ -421,6 +449,17 @@
     const press = (bar, btn) => bar.querySelectorAll('button').forEach(b => {
       b.classList.toggle('active', b === btn);
       b.setAttribute('aria-pressed', b === btn);
+    });
+
+    document.querySelectorAll('.ba input').forEach(r =>
+      r.addEventListener('input', () => r.parentElement.style.setProperty('--x', r.value + '%')));
+
+    const evBar = document.getElementById('ev-picker');
+    evBar.addEventListener('click', e => {
+      const btn = e.target.closest('button');
+      if (!btn) return;
+      press(evBar, btn);
+      ['tree', 'lantern'].forEach(k => document.getElementById('ev-' + k).classList.toggle('hidden', k !== btn.dataset.ev));
     });
 
     const ratios = document.getElementById('ratio-picker');
