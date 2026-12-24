@@ -4963,9 +4963,14 @@ int crm_next_file(FILE **pf)
 {
     char first[FIO_MAX_PATH_LENGTH];
 
-    /* the sound of the last frames; the next file starts with the sound of its first frame */
+    /* The sound of the last frames; the next file starts with the sound of its first frame.
+     * Canon delivers it in blocks of half a second: wait for the block with the end. */
     int more;
-    while (crm_audio_write(pf, &more, CRM_SOUND_FILE) && more);
+    for (int ms = 0; ms < 1500 && audio_active && !crm_rec_sound_complete(); ms += more ? 0 : 20)
+    {
+        if (!crm_audio_write(pf, &more, CRM_SOUND_FILE)) break;
+        if (!more) msleep(20);
+    }
 
     crm_close_file(pf);
 
