@@ -1,0 +1,429 @@
+<!doctype html>
+<html lang="en">
+
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Magic Lantern R8 — 6K RAW and Open Gate for Canon EOS R8</title>
+  <meta name="description"
+    content="Magic Lantern port for the Canon EOS R8, firmware 1.5.0: 12-bit RAW video up to 6016×3400, 3:2 Open Gate 4K, gyro log for Gyroflow, native 65:24 XPan stills and film simulation.">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link
+    href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap"
+    rel="stylesheet">
+  <link rel="stylesheet" href="style.css">
+</head>
+
+<body>
+
+  <header>
+    <div class="wrap top">
+      <a class="identity" href="index.html"><span class="mark"></span>Magic Lantern R8</a>
+      <nav class="nav-links" aria-label="sections">
+        <a href="#raw">RAW</a>
+        <a href="#open-gate">Open Gate</a>
+        <a href="#gyro">Gyroflow</a>
+        <a href="#xpan">XPan</a>
+        <a href="#camera-ui">Film Shelf</a>
+        <a href="install.html">Install</a>
+      </nav>
+      <a class="gh-pill" href="https://github.com/DangLamTung/magic-lantern-r8_build150">GitHub →</a>
+    </div>
+  </header>
+
+  <section class="hero">
+    <div class="wrap">
+      <div class="hero-top">
+        <div>
+          <p class="eyebrow">Canon EOS R8 · DIGIC X · Firmware 1.5.0</p>
+          <h1>6K RAW and Open Gate,<br><em>on a Canon EOS R8.</em></h1>
+        </div>
+        <div class="hero-copy">
+          <p class="summary">
+            A Magic Lantern port that records <b>12-bit RAW up to 6016×3400</b> to the SD card,
+            opens the sensor to <b>3:2 in 4K</b>, logs the gyro for Gyroflow, and shoots
+            <b>65:24 XPan</b> stills straight from Canon's own JPEG encoder.
+          </p>
+          <div class="hero-actions">
+            <a class="btn btn-primary" href="install.html">Install guide →</a>
+            <a class="btn btn-ghost" href="https://www.youtube.com/@lamtungang8749/videos">Demo videos</a>
+            <a class="btn btn-ghost" href="https://github.com/DangLamTung/magic-lantern-r8_build150">Source code</a>
+          </div>
+        </div>
+      </div>
+
+      <figure class="film-strip" style="margin:0">
+        <div class="sprockets">
+          <span class="edge-code">6016 × 3400</span>
+          <span class="sprocket-bar"></span>
+          <span class="edge-code">12-BIT CRM · 25P</span>
+        </div>
+        <div class="film-frame">
+          <img src="img/site_hero.jpg" width="2400" height="1004"
+            alt="Red Christmas lantern with a snowy toy village inside, one frame of a 6K RAW clip" data-zoom>
+        </div>
+        <div class="sprockets">
+          <span class="edge-code">CANON EOS R8</span>
+          <span class="sprocket-bar"></span>
+          <span class="edge-code">EF 40MM F/2.8 STM</span>
+        </div>
+        <div class="film-meta">
+          <span><b>M24-1750.CRM</b> · one 6K frame, 1/45 f/2.8, brightened 3 stops, cropped to 2.39:1 here</span>
+          <span>Click any image to zoom</span>
+        </div>
+      </figure>
+
+      <div class="stats-grid">
+        <div class="stat-card"><div class="stat-val">6016<span>×</span>3400</div><div class="stat-lbl">12-bit RAW video, full sensor width</div></div>
+        <div class="stat-card"><div class="stat-val">142 <span>s</span></div><div class="stat-lbl">Longest 4K full-width RAW clip, no frame lost</div></div>
+        <div class="stat-card"><div class="stat-val">3840<span>×</span>2560</div><div class="stat-lbl">Open Gate, up to 50p in 10-bit HEVC</div></div>
+        <div class="stat-card"><div class="stat-val">65<span>:</span>24</div><div class="stat-lbl">XPan stills at 6000×2208, from the camera</div></div>
+      </div>
+    </div>
+  </section>
+
+  <main class="wrap">
+    <!-- ── RAW video ────────────────────────────────────────── -->
+    <section id="raw">
+      <div class="section-head">
+        <div>
+          <p class="section-kicker">RAW video</p>
+          <h2>Canon's own RAW encoder, used for video</h2>
+        </div>
+        <p class="section-sub">
+          The stock R8 has no RAW video. <code>mlv_lite</code> feeds the sensor data to CRX, the encoder
+          behind <code>.CR3</code> photos, and writes the result to the SD card.
+        </p>
+      </div>
+
+      <div class="filter-bar" id="raw-filter" aria-label="Filter recording modes">
+        <button class="filter-btn active" type="button" data-show="all" aria-pressed="true">All modes</button>
+        <button class="filter-btn" type="button" data-show="full" aria-pressed="false">Full sensor width</button>
+        <button class="filter-btn" type="button" data-show="crop" aria-pressed="false">Crop</button>
+        <button class="filter-btn" type="button" data-show="lossless" aria-pressed="false">Lossless</button>
+      </div>
+
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Mode</th>
+              <th>Resolution</th>
+              <th class="opt">Field of view</th>
+              <th>Format</th>
+              <th class="bar-cell">Longest clip so far</th>
+            </tr>
+          </thead>
+          <tbody id="raw-rows">
+            <tr data-kind="full"><th><span class="stock-name">4K full width</span></th><td class="num"><b>4016×2256</b></td><td class="opt">full width</td><td class="stock-file">12-bit lossy .CRM</td><td class="bar-cell"><div class="bar-track"><div class="bar-fill" style="width:100%"></div></div><span class="num">142 s</span></td></tr>
+            <tr data-kind="crop"><th><span class="stock-name">4K UHD</span></th><td class="num"><b>3840×2160</b></td><td class="opt">1.57× crop</td><td class="stock-file">12-bit lossy .CRM</td><td class="bar-cell"><div class="bar-track"><div class="bar-fill" style="width:83%"></div></div><span class="num">118 s</span></td></tr>
+            <tr data-kind="crop"><th><span class="stock-name">4K 3:2</span></th><td class="num"><b>3840×2560</b></td><td class="opt">1.57× crop</td><td class="stock-file">12-bit lossy .CRM</td><td class="bar-cell"><div class="bar-track"><div class="bar-fill" style="width:78%"></div></div><span class="num">111 s</span></td></tr>
+            <tr data-kind="full"><th><span class="stock-name">6K CinemaScope</span></th><td class="num"><b>6016×2516</b></td><td class="opt">full width</td><td class="stock-file">12-bit lossy .CRM</td><td class="bar-cell"><div class="bar-track"><div class="bar-fill" style="width:59%"></div></div><span class="num">84 s</span></td></tr>
+            <tr data-kind="crop lossless"><th><span class="stock-name">1440p</span></th><td class="num"><b>2560×1440</b></td><td class="opt">2.34× crop</td><td class="stock-file">12-bit lossless .MLV</td><td class="bar-cell"><div class="bar-track"><div class="bar-fill great" style="width:44%"></div></div><span class="num">62 s</span></td></tr>
+            <tr data-kind="full"><th><span class="stock-name">6K</span></th><td class="num"><b>6016×3400</b></td><td class="opt">full width</td><td class="stock-file">12-bit lossy .CRM</td><td class="bar-cell"><div class="bar-track"><div class="bar-fill" style="width:30%"></div></div><span class="num">42.8 s</span></td></tr>
+            <tr data-kind="full lossless"><th><span class="stock-name">6K CinemaScope</span></th><td class="num"><b>6016×2516</b></td><td class="opt">full width</td><td class="stock-file">10-bit lossless .MLV</td><td class="bar-cell"><div class="bar-track"><div class="bar-fill great" style="width:12%"></div></div><span class="num">16.7 s</span></td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p class="table-note">
+        All at 25p on one EOS R8, with a UHS-II card that writes 42 to 50 MiB/s in the camera. The 6K 16:9 and the
+        lossless clips ended when the camera's memory was full. The 4K full-width and 4K UHD clips were stopped by hand.
+      </p>
+
+      <div class="two-col" style="margin-top:24px">
+        <article class="highlight-card">
+          <span class="pill-tag tag-sage">Lossless · .MLV</span>
+          <h3>Every sensor value comes back</h3>
+          <p>
+            14, 12 or 10 bits. Prediction and short codes make the file smaller, and decoding gives the same
+            numbers. A 4K UHD frame takes 5.3 to 6.7 MB at 12 bits, so takes are short.
+          </p>
+        </article>
+        <article class="highlight-card">
+          <span class="pill-tag tag-amber">Lossy · .CRM</span>
+          <h3>Long takes at 0.85 to 2.2 bits per pixel</h3>
+          <p>
+            12 bits through a 3-level wavelet. Fine detail is rounded, coarse detail is kept exactly. A 4K UHD
+            frame takes about 1.3 MB. There is no fixed bitrate: noise and fine detail make files bigger.
+          </p>
+        </article>
+      </div>
+
+      <figure class="photo-card" style="margin-top:20px">
+        <img src="img/crm_6k_tree.jpg" width="2400" height="1354" loading="lazy"
+          alt="Gold ornaments and wrapped presents under a Christmas tree, part of a 6K RAW frame" data-zoom>
+        <figcaption class="photo-cap">
+          <span><b>Part of a 6016×3400 frame</b> · 1/45, f/2.8, EF 40mm f/2.8 STM, brightened 3.6 stops</span>
+          <code>M24-1752.CRM</code>
+        </figcaption>
+      </figure>
+    </section>
+
+    <!-- ── Open Gate ────────────────────────────────────────── -->
+    <section id="open-gate">
+      <div class="section-head">
+        <div>
+          <p class="section-kicker">Open Gate 4K</p>
+          <h2>3840×2560, then frame it later</h2>
+        </div>
+        <p class="section-sub">
+          <code>ogate</code> records 2560 lines instead of 2160, in Canon's normal MP4 files. Pick a ratio to
+          see what each preset keeps.
+        </p>
+      </div>
+
+      <div class="filter-bar" id="ratio-picker" aria-label="Choose an aspect ratio">
+        <button class="filter-btn active" type="button" data-h="2560" data-name="3:2 Open Gate" aria-pressed="true">3:2<span>2560</span></button>
+        <button class="filter-btn" type="button" data-h="2024" data-name="DCI 1.90:1" aria-pressed="false">1.90:1<span>2024</span></button>
+        <button class="filter-btn" type="button" data-h="1920" data-name="Univisium 2.00:1" aria-pressed="false">2.00:1<span>1920</span></button>
+        <button class="filter-btn" type="button" data-h="1608" data-name="CinemaScope 2.39:1" aria-pressed="false">2.39:1<span>1608</span></button>
+        <button class="filter-btn" type="button" data-h="1424" data-name="XPan video 2.70:1" aria-pressed="false">2.70:1<span>1424</span></button>
+      </div>
+
+      <figure class="photo-card">
+        <div class="gate" id="gate">
+          <img src="img/site_open_gate.jpg" width="1800" height="1200" loading="lazy"
+            alt="Blue and white Gundam model, frame from a 3:2 Open Gate clip">
+          <i class="gate-bar"></i><i class="gate-bar bottom"></i>
+        </div>
+        <figcaption class="photo-cap">
+          <span aria-live="polite"><b id="gate-name">3:2 Open Gate</b> · <span id="gate-size">3840×2560</span></span>
+          <code>MVI_7734 · 50p · H.264 8-bit · 222 Mbit/s</code>
+        </figcaption>
+      </figure>
+
+      <div class="table-wrap" style="margin-top:20px">
+        <table>
+          <thead>
+            <tr><th>3:2 on the camera</th><th>Codec</th><th>Longest clip so far</th><th>Bitrate</th></tr>
+          </thead>
+          <tbody>
+            <tr><th><span class="stock-name">50p, 10-bit</span></th><td class="stock-file">HEVC 4:2:2, C-Log3</td><td class="num"><b>102.72 s</b></td><td class="num">323 Mbit/s</td></tr>
+            <tr><th><span class="stock-name">50p, 8-bit</span></th><td class="stock-file">H.264</td><td class="num"><b>13.68 s</b></td><td class="num">up to 222 Mbit/s</td></tr>
+            <tr><th><span class="stock-name">25p, 10-bit</span></th><td class="stock-file">HEVC 4:2:2</td><td class="num"><b>15.12 s</b></td><td class="num">191 Mbit/s</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p class="table-note">
+        3:2 is the mode proven on the camera. The wider presets use the same path, and not every one has been
+        recorded. The picker shows the crop on a 3:2 frame.
+      </p>
+    </section>
+
+    <!-- ── Gyroflow ─────────────────────────────────────────── -->
+    <section id="gyro">
+      <div class="section-head">
+        <div>
+          <p class="section-kicker">Gyro log</p>
+          <h2>Stabilise with the camera's own gyro</h2>
+        </div>
+        <p class="section-sub">
+          <code>gyro_probe</code> logs the R8's gyro and accelerometer while Canon records, also in Open Gate,
+          and writes a file for <a class="link" href="https://gyroflow.xyz">Gyroflow</a>.
+        </p>
+      </div>
+
+      <figure class="photo-card">
+        <video src="img/gyroflow_og25p.mp4" poster="img/site_gyro_poster.jpg" width="1920" height="684"
+          controls muted loop playsinline preload="metadata"
+          aria-label="Handheld clip, original on the left and stabilised on the right"></video>
+        <figcaption class="photo-cap">
+          <span><b>Left: original. Right: stabilised.</b> Handheld Open Gate, 25p 10-bit, 1/50, EF 40mm</span>
+          <code>shake 5.5 px → 0.5 px at 960 px width</code>
+        </figcaption>
+      </figure>
+
+      <div class="note-box note-amber">
+        <b>Where this stands:</b> the log for this clip was recorded by the camera. The aligned file was then made on
+        a computer by the module's code, and the correction is Gyroflow's own. The camera has not yet written an
+        aligned Open Gate file by itself, and only 1/50 has been measured.
+      </div>
+    </section>
+
+    <!-- ── XPan ─────────────────────────────────────────────── -->
+    <section id="xpan">
+      <div class="section-head">
+        <div>
+          <p class="section-kicker">Native XPan</p>
+          <h2>Panoramic JPEGs without a crop in post</h2>
+        </div>
+        <p class="section-sub">
+          <code>xpan_mmu</code> changes the picture height inside Canon's still pipeline, and letterboxes
+          LiveView the same way. The JPEG is 6000 pixels wide at every ratio.
+        </p>
+      </div>
+
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr><th>Preset</th><th>JPEG</th><th>On the camera</th><th class="bar-cell">Height kept of 16:9</th></tr>
+          </thead>
+          <tbody>
+            <tr><th><span class="stock-name">65:24 XPan</span></th><td class="num"><b>6000×2208</b></td><td><span class="state ok">verified</span></td><td class="bar-cell"><div class="bar-track"><div class="bar-fill" style="width:66%"></div></div><span class="num">66%</span></td></tr>
+            <tr><th><span class="stock-name">2.39:1 Scope</span></th><td class="num"><b>6000×2512</b></td><td><span class="state ok">verified</span></td><td class="bar-cell"><div class="bar-track"><div class="bar-fill" style="width:75%"></div></div><span class="num">75%</span></td></tr>
+            <tr><th><span class="stock-name">2.35:1 Cinema</span></th><td class="num"><b>6000×2560</b></td><td><span class="state ok">verified</span></td><td class="bar-cell"><div class="bar-track"><div class="bar-fill" style="width:76%"></div></div><span class="num">76%</span></td></tr>
+            <tr><th><span class="stock-name">2.00:1 Univisium</span></th><td class="num"><b>6000×3008</b></td><td><span class="state">not verified</span></td><td class="bar-cell"><div class="bar-track"><div class="bar-fill" style="width:89%"></div></div><span class="num">89%</span></td></tr>
+            <tr><th><span class="stock-name">1.85:1 Flat</span></th><td class="num"><b>6000×3248</b></td><td><span class="state">not verified</span></td><td class="bar-cell"><div class="bar-track"><div class="bar-fill" style="width:96%"></div></div><span class="num">96%</span></td></tr>
+            <tr><th><span class="stock-name">3:1 Pano</span></th><td class="num"><b>6000×2000</b></td><td><span class="state">not verified</span></td><td class="bar-cell"><div class="bar-track"><div class="bar-fill" style="width:59%"></div></div><span class="num">59%</span></td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- ── Film Shelf ───────────────────────────────────────── -->
+    <section id="camera-ui">
+      <div class="section-head">
+        <div>
+          <p class="section-kicker">Film simulation</p>
+          <h2>A film shelf on the camera's screen</h2>
+        </div>
+        <p class="section-sub">
+          Turn the dial to browse, press <code>SET</code> to apply. Canon's own processor renders the look
+          through <b>User Def 1</b>, for JPEG, LiveView and non-log video. RAW stays untouched.
+        </p>
+      </div>
+
+      <div class="two-col">
+        <figure class="lcd-card">
+          <div class="lcd-bezel"><img src="img/film_shelf_e100.png" width="720" height="480" loading="lazy" alt="Film Shelf screen with the E100 slide film selected" data-zoom></div>
+          <figcaption class="lcd-cap"><b>Film Shelf</b><span>Recipes from the card</span></figcaption>
+        </figure>
+        <figure class="lcd-card">
+          <div class="lcd-bezel"><img src="img/colour_creator.png" width="720" height="480" loading="lazy" alt="Colour Creator screen with a 12-wedge colour wheel" data-zoom></div>
+          <figcaption class="lcd-cap"><b>Colour Creator</b><span>12 wedges</span></figcaption>
+        </figure>
+        <figure class="lcd-card">
+          <div class="lcd-bezel"><img src="img/white_balance.png" width="720" height="480" loading="lazy" alt="White balance shift screen with a colour grid" data-zoom></div>
+          <figcaption class="lcd-cap"><b>White balance shift</b><span>B/A · G/M</span></figcaption>
+        </figure>
+        <article class="highlight-card">
+          <span class="pill-tag tag-cyan">Also in the port</span>
+          <h3>Realtime 3D LUT</h3>
+          <p>
+            <code>lvlut</code> replaces Canon's 25³ C-Log 3 cube in RAM with your own <code>.cube</code>, in
+            LiveView and in the recorded video. It works for C-Log 3 only, and a restart brings the stock cube back.
+          </p>
+          <p>
+            A C-Log 3 to C-Log 2 conversion works this way as an approximation. A native C-Log 2 is still research.
+          </p>
+        </article>
+      </div>
+      <p class="table-note">The three screens come from the emulator. Film recipes are not included: you bring your own.</p>
+    </section>
+
+    <!-- ── Limits ───────────────────────────────────────────── -->
+    <section id="limitations">
+      <div class="section-head">
+        <div>
+          <p class="section-kicker">Before you try it</p>
+          <h2>Known limits</h2>
+        </div>
+        <p class="section-sub">This is experimental firmware work, tested on one camera.</p>
+      </div>
+
+      <div class="two-col">
+        <article class="highlight-card">
+          <span class="pill-tag tag-coral">Camera</span>
+          <h3>EOS R8 with firmware 1.5.0 only</h3>
+          <p>
+            Every patch belongs to this firmware. Other Canon cameras and other R8 versions are not supported.
+          </p>
+        </article>
+        <article class="highlight-card">
+          <span class="pill-tag tag-amber">RAW</span>
+          <h3>No sound yet, and one program opens .CRM</h3>
+          <p>
+            RAW clips recorded so far are silent. The clips open in
+            <a class="link" href="https://github.com/DangLamTung/MLV-App/tree/claude/crx-r8">our MLV App fork</a>,
+            which you build from source. Canon's RAW software refuses the <code>.CRM</code> files. RAW at 50 or 60p is refused.
+          </p>
+        </article>
+        <article class="highlight-card">
+          <span class="pill-tag tag-cyan">Open Gate</span>
+          <h3>Slower autofocus, stripes in 10-bit</h3>
+          <p>
+            Autofocus hunts more than in stock 4K, so use manual focus when it matters. 10-bit clips can show
+            horizontal stripes. <code>ogqpmax</code> reduces them at 25p, and 50p is untested. 8-bit has none.
+          </p>
+        </article>
+        <article class="highlight-card">
+          <span class="pill-tag tag-sage">Exposure</span>
+          <h3>RAW looks dark with Canon Log on</h3>
+          <p>
+            Canon Log exposes about 4 stops lower to keep highlights, and RAW has no log curve to lift it back.
+            Raise the exposure in the RAW program.
+          </p>
+        </article>
+      </div>
+
+      <div class="note-box">
+        <b>Unofficial software.</b> Not affiliated with or endorsed by Canon. No Canon firmware is included. It comes
+        with no warranty, and you install it at your own risk. Clip data and logs:
+        <a class="link" href="https://github.com/DangLamTung/magic-lantern-r8_build150/blob/main/docs/EVIDENCE.md">EVIDENCE.md</a>.
+      </div>
+    </section>
+  </main>
+
+  <footer>
+    <div class="wrap foot-inner">
+      <span>Magic Lantern for Canon EOS R8 (1.5.0) · GPL v2</span>
+      <span><a class="link" href="https://github.com/DangLamTung/XPan-Digital-Canon-6D">XPan Digital for EOS 6D</a> · <a class="link" href="https://www.youtube.com/@lamtungang8749/videos">YouTube</a> · <a class="link" href="install.html">Install guide</a></span>
+    </div>
+  </footer>
+
+  <div class="lightbox" id="lightbox" role="dialog" aria-label="Enlarged image" aria-hidden="true">
+    <img id="lightbox-img" src="data:," alt="">
+  </div>
+
+  <script>
+    const press = (bar, btn) => bar.querySelectorAll('button').forEach(b => {
+      b.classList.toggle('active', b === btn);
+      b.setAttribute('aria-pressed', b === btn);
+    });
+
+    const rawBar = document.getElementById('raw-filter');
+    rawBar.addEventListener('click', e => {
+      const btn = e.target.closest('button');
+      if (!btn) return;
+      press(rawBar, btn);
+      const show = btn.dataset.show;
+      document.querySelectorAll('#raw-rows tr').forEach(tr =>
+        tr.classList.toggle('hidden', show !== 'all' && !tr.dataset.kind.split(' ').includes(show)));
+    });
+
+    const ratios = document.getElementById('ratio-picker');
+    ratios.addEventListener('click', e => {
+      const btn = e.target.closest('button');
+      if (!btn) return;
+      press(ratios, btn);
+      const h = +btn.dataset.h;
+      document.getElementById('gate').style.setProperty('--bar', (2560 - h) / 2 / 2560 * 100 + '%');
+      document.getElementById('gate-name').textContent = btn.dataset.name;
+      document.getElementById('gate-size').textContent = `3840×${h}`;
+    });
+
+    const lb = document.getElementById('lightbox');
+    const lbImg = document.getElementById('lightbox-img');
+    const closeLb = () => {
+      lb.classList.remove('open');
+      lb.setAttribute('aria-hidden', 'true');
+    };
+    document.querySelectorAll('img[data-zoom]').forEach(img => {
+      const open = () => {
+        lbImg.src = img.src;
+        lbImg.alt = img.alt;
+        lb.classList.add('open');
+        lb.setAttribute('aria-hidden', 'false');
+      };
+      img.tabIndex = 0;
+      img.addEventListener('click', open);
+      img.addEventListener('keydown', e => { if (e.key === 'Enter') open(); });
+    });
+    lb.addEventListener('click', closeLb);
+    document.addEventListener('keydown', e => { if (e.key === 'Escape') closeLb(); });
+  </script>
+
+</body>
+
+</html>
