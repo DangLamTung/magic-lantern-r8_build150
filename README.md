@@ -43,7 +43,7 @@ The stock R8 records 4K UHD as H.264 or HEVC, and [its specifications](https://w
 
 ![6K RAW frame with its recording data](docs/img/crm_6k_lantern.jpg)
 
-*One frame of a 6K `.CRM` clip, brightened by 3 stops in post. The recording data comes from the file and its log.*
+*One frame of a 6K `.CRM` clip, brightened by 3 stops and denoised in post. The recording data comes from the file and its log.*
 
 | Recording mode | Resolution | Field of view | Format | Longest clip so far |
 |---|---|---|---|---|
@@ -83,7 +83,7 @@ Legend: ✅ verified on a real EOS R8 with logs/clips · 🟡 works with caveats
 
 <table>
 <tr>
-<td width="50%" align="center"><img src="docs/img/crm_6k_tree.jpg" alt="One whole 6K CRM frame"><br><sub><b>12-bit RAW — one whole 6016×3400 <code>.CRM</code> frame, 25p, 1/45, f/2.8, EF40mm f/2.8 STM (<a href="docs/img/crm_6k_tree_6016.jpg">full size</a>, faces blurred)</b></sub></td>
+<td width="50%" align="center"><img src="docs/img/crm_6k_tree.jpg" alt="One whole 6K CRM frame"><br><sub><b>12-bit RAW — one whole 6016×3400 <code>.CRM</code> frame, 25p, 1/45, f/2.8, EF40mm f/2.8 STM (<a href="docs/img/crm_6k_tree_6016.jpg">full size</a>, brightened and denoised in post, faces blurred)</b></sub></td>
 <td width="50%" align="center"><img src="docs/img/film_shelf.png" alt="Film Shelf"><br><sub><b>Film Shelf — Film Simulation / User Def 1 recipes</b></sub></td>
 </tr>
 <tr>

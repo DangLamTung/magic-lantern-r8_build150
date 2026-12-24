@@ -101,7 +101,7 @@ There is no fixed bitrate, the scene decides: noise, fine detail and light make 
 
 ![6016x3400 CRM frame](img/crm_6k_lantern.jpg)
 
-One frame of `M24-1750.CRM` (6016×3400, 3.1 MB), brightened by 3 stops and scaled to 2400 pixels.
+One frame of `M24-1750.CRM` (6016×3400, 3.1 MB), brightened by 3 stops, denoised on a computer and scaled to 2400 pixels.
 
 ### CRX lossless
 

@@ -79,15 +79,15 @@ Memory layout and known issues: [OPEN_GATE.md](OPEN_GATE.md).
 
 | File | Derived from | What it is | SHA-256 |
 |---|---|---|---|
-| `img/crm_6k_lantern.jpg` | `M24-1750.CRM` frame 129 | 6016×3400, +3 EV, scaled to 2400 px, recording data added below | `000e465f3866f242e91be48e32af238c27785de56c51de4fb0e600c09f8a0bf9` |
-| `img/crm_6k_tree.jpg` | `M24-1752.CRM` frame 0 | whole frame, +3.6 EV, faces blurred, scaled to 2400 px | `3a903128ee9c67b8d85272bd5210d29b0c387bc788bef90ac6e8f74863f50316` |
-| `img/crm_6k_tree_6016.jpg` | `M24-1752.CRM` frame 0 | the same at 6016×3400, not scaled | `e5782b71087114fac101db7be96d553c52d2563378569886964c0e1aae3d3997` |
-| `img/crm_6k_crop_map.jpg` | `M24-1752.CRM` frame 0, `M24-1750.CRM` frame 129 | the two whole frames in the 3:2 sensor area, crop boxes, a 2376×900 detail at 100% | `025f29400efd3fa29ed65c958d5c4ef78a6ddc2d2b10a0ab26f3735b161e679e` |
+| `img/crm_6k_lantern.jpg` | `M24-1750.CRM` frame 129 | 6016×3400, +3 EV, denoised, scaled to 2400 px, recording data added below | `293e712d4d4dcbc338ec32fbebb88efd63685bc8a9fb6e25775e6324a0235975` |
+| `img/crm_6k_tree.jpg` | `M24-1752.CRM` frame 0 | whole frame, +3.6 EV, denoised, faces blurred, scaled to 2400 px | `4a07ba4c803769a12607fd8403672d0d29963b8a34b6733720c090c7b3323797` |
+| `img/crm_6k_tree_6016.jpg` | `M24-1752.CRM` frame 0 | the same at 6016×3400, not scaled | `5b59384bf00427c7ea94a7c9e1573d78c1968dba3371fca45ad1cf5ee26eee40` |
+| `img/crm_6k_crop_map.jpg` | `M24-1752.CRM` frame 0, `M24-1750.CRM` frame 129 | the two whole frames in the 3:2 sensor area, crop boxes, a 2376×900 detail at 100% | `bac4a3b7b7b7dd86011fd7e7831e970fd71a96974fdf6c5cb9af9a58e7f40007` |
 | `img/og_4k50_3x2.jpg` | `MVI_7734.MP4` at 8.0 s | 3840×2560 scaled to 2400 px, recording data added below | `426d50ae75459de68ea60526ca23afd3d5b375a19eaa330d8ab5ee0708056037` |
 | `img/og_4k50_preview.mp4` | `MVI_7734.MP4`, 7-13 s | 960×640, 50p, H.264, no sound | `79d8f7bae7aabbe4585b4e55bd3e696703b42cd5f95817618c7a07266341d156` |
 | `img/gyroflow_og25p.mp4` | `MVI_7839.MP4`, frames 0-111 | full frame, faces blurred, contrast raised, original left and stabilised right, 1920×684, 25p, H.264, no sound | `18661dd53559043d9ddb2141bba11afe34aac7d183f599b1cebe6acc7e521f2e` |
 | `img/gyroflow_og25p.webp` | `MVI_7839.MP4`, frames 0-111 | full frame, faces blurred, contrast raised, original left and stabilised right, 1200×428, 12.5p, no sound | `4852f23d4deae705febff7c68b8a9fb17f0231d79bb3193c4349ef26eeab4cd2` |
-| `img/site_hero.jpg` | `M24-1750.CRM` frame 129, from `crm_6k_lantern.jpg` | web page: cropped to 2.39:1 | `644eb4dd0a5e750fcdd5a803dc7b166c301ac47ed3f5917e9e418ecab95d841b` |
+| `img/site_hero.jpg` | `M24-1750.CRM` frame 129, from `crm_6k_lantern.jpg` | web page: cropped to 2.39:1 | `5fbf7b49cf929849487efeab271e68f8210ccedbcef9ac062d78fbf1a03996e4` |
 | `img/site_open_gate.jpg` | `MVI_7734.MP4` at 8.0 s, from `og_4k50_3x2.jpg` | web page: without the recording data, 1800×1200 | `4e1d23656993174f039a8f7fcf6c605dc79d026d3b393d88054b514723f4b3b2` |
 | `img/site_gyro_poster.jpg` | `gyroflow_og25p.mp4` | web page: still of the video | `8c82d38a2a1635160c86174f01f9da3dbbfb64f3de1fb12821c3296e2410f4fe` |
 | `img/film_ektar100.jpg` | EOS 6D, `samples/dalat/07-yellow-flowers.jpg` in the XPan-Digital-Canon-6D repository | web page: preview computed with the 17³ colour table made for the R8 recipe (Ektar 100), not an R8 photo | `2945a7e82d7a426cf092c4da422d01c97c04b9c0c23579686a04224325ad9144` |
