@@ -53,14 +53,26 @@ The R8 exposes exactly four readouts to the RAW path; **there is no 2×2 binning
 
   | Value | Menu | Ratio | Crop (1:1 readout) |
   |---|---|---|---|
-  | 0 (default) | `1920x1080` | 16:9 | 3.13× |
+  | 0 | `1920x1080` | 16:9 | 3.13× |
   | 1 | `2560x1440` | 16:9 | 2.34× |
   | 2 | `3520x1980` | 16:9 | 1.70× |
   | 3 | `6016x3400 16:9` | 1.769:1, the whole 1:1 readout | 1.00× |
   | 4 | `6016x2516 2.39:1` | 2.391:1 | 1.00× |
-  | 5 | `3840x2160` | 16:9 | 1.57× |
-  | 6 | `3840x2560 3:2` | 3:2 | 1.57×. Center crop of the stock 4K readout: works without the `ogate` module, not the whole 3:2 sensor |
+  | 5 (default) | `4016x2256 full width` | 16:9 | about 1.03×, see below |
+  | 6 | `3840x2560 3:2 crop` | 3:2 | 1.57×. Center crop of the stock 4K readout: works without the `ogate` module, not the whole 3:2 sensor |
+  | 7 | `3840x2160 crop` | 16:9 | 1.57× |
 
+  - **`4016x2256 full width`** is not a crop. In stock 4K the camera crops the readout to 6024×3388 and shrinks it, still
+    as Bayer data, to 4016×2256; `f4k.c` makes it write that picture to our buffers. 12-bit formats only, Canon 4K
+    24/25/30p without crop. The clip shows what Canon's 4K LiveView shows.
+    Status: the picture itself is verified on the body with a test module (8 frames, one decoded).
+    **Recording it is not tested on the body yet.**
+    - It patches six words of Canon's code and tables in RAM (MMU) when the module loads, and only if this size and a
+      CRX format are already selected. After selecting it, restart the camera once.
+    - Canon reads the patched setting when it sets up LiveView, which at power-on is over before the module loads. So
+      when RAW video is turned on, the module switches *Standby low res* on and off once. If that is not enough, the
+      menu asks for another movie size and back to 4K.
+    - Without a clip the patches change nothing in Canon's frames: a frame that gets no buffer address is not written.
   - Why not 6016×2517: that is exactly 2.39:1, but Bayer rows come in pairs. The encoder splits the frame into
     four planes of half the height, and LibRaw rejects such frames if the width or height is odd. 2516 is one row
     less.
@@ -95,6 +107,7 @@ The R8 exposes exactly four readouts to the RAW path; **there is no 2×2 binning
 
 - **Source**: the full-size frame written by the sensor DMA (EDMAC channel 8), double-buffered. The
   crop window is applied through the start address; the pitch is the full readout width.
+  For `4016x2256 full width`: the second output of Canon's RawPro engine (channel 3), three or four buffers.
 - **Descriptor**: 22 words. `[0]` type 0 (lossless), `[1]`/`[2]` width and height, `[5]` bit depth of the
   **source data**, `[6]`/`[7]` IBus address, `[8]` pitch in pixels. The encoder computes its read pitch as
   pitch × depth / 8. Types 0 and 13 accept any depth ≥ 8 (`0xE088F556`); only the movie types 0x12 and
@@ -163,7 +176,7 @@ The R8 exposes exactly four readouts to the RAW path; **there is no 2×2 binning
   matching the EOS R fork's `crx2mlv.py`). 14-bit lossless frames decode with the LibRaw-based
   `crxdec` tool; PC post-LUTs are not needed to decode (the stream is linear sensor data —
   apply a C-Log/look LUT in post only if you want one).
-- **No ROM/flash modification**: only words in RAM are written at runtime: the init flag and header size of the encoder, its
+- **No ROM/flash modification** (`4016x2256 full width` maps patched copies over Canon's code, see section 2): only words in RAM are written at runtime: the init flag and header size of the encoder, its
   workspace cursor, and the address and callback of the RAW DMA.
 
 ## 4. `.CRM` files (Cinema RAW Light)
@@ -254,6 +267,8 @@ live (`CRASH01.LOG`, row 6 = 4K 50/60p family). Use 24/25/30p for RAW/C-RAW.
 
 ## 7. Open items
 
+- `4016x2256 full width`: recording, the automatic LiveView restart, field of view and linearity against a Canon 4K clip,
+  and Canon's own 4K MP4 while the patches are in place.
 - `.CRM`: three clips stopped at or soon after the start, without header or log: `M24-1118` and
   `M24-1119` (6016×2516), `M24-1215` (3840×2560, no frame written; the camera hung). The cause is not known.
 - `.CRM` longer than 4 GB: the change to the next file is tested on a computer only, not on the body.
@@ -274,6 +289,7 @@ live (`CRASH01.LOG`, row 6 = 4K 50/60p family). Use 24/25/30p for RAW/C-RAW.
 - [`modules/raw_video/mlv_lite/craw_crx.c`](../modules/raw_video/mlv_lite/craw_crx.c) —
   CRX encoder stage (start/encode/release).
 - [`modules/raw_video/mlv_lite/crx_size.h`](../modules/raw_video/mlv_lite/crx_size.h) — the fixed CRX sizes.
+- [`modules/raw_video/mlv_lite/f4k.c`](../modules/raw_video/mlv_lite/f4k.c), [`f4k_sync.h`](../modules/raw_video/mlv_lite/f4k_sync.h) — full-width 4K source and its buffers.
 - [`modules/raw_video/mlv_lite/crm_rec.c`](../modules/raw_video/mlv_lite/crm_rec.c) — `.CRM` recording. The files
   in `crm/` are from `modules/crmraw` of
   [simoneluconi/magiclantern-eosr](https://github.com/simoneluconi/magiclantern-eosr) (d0727d5), a port of Lucian

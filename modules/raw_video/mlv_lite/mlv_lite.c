@@ -61,6 +61,7 @@
 #include "lvinfo.h"
 #include "beep.h"
 #include "craw_crx.h"
+#include "f4k.h"
 #include "crm_rec.h"
 #include "r8_audio.h"
 #include "crx_size.h"
@@ -251,7 +252,8 @@ static CONFIG_INT("raw.max_area", max_area_mode, 0);
 static CONFIG_INT("raw.aspect.ratio", aspect_ratio_index, 10);
 
 /* CRX: one of the fixed sizes in crx_size.h, instead of the settings above */
-static CONFIG_INT("raw.crx_size", crx_size_index, 0);
+static CONFIG_INT("raw.crx_size", crx_size_index, CRX_SIZE_4K_FULL);
+#define FULL_4K (OUTPUT_CRX && crx_size_index == CRX_SIZE_4K_FULL)      /* selected; see full_4k */
 
 static CONFIG_INT("raw.write.speed", measured_write_speed, 0);
 static int measured_write_speeds[CARD_COUNT] = {0};
@@ -423,6 +425,7 @@ static GUARDED_BY(settings_sem) int max_res_y = 0;
 static GUARDED_BY(settings_sem) float squeeze_factor = 0;
 static volatile int crx_stuck = 0;      /* compress_task hangs: no more CRX clips until restart */
 static volatile int crx_no_frames = 0;  /* the clip ended because no more frames came in */
+static GUARDED_BY(settings_sem) int full_4k = 0;            /* res_x, res_y are FULL_4K: frames come from f4k.c. Does not change during a clip. */
 static GUARDED_BY(settings_sem) int crx_size_fits = 0;      /* the readout is large enough for raw.crx_size */
 static GUARDED_BY(settings_sem) int max_frame_size = 0;
 static GUARDED_BY(settings_sem) int frame_size_uncompressed = 0;
@@ -481,6 +484,7 @@ static GUARDED_BY(settings_sem) struct memSuite * srm_mem_suite = 0;
 static GUARDED_BY(settings_sem) const struct dram3_mem * dram3_mem = 0;   /* DRAM Ch3, held while recording */
 
 static GUARDED_BY(settings_sem) void * fullsize_buffers[3];         /* original image, before cropping, double-buffered; [2] only with crx_sync */
+static GUARDED_BY(settings_sem) int full_4k_buffers = 0;    /* FULL_4K: fullsize_buffers[0] has room for so many frames, 0 = no memory */
 static GUARDED_BY(LiveViewTask) int fullsize_buffer_pos = 0;        /* which of the full size buffers (double buffering) is currently in use */
 
 // Protect frame slots and the write queue, for card spanning
@@ -776,7 +780,8 @@ static inline int pre_recorded_frames()
 
 static void refresh_cropmarks()
 {
-    if (lv_dispsize > 1 || raw_rec_should_preview() || !raw_video_enabled)
+    /* Canon's 4K LiveView shows just what FULL_4K records */
+    if (lv_dispsize > 1 || raw_rec_should_preview() || !raw_video_enabled || full_4k)
     {
         reset_movie_cropmarks();
     }
@@ -795,6 +800,8 @@ static void refresh_cropmarks()
  * that must be a multiple of 8 bytes: 32 pixels at any bit depth. */
 static int crop_x()
 {
+    if (full_4k) return 0;
+
     if (OUTPUT_CRX)
         return MAX((raw_info.active_area.x1 + 31) & ~31, skip_x & ~31);
 
@@ -803,7 +810,7 @@ static int crop_x()
 
 static int crop_y()
 {
-    return skip_y & ~1;
+    return full_4k ? 0 : skip_y & ~1;
 }
 
 static int calc_res_y(int res_x, int max_res_y, int num, int den, float squeeze)
@@ -856,10 +863,15 @@ void update_cropping_offsets()
     int left_margin = (raw_info.active_area.x1 + align - 1) & ~(align - 1);
     int top_margin  = (raw_info.active_area.y1 + 1) & ~1;
 
-    int sx = left_margin + (max_res_x - res_x) / 2;
-    int sy = top_margin  + (max_res_y - res_y) / 2;
+    /* FULL_4K: only for our preview */
+    int sx = left_margin + (max_res_x - (full_4k ? F4K_SENSOR_W : res_x)) / 2;
+    int sy = top_margin  + (max_res_y - (full_4k ? F4K_SENSOR_H : res_y)) / 2;
 
-    if (FRAMING_PANNING)
+    if (full_4k)
+    {
+        /* nothing to move */
+    }
+    else if (FRAMING_PANNING)
     {
         sx += frame_offset_x;
         sy += frame_offset_y;
@@ -948,10 +960,17 @@ void update_resolution_params()
     int den = aspect_ratio_presets_den[aspect_for_y];
     res_y = calc_res_y(res_x, max_res_y, num, den, squeeze_factor);
 
+    full_4k = FULL_4K;
     if (OUTPUT_CRX)
     {
         /* fixed size: replaces all of the above */
-        crx_size_fits = crx_size_fit(crx_size_index, max_res_x, max_res_y, squeeze_factor, &res_x, &res_y);
+        if (full_4k)
+        {
+            res_x = F4K_WIDTH;
+            res_y = F4K_HEIGHT;
+            crx_size_fits = BPP == 12 && f4k_ready();
+        }
+        else crx_size_fits = crx_size_fit(crx_size_index, max_res_x, max_res_y, squeeze_factor, &res_x, &res_y);
     }
 
     if (!OUTPUT_VARSIZE)
@@ -1301,13 +1320,21 @@ static int calc_crop_factor()
     int sampling_x   = raw_capture_info.binning_x + raw_capture_info.skipping_x;
 
     if (res_x == 0) return 0;
-    return camera_crop * (sensor_res_x / sampling_x) / res_x;
+    return camera_crop * (sensor_res_x / sampling_x) / (full_4k ? F4K_SENSOR_W : res_x);
 }
 
 /* Does the selected CRX size fit in the current readout? Unknown outside LiveView. */
 static MENU_UPDATE_FUNC(crx_size_check)
 {
-    if (OUTPUT_CRX && raw_video_enabled && lv && max_res_x > 0 && !crx_size_fits)
+    if (FULL_4K && (BPP != 12 || !f4k_patched()))
+    {
+        MENU_SET_WARNING(MENU_WARN_NOT_WORKING, "%s", BPP != 12 ? "4K full width needs a 12-bit format." : f4k_why());
+    }
+    else if (FULL_4K && raw_video_enabled && lv && !crx_size_fits)
+    {
+        MENU_SET_WARNING(MENU_WARN_NOT_WORKING, "%s", f4k_why());
+    }
+    else if (OUTPUT_CRX && raw_video_enabled && lv && max_res_x > 0 && !crx_size_fits)
     {
         MENU_SET_WARNING(MENU_WARN_NOT_WORKING, "Max %dx%d now. Use Canon 4K/crop, Standby low res OFF.",
             max_res_x, max_res_y);
@@ -1492,7 +1519,11 @@ static MENU_UPDATE_FUNC(aspect_ratio_update)
 static MENU_UPDATE_FUNC(crx_size_update)
 {
     /* can be chosen at any time; the rest is only known in LiveView */
-    if (!raw_video_enabled || !lv) return;
+    if (!raw_video_enabled || !lv)
+    {
+        crx_size_check(entry, info);
+        return;
+    }
 
     refresh_raw_settings(1);
     crx_size_check(entry, info);
@@ -1998,6 +2029,10 @@ int setup_buffers()
         fullres_buf_size = ((fullres_buf_size + 63) & ~63) + 64 + CRM_REC_MEM;
     }
 
+    /* FULL_4K: several small frames one after the other, Canon's own buffer is not used */
+    int full_4k_extra = 64 + (OUTPUT_CRM ? 64 + CRM_REC_MEM : 0);
+    if (full_4k) fullres_buf_size = F4K_MAX_BUFFERS * F4K_BUFFER + full_4k_extra;
+
     int pre_recording_settings = pre_record | (rec_trigger << 8);
 
     if (configured_max_frame_size == max_frame_size &&
@@ -2025,6 +2060,16 @@ int setup_buffers()
     /* discard old full-size buffers */
     fullsize_buffers[0] = fullsize_buffers[1] = fullsize_buffers[2] = 0;
     crm_mem = 0;
+    full_4k_buffers = 0;
+    int wanted_buf_size = fullres_buf_size;
+
+    for (int n = F4K_MAX_BUFFERS; full_4k && !fullsize_buffers[0] && n >= F4K_MIN_BUFFERS; n--)
+    {
+        fullres_buf_size = n * F4K_BUFFER + full_4k_extra;
+        fullsize_buffers[0] = alloc_fullsize_buffer(shoot_mem_suite, fullres_buf_size);
+        if (!fullsize_buffers[0]) fullsize_buffers[0] = alloc_fullsize_buffer(srm_mem_suite, fullres_buf_size);
+        if (fullsize_buffers[0]) full_4k_buffers = n;
+    }
 
     if (fullres_buf_size > 20 * 1024 * 1024 - 1024 && !OUTPUT_VARSIZE)
     {
@@ -2106,7 +2151,7 @@ int setup_buffers()
     }
 
     configured_max_frame_size = max_frame_size;
-    configured_fullres_buf_size = fullres_buf_size;
+    configured_fullres_buf_size = wanted_buf_size;
     configured_pre_recording_settings = pre_recording_settings;
     return 1;
 }
@@ -2554,6 +2599,37 @@ static void raw_rec_runtime_init()
     raw_rec_runtime_inited = 1;
 }
 
+#ifndef PROP_MOVIE_POWER_SAVE_STANDBY_SETTING       /* see raw_standby_lowres_select */
+#define PROP_MOVIE_POWER_SAVE_STANDBY_SETTING 0x800000D8
+#endif
+extern int prop_write_int(unsigned property, int value);
+
+/* FULL_4K after power-on: LiveView was set up before the module could patch it. Switch Canon's
+ * "Standby: Low res." on and off: that is another sensor readout, so LiveView is set up twice. If
+ * it doesn't help, f4k_why() tells the user to do it with the movie size. */
+static REQUIRES(ShootTask)
+void f4k_prepare()
+{
+    static int tried = 0;
+    if (!FULL_4K || !RAW_IS_IDLE || RECORDING || gui_menu_shown() || gui_state != GUISTATE_IDLE) return;
+    if (!f4k_patched() || !f4k_right_mode()) return;
+    if (tried || f4k_ready()) return;
+
+    msleep(1000);       /* LiveView may just be starting */
+    if (f4k_ready() || !f4k_right_mode() || gui_menu_shown()) return;
+    tried = 1;
+
+    NotifyBox(8000, "4K full width: LiveView restarts...");
+    if (prop_write_int(PROP_MOVIE_POWER_SAVE_STANDBY_SETTING, 1))
+    {
+        for (int ms = 0; ms < 2000 && !video_mode_standby_low_res; ms += 50) msleep(50);
+        msleep(1000);
+        prop_write_int(PROP_MOVIE_POWER_SAVE_STANDBY_SETTING, 0);
+        for (int ms = 0; ms < 4000 && !f4k_ready(); ms += 50) msleep(50);
+    }
+    NotifyBox(f4k_ready() ? 3000 : 10000, "4K full width: %s", f4k_ready() ? "ready" : f4k_why());
+}
+
 static REQUIRES(ShootTask) EXCLUDES(settings_sem)
 unsigned int raw_rec_polling_cbr(unsigned int unused)
 {
@@ -2564,6 +2640,8 @@ unsigned int raw_rec_polling_cbr(unsigned int unused)
     }
 
     if (!compress_mq) return 0;
+
+    if (raw_video_enabled && lv && is_movie_mode()) f4k_prepare();
 
     raw_lv_request_update();
 
@@ -3664,6 +3742,25 @@ static uint32_t crx_sync_check_seq;         /* for crx_sync_check */
 static int crx_sync_check_ms;
 static const char * crx_sync_why = "not used";
 
+/* FULL_4K: the same as crx_sync_on, but the frames come from f4k.c, which has its own buffers */
+static int f4k_on;
+
+/* from Canon's task */
+static void f4k_frame_ready(int buffer)
+{
+    msg_queue_post(compress_mq, CRX_MSG_FRAME | buffer);
+}
+
+static void * crx_source_buffer(int i)      { return f4k_on ? f4k_buffer(i) : fullsize_buffers[i]; }
+static uint32_t crx_source_frames()         { return f4k_on ? f4k_frames() : crx_sync.seq; }
+static uint32_t crx_source_number(int i)    { return f4k_on ? f4k_number(i) : crx_sync.busy_seq; }
+
+static void crx_source_release(int i)
+{
+    if (f4k_on) f4k_release(i);
+    else crx_sync.busy = -1;
+}
+
 /* interrupt context */
 static void crx_frame_done_cbr(void * arg)
 {
@@ -3705,6 +3802,11 @@ static void crx_sync_wait(uint32_t frames, int timeout_ms)
 static void crx_sync_stop()
 {
     crx_sync_on = 0;
+    if (f4k_on)
+    {
+        f4k_stop();
+        f4k_on = 0;
+    }
     if (!crx_sync_hooked)
     {
         return;
@@ -3813,8 +3915,9 @@ static void crx_sync_process(int fullsize_index)
     {
         /* Lost frames leave a gap in the numbers. Pre-recorded frames have to be
          * numbered without gaps. */
-        int lost = crx_sync_seen ? crx_sync.busy_seq - crx_sync_seen - 1 : 0;
-        crx_sync_seen = crx_sync.busy_seq;
+        uint32_t number = crx_source_number(fullsize_index);
+        int lost = crx_sync_seen ? number - crx_sync_seen - 1 : 0;
+        crx_sync_seen = number;
         if (frame_count > 0 && raw_recording_state != RAW_PRE_RECORDING)
         {
             frame_count += lost;
@@ -3828,7 +3931,7 @@ static void crx_sync_process(int fullsize_index)
             return;     /* the slot follows as the next message */
         }
     }
-    crx_sync.busy = -1;
+    crx_source_release(fullsize_index);
 }
 
 /* from vsync, during recording: do the frames still arrive? */
@@ -3836,14 +3939,17 @@ static void crx_sync_check()
 {
     int now = get_ms_clock();
 
-    if (crx_sync.seq != crx_sync_check_seq || !crx_sync_check_ms)
+    /* f4k: frames that were written; LiveView alone goes on without them */
+    uint32_t seq = f4k_on ? crx_sync_seen : crx_sync.seq;
+
+    if (seq != crx_sync_check_seq || !crx_sync_check_ms)
     {
-        crx_sync_check_seq = crx_sync.seq;
+        crx_sync_check_seq = seq;
         crx_sync_check_ms = now;
     }
     else if (now - crx_sync_check_ms > 1000)
     {
-        DBG_REASON(crx_sync_lost ? "RAW buffer changed by Canon" : "no more RAW frames");
+        DBG_REASON(crx_sync_lost && !f4k_on ? "RAW buffer changed by Canon" : "no more RAW frames");
         crx_no_frames = 1;
         raw_recording_state = RAW_FINISHING;
     }
@@ -3863,7 +3969,7 @@ static void crx_process_slot(int slot_index, int fullsize_index)
     {
         if (complete)
         {
-            size = crx_compress_frame(slot_index, fullsize_buffers[fullsize_index], 1000);
+            size = crx_compress_frame(slot_index, crx_source_buffer(fullsize_index), 1000);
         }
         else
         {
@@ -3878,7 +3984,7 @@ static void crx_process_slot(int slot_index, int fullsize_index)
 
     if (sync)
     {
-        if (crx_sync.torn && size > 0)
+        if (!f4k_on && crx_sync.torn && size > 0)
         {
             crx_error = "overwritten by the next frame";
             crx_stat.bad++;
@@ -3967,7 +4073,7 @@ static void crx_status_task(void * unused)
         if (crx_watch_stuck(&watch, clip && RAW_IS_RECORDING && !buffer_full, crx_done, now))
         {
             snprintf(stopped, sizeof(stopped), "no frames for %d ms, step %s since %d ms, RAW DMA frame %d",
-                     now - watch.since, step, now - crx_status.step_ms, crx_sync.seq);
+                     now - watch.since, step, now - crx_status.step_ms, crx_source_frames());
             DBG_REASON(stopped);
             crx_no_frames = 1;
             crx_stuck = edmac_active;
@@ -3976,7 +4082,7 @@ static void crx_status_task(void * unused)
         if (!clip || gui_menu_shown() || !crx_status_lcd) continue;
 
         bmp_printf(FONT_MED, 30, 60, "%ds DMA %d enc %d written %d free %d late %d bad %d  ",
-                   (now - write_log.start_ms) / 1000, crx_sync.seq, crx_stat.frames, dbg_frames_written,
+                   (now - write_log.start_ms) / 1000, crx_source_frames(), crx_stat.frames, dbg_frames_written,
                    count_free_slots(), crx_stat.late, crx_stat.bad);
         bmp_printf(FONT_MED, 30, 80, "%s%s %d ms | %s %d KB %d ms | copy err %d  ",
                    stopped[0] ? "STOPPED " : "", step, s ? now - crx_status.step_ms : 0,
@@ -4055,7 +4161,7 @@ static void compress_task()
             edmac_active = 0;
             crx_done++;
             crx_step(CRX_STEP_IDLE);
-            crx_sync.busy = -1;
+            crx_source_release(fullsize_index);
             continue;
         }
 
@@ -5119,6 +5225,8 @@ int crx_clip_start()
         return crx_refuse("camera not supported");
     if (crx_stuck)
         return crx_refuse("restart the camera");
+    if (full_4k && !crx_size_fits)
+        return crx_refuse(BPP != 12 ? "4K full width needs a 12-bit format" : f4k_why());
     if (!crx_size_fits)
     {
         static char reason[40];
@@ -5136,18 +5244,27 @@ int crx_clip_start()
         return crx_refuse("sensor data has another bit depth");
 
     crx_clip_active = 1;
-    if (craw_crx_start(res_x, res_y, BPP, raw_info.width, OUTPUT_CRAW) != 0)
+    if (craw_crx_start(res_x, res_y, BPP, full_4k ? F4K_WIDTH : raw_info.width, OUTPUT_CRAW) != 0)
         return crx_refuse(craw_crx_error());
+
+    void * first = fullsize_buffers[1];     /* the frame for the test */
+    if (full_4k)
+    {
+        f4k_on = 1;
+        int buffer = f4k_start(full_4k_buffers ? fullsize_buffers[0] : 0, full_4k_buffers);
+        if (buffer < 0) return crx_refuse(f4k_why());
+        first = f4k_buffer(buffer);
+    }
 
     /* .CRM frames are copied to addresses that are only multiples of 8: does EDMAC do that? */
     crx_cpu_copy = 0;
     crx_verify_all = crm_clip;
     slots[0].frame_number = 1;
-    int size = crx_compress_frame(0, fullsize_buffers[1], 5000);
+    int size = crx_compress_frame(0, first, 5000);
     if (crm_clip && size == CRAW_CRX_BAD_FRAME && crx_stat.copy_failed[0] + crx_stat.copy_failed[1])
     {
         crx_cpu_copy = 1;
-        size = crx_compress_frame(0, fullsize_buffers[1], 5000);
+        size = crx_compress_frame(0, first, 5000);
     }
     /* the same for the slots on DRAM Ch3 */
     for (int i = 1; crm_clip && size > 0 && !crx_cpu_copy && i < total_slot_count; i++)
@@ -5155,11 +5272,11 @@ int crx_clip_start()
         if (slots[i].dram_ch && slots[i].status == SLOT_FREE)
         {
             slots[i].frame_number = 1;
-            size = crx_compress_frame(i, fullsize_buffers[1], 5000);
+            size = crx_compress_frame(i, first, 5000);
             if (size == CRAW_CRX_BAD_FRAME && crx_stat.copy_failed[0] + crx_stat.copy_failed[1])
             {
                 crx_cpu_copy = 1;
-                size = crx_compress_frame(i, fullsize_buffers[1], 5000);
+                size = crx_compress_frame(i, first, 5000);
             }
             break;
         }
@@ -5170,6 +5287,14 @@ int crx_clip_start()
 
     /* statistics are for the recorded frames */
     memset(&crx_stat, 0, sizeof(crx_stat));
+    if (full_4k)
+    {
+        crx_sync_seen = 0;
+        crx_sync_check_ms = 0;
+        f4k_run(f4k_frame_ready);
+        crx_sync_on = 1;
+        return 1;
+    }
     if (!crx_sync_start() && fullsize_buffers[0] != fullsize_buffers[1])
     {
         *crx_redirect_mark() = CRX_TAIL_MARK;
@@ -5196,6 +5321,7 @@ void crx_clip_stop()
     }
     crx_stuck = edmac_active;
     int synced = crx_sync_on;
+    int f4k_used = f4k_on;
     crx_sync_stop();
     if (!crx_stuck)
     {
@@ -5212,7 +5338,7 @@ void crx_clip_stop()
         "sensor wait: %d checked, %d waited, avg %d max %d us, timeouts %d, without mark %d; double buffering %s\n"
         "copy errors: EDMAC %d, wrong data %d, repaired %d, not verified %d\n%s"
         "ms: vsync to done max %d of %d, copy avg %d max %d, ",
-        res_x, res_y, BPP, raw_info.width, raw_info.height, crop_x(), crop_y(),
+        res_x, res_y, BPP, f4k_used ? F4K_WIDTH : raw_info.width, f4k_used ? F4K_HEIGHT : raw_info.height, crop_x(), crop_y(),
         avg / 1024, bpp100 / 100, bpp100 % 100,
         crx_stat.frames, crx_stat.bad, crx_stat.too_big, crx_stat.late,
         crx_stat.bad_frame, crx_stat.bad_reason ? crx_stat.bad_reason : "none", crx_error,
@@ -5223,11 +5349,19 @@ void crx_clip_stop()
         crx_stat.total_ms_max, 1000000 / MAX(fps_get_current_x1000(), 1),
         crx_stat.copy_ms_sum / frames, crx_stat.copy_ms_max);
     len = MIN(len, (int) sizeof(log) - 1);
-    len += snprintf(log + len, sizeof(log) - len,
-        "\nRAW DMA interrupt: %s; %d buffers, %d frames, address used at once %d, one frame later %d, not written %d, dropped %d; "
-        "Canon memory %d KB, state %d %d\n",
-        synced ? "used" : crx_sync_why, crx_sync.n, crx_sync.seq, crx_sync.now, crx_sync.next,
-        crx_sync.missed, crx_sync.dropped, RAWP(RAWP_CHUNK_SIZE) >> 10, RAWP(RAWP_ACTIVE), RAWP(RAWP_RING));
+    if (f4k_used)
+    {
+        log[len++] = '\n';
+        len += f4k_report(log + len, sizeof(log) - len);
+    }
+    else
+    {
+        len += snprintf(log + len, sizeof(log) - len,
+            "\nRAW DMA interrupt: %s; %d buffers, %d frames, address used at once %d, one frame later %d, not written %d, dropped %d; "
+            "Canon memory %d KB, state %d %d\n",
+            synced ? "used" : crx_sync_why, crx_sync.n, crx_sync.seq, crx_sync.now, crx_sync.next,
+            crx_sync.missed, crx_sync.dropped, RAWP(RAWP_CHUNK_SIZE) >> 10, RAWP(RAWP_ACTIVE), RAWP(RAWP_RING));
+    }
     len = MIN(len, (int) sizeof(log) - 1);
     len += craw_crx_report(log + len, sizeof(log) - len);
     if (crx_cpu_copy)
@@ -5248,8 +5382,9 @@ void crx_clip_stop()
 
     if (crx_stat.frames + crx_stat.bad)
     {
-        NotifyBox(8000, "%dx%d: %d frames, %d bad, %d late\nRAW DMA interrupt: %s",
-            res_x, res_y, crx_stat.frames, crx_stat.bad, crx_stat.late, synced ? "used" : crx_sync_why);
+        NotifyBox(8000, "%dx%d: %d frames, %d bad, %d late\n%s: %s",
+            res_x, res_y, crx_stat.frames, crx_stat.bad, crx_stat.late,
+            f4k_used ? "4K full width" : "RAW DMA interrupt", synced ? "used" : f4k_used ? f4k_why() : crx_sync_why);
     }
 }
 
@@ -6255,7 +6390,9 @@ static struct menu_entry raw_format_menu[] =
                  "16:9. Needs Canon 4K or movie crop, Standby low res OFF.\n"
                  "Full sensor width, short bursts. Canon 4K, Standby low res OFF.\n"
                  "CinemaScope, short bursts. Canon 4K, Standby low res OFF.\n"
-                 "4K UHD, short bursts. Canon 4K, Standby low res OFF.\n",
+                 "Same view as Canon 4K, needs a 12-bit format. Canon 4K, no crop.\n"
+                 "3:2 from the middle of the sensor. Canon 4K, Standby low res OFF.\n"
+                 "4K UHD from the middle of the sensor, 1.6x crop. Canon 4K.\n",
     },
     {
         .name = "Max area",
@@ -6708,8 +6845,10 @@ static int raw_rec_should_preview(void)
 
     /* some modes have Canon preview totally broken */
     int preview_broken = (lv_dispsize == 1 && raw_active_width > 2000);
+    if (full_4k && lv_dispsize == 1) framing_incorrect = preview_broken = 0;    /* the picture of Canon's 4K */
 
     int prefer_framing_preview = 
+        (full_4k)                    ? 0 :
         (res_x < max_res_x * 80/100) ? 1 :  /* prefer correct framing instead of large black bars */
         (res_x*9 < res_y*16)         ? 1 :  /* tall aspect ratio -> prevent image hiding under info bars*/
         (framing_incorrect)          ? 1 :  /* use correct framing in modes where Canon preview is incorrect */
@@ -6803,14 +6942,14 @@ unsigned int raw_rec_update_preview(unsigned int ctx)
      * Raw overlays (histogram etc) seem to be well-behaved. */
     take_semaphore(settings_sem, 0);
 
-    raw_set_preview_rect(skip_x, skip_y, res_x, res_y, 1);
+    raw_set_preview_rect(skip_x, skip_y, full_4k ? F4K_SENSOR_W : res_x, full_4k ? F4K_SENSOR_H : res_y, 1);
     raw_force_aspect_ratio(0, 0);
 
     /* when recording, preview both full-size buffers,
      * to make sure it's not recording every other frame */
     static int fi = 0; fi = !fi;
     raw_preview_fast_ex(
-        RAW_IS_RECORDING ? fullsize_buffers[fi] : (void*)-1,
+        RAW_IS_RECORDING && !full_4k ? fullsize_buffers[fi] : (void*)-1,
         PREVIEW_HACKED && RAW_IS_RECORDING ? (void*)-1 : buffers->dst_buf,
         -1,
         -1,
@@ -6897,6 +7036,9 @@ static unsigned int raw_rec_init()
     crx_size_index = crx_size_valid(crx_size_index);
     size_menus_update();
 
+    /* only when it will be used; later choices need a restart */
+    if (crx_supported && FULL_4K) f4k_patch();
+
     menu_add("Movie", raw_video_menu, COUNT(raw_video_menu));
 
     /* hack: force proper alignment in menu */
@@ -6912,6 +7054,7 @@ static unsigned int raw_rec_init()
 
 static unsigned int raw_rec_deinit()
 {
+    f4k_unpatch();
     return 0;
 }
 

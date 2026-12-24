@@ -1,0 +1,61 @@
+#ifndef _f4k_h_
+#define _f4k_h_
+
+/** 4K RAW frames of the full sensor width, EOS R8 1.5.0.
+ *
+ * In stock 4K the RawPro engine crops the 6192x3496 readout to 6024x3388 and shrinks it, still
+ * as Bayer data, to 4016x2256. Canon develops its 4K from the picture before the shrink; the
+ * small one normally stays inside the engine. The patches here turn on RawPro's second output,
+ * which writes the small picture to our buffers (12 bits per pixel, no border, black level and
+ * colour order as in the full readout). See RAW_4K_FULL_WIDTH.md.
+ *
+ * Canon runs that output only for frames that get an address from us. So outside of a clip the
+ * patches do nothing, frame by frame.
+ *
+ * Canon reads the patched setting when it sets up LiveView. At power-on this is over before the
+ * module loads, so LiveView has to be set up once more, see f4k_ready().
+ */
+
+#include <stdint.h>
+
+#define F4K_WIDTH       4016
+#define F4K_HEIGHT      2256
+#define F4K_SENSOR_W    6024                    /* the part of the sensor that is in the picture */
+#define F4K_SENSOR_H    3384
+#define F4K_FRAME       (F4K_WIDTH * F4K_HEIGHT * 3 / 2)
+#define F4K_BUFFER      ((F4K_FRAME + 127) & ~63)
+#define F4K_MIN_BUFFERS 3
+#define F4K_MAX_BUFFERS 4
+
+/* Once, when the module loads: patches Canon's code. All or nothing. */
+void f4k_patch(void);
+void f4k_unpatch(void);
+int f4k_patched(void);
+
+/* Does Canon use the setting in the LiveView that runs now? If not, f4k_why() says what to do. */
+int f4k_ready(void);
+const char *f4k_why(void);
+
+/* Stock 4K without crop: LiveView only has to be set up again. */
+int f4k_right_mode(void);
+
+/* Let Canon write to n buffers of F4K_BUFFER bytes, one after the other in uncached memory.
+ * Returns a complete frame for a test (its buffer number), or -1 and f4k_why(). */
+int f4k_start(uint8_t *memory, int n);
+
+/* From here on frame_ready(buffer) is called for each complete frame, from Canon's task: no
+ * waiting in there. The next call comes after f4k_release(), with the next LiveView frame. */
+void f4k_run(void (*frame_ready)(int buffer));
+void f4k_release(int buffer);
+
+/* No frame is written any more after this */
+void f4k_stop(void);
+
+uint8_t *f4k_buffer(int buffer);
+uint32_t f4k_number(int buffer);                /* counts all LiveView frames, also those not written */
+uint32_t f4k_frames(void);
+
+/* Text for the clip log */
+int f4k_report(char *buf, int size);
+
+#endif

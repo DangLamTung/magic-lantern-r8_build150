@@ -4,6 +4,7 @@ MODULE_OBJS = $(BUILD_DIR)/mlv_lite.o \
               $(BUILD_DIR)/mlv.o \
               $(BUILD_DIR)/lossless.o \
               $(BUILD_DIR)/craw_crx.o \
+              $(BUILD_DIR)/f4k.o \
               $(BUILD_DIR)/crm_rec.o \
               $(BUILD_DIR)/r8_audio.o
 TOP_DIR = ../../..
