@@ -140,7 +140,7 @@ BUILT = [
     "raw_video/mlv_lite/mlv_lite.c",
     "fsgui/fsgui.c", "audiose/audiose.c", "xpan_mmu/xpan_mmu.c", "fspost/fspost.c",
     "ogprobe/ogprobe.c", "ogate/ogate.c", "batt_v/batt_v.c",
-    "craw_rec/craw_rec.c", "yuvhook/yuvhook.c", "lvlut/lvlut.c",
+    "yuvhook/yuvhook.c", "lvlut/lvlut.c",
     "gyro_probe/gyro_probe.c", "eislog/eislog.c", "ogqpmax/ogqpmax.c",
     "crm_exp/crm_exp.c", "mmutest/mmutest.c", "mvtest/mvtest.c", "fshook/fshook.c",
 ]

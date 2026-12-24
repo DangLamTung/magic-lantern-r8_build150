@@ -115,8 +115,6 @@ static struct
     int ok, ms_max, ms_sum;                 /* times without the first, slow one */
     int free_timeouts, orphans, orphans_lost;
     int work_clip, work_left;               /* encoder workspace: taken by the clip, left after it */
-    int ring, chunks_max;                   /* ring list: entries, and how many had data */
-    uint32_t sub_size, sub_word;            /* entry 0, the "Sub" header, of the last frame */
 } crx_stat;
 
 const char *craw_crx_error(void)
@@ -360,7 +358,6 @@ static int crx_read_result(struct craw_crx_frame *out)
         crx_error = crx_error_text;
         return 0;
     }
-    crx_stat.ring = n;
 
     out->hs = hs;
     out->hdr_ibus = crx_to_ibus(hdr);
@@ -387,10 +384,6 @@ static int crx_read_result(struct craw_crx_frame *out)
         return 0;
     }
 
-    const uint32_t *sub = craw_crx_cpu(out->chunk_ibus[0]);
-    crx_stat.sub_size = out->chunk_size[0];
-    crx_stat.sub_word = sub && !((uint32_t) sub & 3) ? sub[0] : 0;
-    crx_stat.chunks_max = MAX(crx_stat.chunks_max, out->n);
     return 1;
 }
 
@@ -500,11 +493,9 @@ void craw_crx_pack_header(const struct craw_crx_frame *f, uint32_t *dst)
 int craw_crx_report(char *buf, int size)
 {
     int len = snprintf(buf, size, "encode avg %d max %d; encoder buffers: not freed %d, late %d, lost %d; "
-                       "workspace: clip %d, left %d\n"
-                       "result list: %d entries, %d used; first %d bytes, starts with %08x\n",
+                       "workspace: clip %d, left %d\n",
                        crx_stat.ms_sum / MAX(crx_stat.ok - 1, 1), crx_stat.ms_max,
                        crx_stat.free_timeouts, crx_stat.orphans, crx_stat.orphans_lost,
-                       crx_stat.work_clip, crx_stat.work_left,
-                       crx_stat.ring, crx_stat.chunks_max, crx_stat.sub_size, crx_stat.sub_word);
+                       crx_stat.work_clip, crx_stat.work_left);
     return MIN(len, size - 1);
 }

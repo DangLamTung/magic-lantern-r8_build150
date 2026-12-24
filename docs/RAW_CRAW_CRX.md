@@ -116,13 +116,7 @@ One frame of `M24-1750.CRM` (6016×3400, 3.1 MB), brightened by 3 stops and scal
 | **6016×2516** | **10** | **`M23-1409`** | **418 / 16.7 s** | 2.27 | 1 | 0 |
 
 All frames were decoded. A torn frame has old picture data at the bottom, because the encoder started before the sensor was
-done; the recorder now waits for the last row. What to expect at 25 fps, scaled from these clips:
-
-| Size | 14 bits | 12 bits | 10 bits |
-|---|---|---|---|
-| 1920×1080 | 44 MB/s | 31 MB/s | 18 MB/s |
-| 2560×1440 | 79 MB/s | 56 MB/s | 33 MB/s |
-| 6016×2516 | 324 MB/s | 230 MB/s | 134 MB/s |
+done. Now only complete frames are used (section 6).
 
 Above the speed of the card a clip runs until the memory is full: seconds at 6K, about a minute at 1440p with 12 bits.
 
@@ -171,7 +165,7 @@ sensor DMA -> two full-size buffers -> Canon's encoder reads the crop window
 - **Which frame is complete**: ML's vsync on the R8 is a timer that does not follow the sensor, and Canon programs the RAW DMA again
   for every frame. The recorder therefore uses the interrupt at the end of each RAW frame (`0xE0366D24` calls the function at
   `0x16078 + 0x70`), changes the address there, and takes complete frames only (`crx_sync.h`). If that does not work at the start of a
-  clip, the older way is used: a mark in the last row shows when the sensor is done (`crx_tail.h`).
+  clip, the clip is refused with the reason. It worked in every clip since the change.
 - **Start check**: one LiveView frame is encoded and copied before the file is created. If size, depth or data are wrong, the clip is
   refused with the reason.
 - **If something fails**: a copy that fails is repeated once. A frame that cannot be saved is counted. If no frame comes for
@@ -200,10 +194,10 @@ Speeds are in MiB/s (2^20 bytes), also where the menu says MB/s.
 
 ## 8. Sources
 
-- `modules/raw_video/mlv_lite/`: `mlv_lite.c` (menu, slots, writer), `craw_crx.c` (encoder), `crx_size.h` (sizes), `crx_sync.h` and `crx_tail.h`
+- `modules/raw_video/mlv_lite/`: `mlv_lite.c` (menu, slots, writer), `craw_crx.c` (encoder), `crx_size.h` (sizes), `crx_sync.h`
   (complete frames), `f4k.c` and `f4k_sync.h` (full-width 4K), `crm_rec.c` and `crm/` (`.CRM`), `crx_status.h` (status, watchdog, speed log).
 - `crm/` is from `modules/crmraw` of [simoneluconi/magiclantern-eosr](https://github.com/simoneluconi/magiclantern-eosr) (d0727d5), a port of
   Lucian Paraian's EOS R6 CRM recorder (GPL). `crm_writer.h` is changed, and the tables are files now.
 - The encoder calls follow the EOS R port by riz ([magiclantern-eosr](https://github.com/rizmarino/magiclantern-eosr), `src/crxtest_r.c`). The
   R8 addresses and the descriptor were read from the R8 ROM.
-- Tests on a computer: `tools/host_tests/test_crx_size.c`, `test_crx_tail.c`, `test_f4k_sync.c`.
+- Tests on a computer: `tools/host_tests/test_crx_size.c`, `test_f4k_sync.c`.

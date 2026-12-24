@@ -77,7 +77,7 @@ All recorded on an EOS R8 at 25p, on a UHS-II card that writes 42 to 50 MiB/s in
 | **CLog 2** — CLog3→CLog2 transform / real 1D tone table | `lvlut`, `ogprobe` | 🧪 research: approximate via cube works; **native 1D tone table not yet** | [§ LUT/CLog2](#realtime-lut--clog2-research) |
 | Custom shutter / startup / half-shutter sounds | `audiose` | 🟡 on-card WAV, optional | [§ Other modules](#other-modules) |
 | Post-shot film grain + halation + aspect crop | `fspost` | 🧪 optional, safe default (no processing while LV streams) | [§ Film Sim](#film-simulation) |
-| CRX / tone / state probes | `ogprobe`, `fshook`, `craw_rec` | 🧪 developer tools | [§ Other modules](#other-modules) |
+| CRX / tone / state probes | `ogprobe`, `fshook` | 🧪 developer tools | [§ Other modules](#other-modules) |
 
 Legend: ✅ verified on a real EOS R8 with logs/clips · 🟡 works with caveats · 🧪 experimental / research.
 
@@ -313,22 +313,15 @@ Full details: **[docs/REALTIME_LUT_CLOG2.md](docs/REALTIME_LUT_CLOG2.md)** · co
 
 ## Other modules
 
+The modules of the [feature matrix](#feature-matrix) are described in their own sections. The rest:
+
 | Module | Menu | What it does | Status |
 |---|---|---|---|
-| `fsgui` | `Film` | Film Shelf, Colour Creator, WB Shift, grain/halation bridge, Look tools | ✅ PF3 on R8; UI QEMU-verified |
-| `fspost` | `Film` | Post-shot JPEG crop (7 ratios) + film grain + halation (`XP_*.JPG`); preserves originals | 🧪 optional, safe default (`lvrun=0`) |
 | `fshook` | `Debug` | Read-only post-develop stage-table / RAM probe → `ML/LOGS/FSHOOK.LOG` | 🧪 probe |
-| `gyro_probe` (`gyroprb`) | `Gyro` | Gyro log for Gyroflow, also with Open Gate | 🟡 (see above) |
 | `eislog` | `Debug` | Logs Canon's EIS timers; do not load with `gyroprb` | 🧪 probe |
-| `xpan_mmu` | `Film` | Native multi-aspect stills + native LiveView letterbox | ✅ 65:24, 2.39, 2.35 on R8 |
-| `ogate` | `Movie` | Open Gate 4K 3:2 + widescreen presets, 8-bit/10-bit, playback fixes | ✅ (see above) |
-| `ogqpmax` | `Movie` | Reduces the Open Gate 10-bit stripes; always OFF at boot ([details](docs/OGATE_10BIT_QP_RANGE.md)) | 🟡 (see above) |
 | `batt_v` | `Overlay` | Battery percentage on the LiveView screen | ✅ |
-| `lvlut` | `Movie` | Realtime 3D LUT (Lucky cube), `.cube` conversion, CLog2 tone/profile path | ✅ LUT apply; 🧪 CLog2 |
-| `mlv_lite` (`raw_video/`) | `Movie` | RAW, CRX lossless and `.CRM` recorder | ✅ RAW; 🟡 CRX, CRM |
 | `audiose` | `Audio` | Custom on-card WAV for startup / shutter / half-shutter (`ML/SOUNDS/*.WAV`) | 🟡 optional |
 | `ogprobe` | `Debug` | CRX/algsmgr probes, state dumps, CLog tone-table scan | 🧪 developer |
-| `craw_rec` | — | Early C-RAW container/encoder prototype (superseded by `mlv_lite` + `craw_crx`) | 🧪 legacy |
 | `mvtest`, `mmutest`, `bench` | — | Emulator, MMU and speed tests | 🧪 dev |
 
 > **Do not enable these on the R8:** `crop_rec`, `adtglog2`, `edmac`, `edmaclog`, `raw_twk`, `mlv_snd`, `selftest`, `yolo`. They need functions this port does not have, and one module that cannot be linked stops **all** modules from loading.
@@ -408,10 +401,8 @@ All media and card logs are camera media and **not committed**; hashes and log e
 | Native XPan / multi-aspect stills 6000×2208 / 2512 / 2560 and stock 6000×3368 | `IMG_7315..7318` |
 | Film Sim: PF3/User Def 1 LiveView switching `VELVIA → TREX_BW → CCHROME/PORTRA4` | `FSGUI.LOG: ACTIVE: FJ_CLNEG rc=0`; Film Shelf screenshots `tools/shelf_art/screens/` |
 | Realtime LUT apply + verify + revert, 187,500 B, CLog2 `clog2.lut` | `LVLUT.LOG` (`apply … rc=0`, `verify full … ok [0]/[mid]/[last]`, `revert … failed=0`) |
-| C-RAW 14-bit: 1080p 149 f; 1440p **285 f / 11.4 s**; 6K 11 f; decoded | `M16-0006.MLV`, `CRAW_TEST.LOG`, `crxdec`; samples in `docs/` |
 | CRX lossless, 7 clips, 14/12/10-bit, 1080p to 6016×2516, all frames decoded | `M23-1128..1136.MLV`, `M23-1409.MLV`, `M23-1443.MLV`, [table](docs/RAW_CRAW_CRX.md#crx-lossless) |
 | CRM, 4016×2256 full width 3,542 frames, 6016×3400 1,070 frames, and others | `M24-1623.CRM`, `M24-1723.CRM`, [table](docs/RAW_CRAW_CRX.md#crm) |
-| C-RAW, old writer: effective 11.5 MB/s; card ≥40 MB/s; buffer full 11.4 s; drain ~55 s | `raw.write.speed=1153`, `CRAW_TEST.LOG`, in-camera 323 Mbit/s clip |
 
 ---
 
