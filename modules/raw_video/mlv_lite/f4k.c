@@ -193,7 +193,16 @@ static int fail(const char *why)
     return -1;
 }
 
-int f4k_start(uint8_t *memory, int n)
+int f4k_usable(const void *memory)
+{
+    /* one piece of memory for the DMA too, in a DRAM channel that it may use */
+    uint8_t *cpu = (uint8_t *) UNCACHEABLE(memory);
+    uint64_t ibus = cpu_to_ibus(cpu);
+    return !((uint32_t) memory & 63) && ibus && cpu_to_ibus(cpu + F4K_FRAME - 1) == ibus + F4K_FRAME - 1 &&
+           memiarb_allowed(DMA_CH3_PID, IBUS_DRAM_CH(ibus)) == 1;
+}
+
+int f4k_start(void * const *memory, int n)
 {
     f4k_stop();
     memset(&frame, 0, sizeof(frame));
@@ -201,20 +210,14 @@ int f4k_start(uint8_t *memory, int n)
     start_note = 0;
 
     if (!f4k_ready()) return -1;
-    if (!memory || n < F4K_MIN_BUFFERS || n > F4K_MAX_BUFFERS) return fail("no memory");
+    if (n < F4K_MIN_BUFFERS || n > F4K_MAX_BUFFERS) return fail("no memory");
 
     for (int i = 0; i < n; i++)
     {
-        uint8_t *cpu = (uint8_t *) UNCACHEABLE((((uint32_t) memory + 63) & ~63) + i * F4K_BUFFER);
-        uint64_t ibus = cpu_to_ibus(cpu);
-        /* one piece of memory for the DMA too, in a DRAM channel that it may use */
-        if (!ibus || cpu_to_ibus(cpu + F4K_FRAME - 1) != ibus + F4K_FRAME - 1 ||
-            memiarb_allowed(DMA_CH3_PID, IBUS_DRAM_CH(ibus)) != 1)
-        {
-            return fail("memory not usable for DMA channel 3");
-        }
+        if (!f4k_usable(memory[i])) return fail("memory not usable for DMA channel 3");
+        uint8_t *cpu = (uint8_t *) UNCACHEABLE(memory[i]);
         buffer_cpu[i] = cpu;
-        buffer_ibus[i] = ibus;
+        buffer_ibus[i] = cpu_to_ibus(cpu);
         frame.mark[i] = (volatile uint32_t *)(cpu + F4K_FRAME - 4);
     }
     frame.n = n;

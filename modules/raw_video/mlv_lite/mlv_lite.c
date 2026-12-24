@@ -484,7 +484,12 @@ static GUARDED_BY(settings_sem) struct memSuite * srm_mem_suite = 0;
 static GUARDED_BY(settings_sem) const struct dram3_mem * dram3_mem = 0;   /* DRAM Ch3, held while recording */
 
 static GUARDED_BY(settings_sem) void * fullsize_buffers[3];         /* original image, before cropping, double-buffered; [2] only with crx_sync */
-static GUARDED_BY(settings_sem) int full_4k_buffers = 0;    /* FULL_4K: fullsize_buffers[0] has room for so many frames, 0 = no memory */
+
+/* FULL_4K: these buffers replace fullsize_buffers. They are at the start of several blocks of memory. */
+static GUARDED_BY(settings_sem) void * full_4k_buffer[F4K_MAX_BUFFERS];
+static GUARDED_BY(settings_sem) int full_4k_buffers = 0;
+static GUARDED_BY(settings_sem) struct { void * block; int size; } full_4k_used[F4K_MAX_BUFFERS + 1];
+static GUARDED_BY(settings_sem) int full_4k_largest = 0;    /* largest block, for the error message */
 static GUARDED_BY(LiveViewTask) int fullsize_buffer_pos = 0;        /* which of the full size buffers (double buffering) is currently in use */
 
 // Protect frame slots and the write queue, for card spanning
@@ -1871,6 +1876,47 @@ void add_slots(intptr_t ptr, int size, int dram_ch, int max_frame_size)
     add_reserved_slots((void*)ptr, dram_ch, group_size / max_frame_size);
 }
 
+/* FULL_4K: take the buffers, and the memory for the .CRM header, from the start of the blocks */
+static REQUIRES(settings_sem)
+void full_4k_alloc(struct memSuite * mem_suite)
+{
+    struct memChunk * chunk = mem_suite ? GetFirstChunkFromSuite(mem_suite) : 0;
+    for (; chunk; chunk = GetNextMemoryChunk(mem_suite, chunk))
+    {
+        intptr_t block = (intptr_t) GetMemoryAddressOfMemoryChunk(chunk);
+        int size = GetSizeOfMemoryChunk(chunk);
+        intptr_t ptr = (block + 63) & ~63;
+        intptr_t end = block + size;
+        full_4k_largest = MAX(full_4k_largest, size);
+
+        while (full_4k_buffers < F4K_MAX_BUFFERS && ptr + F4K_BUFFER <= end && f4k_usable((void *) ptr))
+        {
+            full_4k_buffer[full_4k_buffers++] = (void *) ptr;
+            ptr += F4K_BUFFER;
+        }
+        if (OUTPUT_CRM && !crm_mem && ptr + CRM_REC_MEM <= end)
+        {
+            crm_mem = UNCACHEABLE(ptr);
+            ptr += CRM_REC_MEM;
+        }
+
+        for (int i = 0; ptr - block >= 64 && i < COUNT(full_4k_used); i++)
+        {
+            if (full_4k_used[i].block) continue;
+            full_4k_used[i].block = (void *) block;
+            full_4k_used[i].size = ptr - block;
+            break;
+        }
+    }
+}
+
+static int full_4k_used_size(void * block)
+{
+    for (int i = 0; i < COUNT(full_4k_used); i++)
+        if (block && full_4k_used[i].block == block) return full_4k_used[i].size;
+    return 0;
+}
+
 static REQUIRES(settings_sem)
 int add_mem_suite(struct memSuite * mem_suite, int chunk_index, int max_frame_size, int fullres_buf_size)
 {
@@ -1889,6 +1935,12 @@ int add_mem_suite(struct memSuite * mem_suite, int chunk_index, int max_frame_si
                 ptr += fullres_buf_size;
                 size -= fullres_buf_size;
                 printf("%x: %s after full-res buffer.\n", ptr, format_memory_size(size));
+            }
+            else if (full_4k)
+            {
+                int used = full_4k_used_size((void*)ptr);
+                ptr += used;
+                size -= used;
             }
 
             add_slots(ptr, size, 0, max_frame_size);
@@ -1958,6 +2010,7 @@ void free_buffers()
 
     /* this buffer is allocated from one of the suites -> nothing to do */
     fullsize_buffers[0] = 0;
+    full_4k_buffers = 0;
     crm_mem = 0;
 
     if (fullsize_buffers[1] && raw_info.buffer)
@@ -2029,9 +2082,11 @@ int setup_buffers()
         fullres_buf_size = ((fullres_buf_size + 63) & ~63) + 64 + CRM_REC_MEM;
     }
 
-    /* FULL_4K: several small frames one after the other, Canon's own buffer is not used */
-    int full_4k_extra = 64 + (OUTPUT_CRM ? 64 + CRM_REC_MEM : 0);
-    if (full_4k) fullres_buf_size = F4K_MAX_BUFFERS * F4K_BUFFER + full_4k_extra;
+    if (full_4k)
+    {
+        /* own buffers, see full_4k_alloc; the value is only compared with the last one */
+        fullres_buf_size = F4K_MAX_BUFFERS * F4K_BUFFER;
+    }
 
     int pre_recording_settings = pre_record | (rec_trigger << 8);
 
@@ -2061,14 +2116,15 @@ int setup_buffers()
     fullsize_buffers[0] = fullsize_buffers[1] = fullsize_buffers[2] = 0;
     crm_mem = 0;
     full_4k_buffers = 0;
-    int wanted_buf_size = fullres_buf_size;
+    full_4k_largest = 0;
+    memset(full_4k_used, 0, sizeof(full_4k_used));
 
-    for (int n = F4K_MAX_BUFFERS; full_4k && !fullsize_buffers[0] && n >= F4K_MIN_BUFFERS; n--)
+    if (full_4k)
     {
-        fullres_buf_size = n * F4K_BUFFER + full_4k_extra;
-        fullsize_buffers[0] = alloc_fullsize_buffer(shoot_mem_suite, fullres_buf_size);
-        if (!fullsize_buffers[0]) fullsize_buffers[0] = alloc_fullsize_buffer(srm_mem_suite, fullres_buf_size);
-        if (fullsize_buffers[0]) full_4k_buffers = n;
+        full_4k_alloc(shoot_mem_suite);
+        full_4k_alloc(srm_mem_suite);
+        printf("4K full width: %d buffers.\n", full_4k_buffers);
+        fullsize_buffers[0] = UNCACHEABLE(raw_info.buffer);     /* not used */
     }
 
     if (fullres_buf_size > 20 * 1024 * 1024 - 1024 && !OUTPUT_VARSIZE)
@@ -2151,7 +2207,7 @@ int setup_buffers()
     }
 
     configured_max_frame_size = max_frame_size;
-    configured_fullres_buf_size = wanted_buf_size;
+    configured_fullres_buf_size = fullres_buf_size;
     configured_pre_recording_settings = pre_recording_settings;
     return 1;
 }
@@ -4831,6 +4887,14 @@ int write_frames(FILE **pf, void *ptr, int dram_ch, int group_size, int num_fram
 static REQUIRES(RawRecTask)
 const char * crm_clip_init()
 {
+    if (full_4k && !crx_size_fits) return f4k_why();
+    if (full_4k && (full_4k_buffers < F4K_MIN_BUFFERS || !crm_mem))
+    {
+        static char reason[64];
+        snprintf(reason, sizeof(reason), "memory: %d buffers, header %s, largest block %d MB",
+                 full_4k_buffers, crm_mem ? "ok" : "none", full_4k_largest >> 20);
+        return reason;
+    }
     if (card_spanning) return "not with Card Spanning";
     if (pre_record || rec_trigger) return "not with Pre-record / Rec trigger";
     if (squeeze_factor != 1.0f) return "squeezed image, set Standby low res OFF";
@@ -5251,7 +5315,7 @@ int crx_clip_start()
     if (full_4k)
     {
         f4k_on = 1;
-        int buffer = f4k_start(full_4k_buffers ? fullsize_buffers[0] : 0, full_4k_buffers);
+        int buffer = f4k_start(full_4k_buffer, full_4k_buffers);
         if (buffer < 0) return crx_refuse(f4k_why());
         first = f4k_buffer(buffer);
     }

@@ -66,7 +66,7 @@ The R8 exposes exactly four readouts to the RAW path; **there is no 2×2 binning
     as Bayer data, to 4016×2256; `f4k.c` makes it write that picture to our buffers. 12-bit formats only, Canon 4K
     24/25/30p without crop. The clip shows what Canon's 4K LiveView shows.
     Status: the picture itself is verified on the body with a test module (8 frames, one decoded).
-    **Recording it is not tested on the body yet.**
+    **No clip recorded on the body yet**: the first try was refused, its buffers needed one block of 45 MB (fixed).
     - It patches six words of Canon's code and tables in RAM (MMU) when the module loads, and only if this size and a
       CRX format are already selected. After selecting it, restart the camera once.
     - Canon reads the patched setting when it sets up LiveView, which at power-on is over before the module loads. So
@@ -107,7 +107,8 @@ The R8 exposes exactly four readouts to the RAW path; **there is no 2×2 binning
 
 - **Source**: the full-size frame written by the sensor DMA (EDMAC channel 8), double-buffered. The
   crop window is applied through the start address; the pitch is the full readout width.
-  For `4016x2256 full width`: the second output of Canon's RawPro engine (channel 3), three or four buffers.
+  For `4016x2256 full width`: the second output of Canon's RawPro engine (channel 3), three or four buffers taken from separate
+  blocks of memory (no free block of the camera holds three of them and the header).
 - **Descriptor**: 22 words. `[0]` type 0 (lossless), `[1]`/`[2]` width and height, `[5]` bit depth of the
   **source data**, `[6]`/`[7]` IBus address, `[8]` pitch in pixels. The encoder computes its read pitch as
   pitch × depth / 8. Types 0 and 13 accept any depth ≥ 8 (`0xE088F556`); only the movie types 0x12 and

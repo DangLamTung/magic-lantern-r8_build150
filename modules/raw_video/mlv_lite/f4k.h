@@ -23,7 +23,7 @@
 #define F4K_SENSOR_W    6024                    /* the part of the sensor that is in the picture */
 #define F4K_SENSOR_H    3384
 #define F4K_FRAME       (F4K_WIDTH * F4K_HEIGHT * 3 / 2)
-#define F4K_BUFFER      ((F4K_FRAME + 127) & ~63)
+#define F4K_BUFFER      ((F4K_FRAME + 127) & ~63)       /* with some space after it */
 #define F4K_MIN_BUFFERS 3
 #define F4K_MAX_BUFFERS 4
 
@@ -39,9 +39,12 @@ const char *f4k_why(void);
 /* Stock 4K without crop: LiveView only has to be set up again. */
 int f4k_right_mode(void);
 
-/* Let Canon write to n buffers of F4K_BUFFER bytes, one after the other in uncached memory.
+/* Can Canon's DMA write a frame to this address (multiple of 64)? */
+int f4k_usable(const void *memory);
+
+/* Let Canon write to n buffers of F4K_FRAME bytes, all f4k_usable().
  * Returns a complete frame for a test (its buffer number), or -1 and f4k_why(). */
-int f4k_start(uint8_t *memory, int n);
+int f4k_start(void * const *memory, int n);
 
 /* From here on frame_ready(buffer) is called for each complete frame, from Canon's task: no
  * waiting in there. The next call comes after f4k_release(), with the next LiveView frame. */
