@@ -75,10 +75,6 @@ Memory layout and known issues: [OPEN_GATE.md](OPEN_GATE.md).
 
 | File | Derived from | What it is | SHA-256 |
 |---|---|---|---|
-| `img/og_stock_4k50_10bit_16x9.jpg` | `MVI_7703` @ t=2 s | stock 4K50 10-bit 3840×2160 frame, scaled 1600 px | `f995591a0c5ccd99026acd9dd6a5a7bfc70dd2064d47795324448d0b8e4827ec` |
-| `img/og_4k50_10bit_frame.jpg` | `MVI_7699` @ t=10 s | Open Gate 4K50 10-bit 3840×2560 frame, scaled 1600 px | `7b9445237e21e84ad5bb5d3922ed54ada6c3a40ac48f1e97ce210b618074e84f` |
-| `og_4k50_10bit_6s.mp4` | `MVI_7699` t=8..14 s | 960×640 H.264, 50 fps, 300 frames | `c2d150e45a29fbac61f58c3e960d02493022f70c1bfc15264c2772627cc1241d` |
-| `og_4k50_10bit_6s.gif` | same clip, fps=6, 360 px | inline preview | `68bf6590a55c5821f4d7d1182bd7a9beda712614627e36cef154fc83eb09e38c` |
 | `img/craw_1080p_ob_strip.jpg` | `M13-2346.MLV` frame 2 (decoded, 1920×1080) | shows the left optical-black strip (154 columns) | `f2a9d30b1e0df33c70b1a72d895c819acd22272234d68b37754cee750de02e39` |
 | `img/craw_1080p_cropped.jpg` | same frame, columns 154..1920 | after `craw.skip_x = 154` | `eba9c8bdc0cbf8e1fbc7c866f64bc57276021f1ddde39b552f668767a34267a5` |
 | `craw_1080p_6s.mp4` | C-RAW 1080p 149-frame preview (decoded `.MLV`) | 960×540 H.264, 25 fps, 149 frames | `8862bf128950c4350a84d53c7157d0b8996ac8760a41af8b22f2778c81656b23` |
@@ -91,17 +87,6 @@ The 1080p C-RAW clip is `M13-2346.MLV` on the card (1920×1080, CRXV, 14-bit, 14
 ## 5. Reproduce
 
 ```bash
-# frame stills
-ffmpeg -ss 10 -i MVI_7699.MP4 -frames:v 1 -vf scale=1600:-1 -q:v 3 og_4k50_10bit_frame.jpg
-ffmpeg -ss 2  -i MVI_7703.MP4 -frames:v 1 -vf scale=1600:-1 -q:v 3 og_stock_4k50_10bit_16x9.jpg
-
-# 6 s clip (MP4 + GIF) from the 102.72 s Open Gate 10-bit take
-ffmpeg -ss 8 -t 6 -i MVI_7699.MP4 -vf scale=960:640 -c:v libx264 -preset slow -crf 27 \
-       -pix_fmt yuv420p -movflags +faststart -an og_4k50_10bit_6s.mp4
-ffmpeg -ss 8 -t 6 -i MVI_7699.MP4 \
-       -vf "fps=6,scale=360:-1,split[s0][s1];[s0]palettegen=max_colors=96[p];[s1][p]paletteuse=dither=bayer:bayer_scale=4" \
-       og_4k50_10bit_6s.gif
-
 # C-RAW frame + OB crop (decode the MLV with analysis/craw_hw/M13-2346_dng/crxdec.cpp first)
 ffmpeg -ss 2 -i M13-2346_preview.mp4 -frames:v 1 -pix_fmt rgb24 craw_full.png
 python3 - <<'PY'

@@ -59,7 +59,7 @@ Legend: ✅ verified on a real EOS R8 with logs/clips · 🟡 works with caveats
 
 <table>
 <tr>
-<td width="50%" align="center"><img src="docs/img/og_4k50_10bit_frame.jpg" alt="Open Gate 4K50 10-bit"><br><sub><b>Open Gate 4K50 10-bit HEVC 4:2:2 · 3840×2560 · 323 Mbit/s</b></sub></td>
+<td width="50%" align="center"><img src="docs/img/liveview_hud.png" alt="LiveView with Global Draw"><br><sub><b>Global Draw on LiveView (screenshot from the emulator)</b></sub></td>
 <td width="50%" align="center"><img src="docs/img/film_shelf.png" alt="Film Shelf"><br><sub><b>Film Shelf — Film Simulation / User Def 1 recipes</b></sub></td>
 </tr>
 <tr>
@@ -138,7 +138,7 @@ Full details: **[docs/FILM_SIMULATION.md](docs/FILM_SIMULATION.md)**.
 | Preset | Mode | Card result (real R8) |
 |---|---|---|
 | `Enable Open Gate (24-30p)` | 4K 24–30p, 8-bit H.264 (`3840×2560`) | clips up to 13.68 s, 117–222 Mbit/s (`MVI_7686..7691`) |
-| `Enable Open Gate (24-30p)` + 10-bit HEVC / C-Log3 | 4K 25p, 10-bit HEVC 4:2:2 (`3840×2560`) | `MVI_7696` 5.56 s, 194 Mbit/s; `MVI_7699` 6 s sample |
+| `Enable Open Gate (24-30p)` + 10-bit HEVC / C-Log3 | 4K 25p, 10-bit HEVC 4:2:2 (`3840×2560`) | `MVI_7696` 5.56 s, 194 Mbit/s |
 | `Enable Open Gate 50/60p` | 4K 50/60p, 8-bit H.264 (`3840×2560`) | 6.08–13.68 s, up to 222 Mbit/s |
 | **`Enable OG 50/60p 10-bit`** | **4K 50p, 10-bit HEVC 4:2:2 C-Log3 (`3840×2560`)** | **102.72 s / 5136 frames / 323 Mbit/s / 4.15 GB** (`MVI_7700/7701`), 28.52 s (`MVI_7702`) |
 
@@ -157,15 +157,7 @@ Full details: **[docs/FILM_SIMULATION.md](docs/FILM_SIMULATION.md)**.
 
 The 3:2 preset is the verified one in `docs/EVIDENCE.md`; the cinema widescreen presets are one-click variants of the same encoder/playback path (not all individually hardware-verified — test per mode).
 
-Stock 4K50 10-bit (`3840×2160`) vs Open Gate 10-bit 50p (`3840×2560`):
-
-| Stock `MVI_7703` | Open Gate 10-bit 50p `MVI_7699` |
-|---|---|
-| ![Stock 4K50 10-bit](docs/img/og_stock_4k50_10bit_16x9.jpg) | ![Open Gate 4K50 10-bit](docs/img/og_4k50_10bit_frame.jpg) |
-
-6 s of the 10-bit 50p Open Gate clip: [`docs/og_4k50_10bit_6s.mp4`](docs/og_4k50_10bit_6s.mp4)
-
-![Open Gate 10-bit 50p preview](docs/og_4k50_10bit_6s.gif)
+Clip data (`ffprobe`, hashes) for stock 4K50 10-bit and Open Gate 10-bit 50p: [docs/EVIDENCE.md](docs/EVIDENCE.md).
 
 ### Key points & limits
 
