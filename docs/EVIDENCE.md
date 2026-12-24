@@ -82,6 +82,7 @@ Memory layout and known issues: [OPEN_GATE.md](OPEN_GATE.md).
 | `img/crm_6k_lantern.jpg` | `M24-1750.CRM` frame 129 | 6016×3400, +3 EV, scaled to 2400 px, recording data added below | `000e465f3866f242e91be48e32af238c27785de56c51de4fb0e600c09f8a0bf9` |
 | `img/crm_6k_tree.jpg` | `M24-1752.CRM` frame 0 | whole frame, +3.6 EV, faces blurred, scaled to 2400 px | `3a903128ee9c67b8d85272bd5210d29b0c387bc788bef90ac6e8f74863f50316` |
 | `img/crm_6k_tree_6016.jpg` | `M24-1752.CRM` frame 0 | the same at 6016×3400, not scaled | `e5782b71087114fac101db7be96d553c52d2563378569886964c0e1aae3d3997` |
+| `img/crm_6k_crop_map.jpg` | `M24-1752.CRM` frame 0, `M24-1750.CRM` frame 129 | the two whole frames in the 3:2 sensor area, crop boxes, a 2376×900 detail at 100% | `025f29400efd3fa29ed65c958d5c4ef78a6ddc2d2b10a0ab26f3735b161e679e` |
 | `img/og_4k50_3x2.jpg` | `MVI_7734.MP4` at 8.0 s | 3840×2560 scaled to 2400 px, recording data added below | `426d50ae75459de68ea60526ca23afd3d5b375a19eaa330d8ab5ee0708056037` |
 | `img/og_4k50_preview.mp4` | `MVI_7734.MP4`, 7-13 s | 960×640, 50p, H.264, no sound | `79d8f7bae7aabbe4585b4e55bd3e696703b42cd5f95817618c7a07266341d156` |
 | `img/gyroflow_og25p.mp4` | `MVI_7839.MP4`, frames 0-111 | full frame, faces blurred, contrast raised, original left and stabilised right, 1920×684, 25p, H.264, no sound | `18661dd53559043d9ddb2141bba11afe34aac7d183f599b1cebe6acc7e521f2e` |
