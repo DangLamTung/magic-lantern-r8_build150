@@ -2,7 +2,7 @@
 
 # Magic Lantern for Canon EOS R8
 
-**Firmware `1.5.0` · DIGIC X / Prima · native multi-aspect & XPan · film simulation · 4K Open Gate · gyro log · C-RAW (Canon CRX) · realtime LUT & CLog2 research**
+**Firmware `1.5.0` · DIGIC X / Prima · native multi-aspect & XPan · film simulation · 4K Open Gate · 6K / 4K RAW video · gyro log · realtime LUT & CLog2 research**
 
 [![Camera](https://img.shields.io/badge/camera-Canon%20EOS%20R8-1f1f1f?style=flat-square)](#)
 [![Firmware](https://img.shields.io/badge/firmware-1.5.0-2f6fdb?style=flat-square)](#)
@@ -11,9 +11,9 @@
 [![Hardware](https://img.shields.io/badge/verified-on%20real%20EOS%20R8-brightgreen?style=flat-square)](#evidence)
 [![Companion](https://img.shields.io/badge/companion-qemu--canon--r8-6f42c1?style=flat-square)](https://github.com/DangLamTung/qemu-canon-r8)
 
-**Native XPan / multi-aspect** · **Film Simulation (Film Shelf + PF3)** · **Open Gate 3:2 & cinema aspects** · **RAW + C-RAW / CRX encoder** · **Realtime 3D LUT & CLog2 R&D**
+**Native XPan / multi-aspect** · **Film Simulation (Film Shelf + PF3)** · **Open Gate 3:2 & cinema aspects** · **6K / 4K 12-bit RAW video** · **Realtime 3D LUT & CLog2 R&D**
 
-[Quick start](#quick-start) · [Features](#feature-matrix) · [XPan](#native-xpan--multi-aspect) · [Film Sim](#film-simulation) · [Open Gate](#open-gate-4k--aspect-ratios) · [Gyro](#gyro-log-for-gyroflow) · [RAW & CRX](#raw--c-raw--canon-crx-encoder) · [LUT / CLog2](#realtime-lut--clog2-research) · [Evidence](#evidence) · [Companion QEMU](https://github.com/DangLamTung/qemu-canon-r8)
+[Quick start](#quick-start) · [6K RAW](#6k-and-4k-raw-video-on-the-card) · [Features](#feature-matrix) · [XPan](#native-xpan--multi-aspect) · [Film Sim](#film-simulation) · [Open Gate](#open-gate-4k--aspect-ratios) · [Gyro](#gyro-log-for-gyroflow) · [RAW & CRX](#raw--c-raw--canon-crx-encoder) · [LUT / CLog2](#realtime-lut--clog2-research) · [Evidence](#evidence) · [Companion QEMU](https://github.com/DangLamTung/qemu-canon-r8)
 
 </div>
 
@@ -36,6 +36,30 @@ Companion emulator, QEMU regression suite and ROM research notes: **[DangLamTung
 
 ---
 
+## 6K and 4K RAW video on the card
+
+The stock R8 records 4K UHD as H.264 or HEVC, and [its specifications](https://www.canon-europe.com/cameras/eos-r8/specifications/) list no RAW video. With `mlv_lite` it records
+**12-bit RAW up to 6016×3400 to the SD card**, compressed by Canon's own CRX encoder.
+
+![6K RAW frame with its recording data](docs/img/crm_6k_lantern.jpg)
+
+*One frame of a 6K `.CRM` clip, brightened by 3 stops in post. The recording data comes from the file and its log.*
+
+| Recording mode | Resolution | Field of view | Format | Longest clip so far |
+|---|---|---|---|---|
+| **6K** | **6016×3400** (16:9) | full width | 12-bit lossy `.CRM` | **42.8 s**, 1,070 frames |
+| **6K CinemaScope** | **6016×2516** (2.39:1) | full width | 12-bit lossy `.CRM` | **84 s**, 2,100 frames |
+| **4K full width** | **4016×2256** (16:9) | full width, shrunk by the camera | 12-bit lossy `.CRM` | **142 s**, 3,542 frames |
+| 4K 3:2 | 3840×2560 | 1.57× crop | 12-bit lossy `.CRM` | 111 s, 2,777 frames |
+| 4K UHD | 3840×2160 | 1.57× crop | 12-bit lossy `.CRM` | 118 s, 2,944 frames |
+| 6K CinemaScope, lossless | 6016×2516 (2.39:1) | full width | 10-bit lossless `.MLV` | 16.7 s, 418 frames |
+| 1440p, lossless | 2560×1440 | 2.34× crop | 12-bit lossless `.MLV` | 62 s, 1,552 frames |
+
+All recorded on an EOS R8 at 25p, on a UHS-II card that writes 42 to 50 MiB/s in the camera. The 6K 16:9 and the lossless clips ended when the memory was full, the
+4K full-width and 4K UHD clips when REC was pressed. Experimental: no sound yet, and only [our MLV App fork](#opening-the-clips) opens the `.CRM` files.
+
+---
+
 ## Feature matrix
 
 | Feature | Module(s) | Status | Where |
@@ -43,7 +67,7 @@ Companion emulator, QEMU regression suite and ROM research notes: **[DangLamTung
 | Core ML port: boot, menu, tasks, modules, FIO, `XCM[2]` compositor, Global Draw, **XPan 2.71:1 cropmark** | core, `platform/R8.150` | ✅ real R8 | [§ Core](#core--global-draw) |
 | **Native XPan / Multi-Aspect** — native still JPEG + native LiveView letterbox | `xpan_mmu` | ✅ stills 65:24, 2.39:1, 2.35:1 verified on R8; 2.00/1.85/3:1 presets | [§ XPan](#native-xpan--multi-aspect) |
 | **Film Simulation** — Film Shelf, PF3/User Def 1, Colour Creator, WB Shift, grain/halation | `fsgui`, `fspost`, `fshook` | ✅ PF3 → LiveView switching on R8; Film Shelf/creator QEMU-verified; `fspost`/`yuvhook` optional/experimental | [§ Film Sim](#film-simulation) |
-| **Open Gate 4K** — 3:2 `3840×2560`, 4K50 10-bit HEVC, cinema aspect presets | `ogate` | ✅ 8-bit and 10-bit, 25p and 50p on R8; 1.90/2.00/2.39/2.70 presets. **Known issue: autofocus is slower than stock and hunts** | [§ Open Gate](#open-gate-4k--aspect-ratios) |
+| **Open Gate 4K** — 3:2 `3840×2560`, 4K50 10-bit HEVC, cinema aspect presets | `ogate` | ✅ 8-bit 50p, 10-bit 25p, 10-bit 50p (102.72 s) on R8; 1.90/2.00/2.39/2.70 presets. Known issue: autofocus is slower than stock and hunts | [§ Open Gate](#open-gate-4k--aspect-ratios) |
 | **Open Gate 10-bit stripe reduction** — narrower encoder QP range | `ogqpmax` | 🟡 range 12-20 at 25p: no visible stripes in the frames checked, not a full repair; 50p untested; OFF at every boot | [§ Open Gate](#open-gate-4k--aspect-ratios) |
 | **Gyro log for Gyroflow** — runs in parallel with REC, also with Open Gate | `gyro_probe` | 🟡 logging works on R8 (4K25 and Open Gate 25p); alignment to the video unproven, Open Gate and 10-bit files are not aligned | [§ Gyro](#gyro-log-for-gyroflow) |
 | **RAW** — uncompressed 14-bit MLV, readout/aspect/resolution control | `mlv_lite` | ✅ | [§ RAW & CRX](#raw--c-raw--canon-crx-encoder) |
@@ -59,7 +83,7 @@ Legend: ✅ verified on a real EOS R8 with logs/clips · 🟡 works with caveats
 
 <table>
 <tr>
-<td width="50%" align="center"><img src="docs/img/crm_6k_lantern.jpg" alt="6K CRM frame"><br><sub><b>6K 12-bit RAW — 6016×3400 <code>.CRM</code> frame from the R8</b></sub></td>
+<td width="50%" align="center"><img src="docs/img/crm_6k_tree.jpg" alt="Part of a 6K CRM frame"><br><sub><b>12-bit RAW — part of a 6016×3400 <code>.CRM</code> frame, 25p, 1/45, f/2.8, EF40mm f/2.8 STM</b></sub></td>
 <td width="50%" align="center"><img src="docs/img/film_shelf.png" alt="Film Shelf"><br><sub><b>Film Shelf — Film Simulation / User Def 1 recipes</b></sub></td>
 </tr>
 <tr>
@@ -194,24 +218,30 @@ Full details: **[docs/GYRO.md](docs/GYRO.md)**.
 `raw_video/mlv_lite` records sensor data at 24, 25 or 30p: uncompressed RAW and **lossless CRX** in an `.MLV`, and **lossy CRX in a
 `.CRM`** (Cinema RAW Light). CRX is Canon's own encoder, the one behind `.CR3`.
 
-| 6K, whole frame scaled down | 6K, part of the frame |
-|---|---|
-| ![6K CRM, snow lantern](docs/img/crm_6k_lantern.jpg) | ![6K CRM, tree](docs/img/crm_6k_tree.jpg) |
-| `M24-1750.CRM`, 6016×3400 25p 12-bit, 3.1 MB per frame, brightened 3 stops | `M24-1752.CRM`, 3776 of 6016 pixels wide, 3.3 MB per frame, brightened 3.6 stops |
+Sizes and clip lengths: [6K and 4K RAW video](#6k-and-4k-raw-video-on-the-card). There are three more crops: `3520x1980`, `2560x1440` and `1920x1080`.
 
-### Sizes
+### Uncompressed, lossless or lossy
 
-| CRX size | Field of view | `.CRM` clips recorded at 25p | On a card with 45-50 MiB/s |
+| | RAW | CRX lossless | CRX lossy |
 |---|---|---|---|
-| **`6016x3400 16:9`** | full width | 1,070 frames / **42.8 s** | until the memory is full |
-| **`6016x2516 2.39:1`** | full width | 2,100 frames / **84 s** | at the limit |
-| **`4016x2256 full width`** (default) | full width, shrunk by the camera | 3,542 frames / **142 s** | continuous |
-| `3840x2560 3:2 crop` | 1.57× crop | 2,777 frames / 111 s | continuous |
-| `3840x2160 crop` | 1.57× crop | 2,944 frames / 118 s | continuous |
-| `3520x1980`, `2560x1440`, `1920x1080` | 1.70×, 2.34×, 3.13× crop | 1,906 frames / 76 s at 3520×1980 | continuous |
+| **File** | `.MLV` | `.MLV` | `.CRM` (Cinema RAW Light) |
+| **Sensor data** | 14 bits | 14, 12 or 10 bits | 12 bits |
+| **What is lost** | nothing | nothing: decoding gives the same numbers | fine detail is rounded, coarse detail is kept exactly |
+| **How** | — | prediction and short codes | 3-level wavelet, then rounding |
+| **Bits per pixel** | 14 | 5.0-7.1 at 14 bits, 5.1-6.4 at 12, 2.3-2.9 at 10 | 0.85-2.2 |
+| **One 4K UHD frame** | 14.5 MB | 5.3-6.7 MB at 12 bits | about 1.3 MB |
+| **4K UHD at 25p** | 363 MB/s | 130-170 MB/s at 12 bits | about 32 MB/s |
+| **6K 6016×3400 at 25p** | 895 MB/s | 330-410 MB/s at 12 bits | 67-143 MB/s |
+| **Good for** | tests | short takes, highest quality | long takes |
 
-- No frame was lost by the encoder in these clips. The size of a `.CRM` follows the scene, there is no fixed bitrate: 0.85 to 2.2 bits per pixel.
-- **Lossless CRX** needs 2.3 to 7.1 bits per pixel: 1440p with 12 bits ran 62 s, 6016×2516 with 10 bits 16.7 s, then the memory was full.
+- The lossy numbers for 4K and 6K are measured clips. The others are calculated from the bits per pixel of real clips in other sizes; the
+  scenes differ, so they show the order of size, not an exact comparison.
+- What Canon calls **C-RAW** in photos is the lossy kind. The `.MLV` clips are the lossless kind, like RAW `.CR3` photos.
+- Neither kind has a fixed bitrate: noise, fine detail and light make the files bigger.
+- 12 and 10 bits drop the 2 or 4 lowest bits in the sensor DMA, before CRX.
+
+### Good to know
+
 - After 4 GB a `.CRM` goes on in a new file; tested on a computer, not on the camera yet. No clip has sound yet.
 - Sizes above 1080p need Canon 4K and *Standby low res* OFF. 50/60p is refused, because Canon's firmware asserts.
 - **The picture looks dark with Canon Log on**: the camera then exposes about 4 stops lower, and RAW has no log curve. Raise the exposure in the

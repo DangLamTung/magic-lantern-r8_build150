@@ -75,7 +75,7 @@ Memory layout and known issues: [OPEN_GATE.md](OPEN_GATE.md).
 
 | File | Derived from | What it is | SHA-256 |
 |---|---|---|---|
-| `img/crm_6k_lantern.jpg` | `M24-1750.CRM` frame 129 | 6016×3400, +3 EV, scaled to 2400 px | `e540806d9c681da4bda7e03bdf3640ac7549c91589b5a592f151e00a26adaa2c` |
+| `img/crm_6k_lantern.jpg` | `M24-1750.CRM` frame 129 | 6016×3400, +3 EV, scaled to 2400 px, recording data added below | `000e465f3866f242e91be48e32af238c27785de56c51de4fb0e600c09f8a0bf9` |
 | `img/crm_6k_tree.jpg` | `M24-1752.CRM` frame 0 | columns 0-3776, rows 1000-3130, +3.6 EV, scaled to 2400 px | `df03bc347d632469297dfa165d00d8a73bf6c9fb1d36f195e0d044c9f9ef58f2` |
 
 The 1080p C-RAW clip is `M13-2346.MLV` on the card (1920×1080, CRXV, 14-bit, 149 frames); the
