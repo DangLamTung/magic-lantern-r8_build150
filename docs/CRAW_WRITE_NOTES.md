@@ -52,6 +52,26 @@ sensor DMA (14/12/10-bit) -> full-size buffer A / B (double buffering)
 - Before the file is created, one frame is encoded and copied. If the size, bit depth or data are not
   as expected, the clip is refused and the reason is shown.
 
+## Card file mode (new, not recorded yet)
+
+Clip `M24-1115.CRM` was written at 23.84 MiB/s, the clips the day before at 47.4 and 47.6 [M]. The writes were the
+same: 26 MB each, no waiting between them (17 ms in 103 s). So the time was spent below `FIO_WriteFile`.
+Two things in Canon's ROM can make that difference; which one it was, or something else, is not known [U].
+
+1. **Bus clock** (`0xE01A27D0`). Canon starts an SDR104 card at 195 MHz and, if the tuning fails, goes down to
+   156, 130 or 111 MHz; SDR50 runs at 97.5, then 65 MHz. At 4 bits per clock 65 MHz is 32.5 MB/s at most. The
+   choice is made when the card is started, so it can differ from one power-on to the next.
+2. **Where the file goes.** Canon creates its own MP4 and CRM files with `CreateSC` (`0xE08528D8`), ML with `Create`
+   (`0xE08526B0`). `CreateSC` turns on the speed class mode of the card: clusters come from allocation units that are
+   completely free. A plain file can end up in units that hold other files, where the card has to move data first.
+
+*Movie > RAW video > Memory > Card file mode*: **Normal** (default) or **Canon movie** (`CreateSC`; before the header is
+written the file is closed with `CloseSC` and opened again, as Canon does). See `r8_card.c`.
+If the camera stops during a *Canon movie* clip, it is not known how much of the file can be recovered [U].
+
+Bus mode, clock, speed class and allocation unit are on the LCD during a CRX clip, and in the clip log at the start
+and the end.
+
 ## Tests on the body
 
 23 December, 25p. All frames of all clips decoded [M]. The first five were made *before* the sensor wait and the
@@ -106,7 +126,9 @@ Written after REC stops, always appended, so nothing of an earlier clip is lost:
   - `bad`, `too big`, `late`: lost frames, with number and reason of the first bad one (late frames are gaps in the numbering);
   - `sensor wait`: time from vsync to the last row; `timeouts` must be 0;
   - `copy errors`: failed copies and how many the second attempt repaired, with the EDMAC state at the first one;
-  - `ms`: `vsync to done` must stay below the frame time.
+  - `ms`: `vsync to done` must stay below the frame time;
+  - `write speed`: per 5 s, and separately for normal memory and DRAM Ch3;
+  - `file mode`, `card`: see *Card file mode*. `bus` 1 = UHS-I, 2 = UHS-II; `mode` 4 = SDR50, 5 = SDR104.
 
 Speeds are MiB/s (2^20 bytes/s), also where the screen and the menu say MB/s.
 

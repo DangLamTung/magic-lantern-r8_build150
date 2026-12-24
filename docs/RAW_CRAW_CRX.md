@@ -217,7 +217,7 @@ live (`CRASH01.LOG`, row 6 = 4K 50/60p family). Use 24/25/30p for RAW/C-RAW.
 
 - `.CRM` at 6016×2516: two clips stopped without header or log, after 0.3 to 10 s. The cause is not known.
 - In `M24-1115.CRM` 2 of about 80,000 EDMAC copies never started (repeated, no data lost), and the card was half as fast
-  as before. Cause of both not known.
+  as before. Cause of both not known; for the card see *Card file mode* in [CRAW_WRITE_NOTES.md](CRAW_WRITE_NOTES.md).
 - `.CRM` at 1920×1080 without lost frames, 6016×3400, then with sound; Premiere and Resolve.
 - 1920×1080 10-bit, panning over vertical lines: torn before the sensor wait, not recorded since.
 - 1920×1080 12-bit for 3 minutes; 24p and 30p.
@@ -231,6 +231,8 @@ live (`CRASH01.LOG`, row 6 = 4K 50/60p family). Use 24/25/30p for RAW/C-RAW.
   cropping, slots, writer.
 - [`modules/raw_video/mlv_lite/craw_crx.c`](../modules/raw_video/mlv_lite/craw_crx.c) —
   CRX encoder stage (start/encode/release).
+- [`modules/raw_video/mlv_lite/r8_card.c`](../modules/raw_video/mlv_lite/r8_card.c) — files in the card's speed class
+  mode, SD bus state.
 - [`modules/raw_video/mlv_lite/crx_size.h`](../modules/raw_video/mlv_lite/crx_size.h) — the fixed CRX sizes.
 - [`modules/raw_video/mlv_lite/crm_rec.c`](../modules/raw_video/mlv_lite/crm_rec.c) — `.CRM` recording. The files
   in `crm/` are from `modules/crmraw` of

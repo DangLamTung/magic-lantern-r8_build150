@@ -65,6 +65,7 @@
 #include "r8_audio.h"
 #include "crx_size.h"
 #include "crx_status.h"
+#include "r8_card.h"
 #include "raw.h"
 #include "zebra.h"
 #include "focus.h"
@@ -289,6 +290,7 @@ static CONFIG_INT("raw.audio", mlv_audio, 0);
 static CONFIG_INT("raw.output_format", output_format, 3);
 /* mirror of Canon's "Standby: Low res." movie setting */
 static CONFIG_INT("raw.standby_low_res", standby_low_res, 1);
+static CONFIG_INT("raw.speed_class", speed_class, 0);   /* R8: files like Canon's movies, see r8_card.c */
 #define OUTPUT_14BIT_NATIVE 0
 #define OUTPUT_12BIT_UNCOMPRESSED 1
 #define OUTPUT_10BIT_UNCOMPRESSED 2
@@ -3967,6 +3969,9 @@ static void crx_status_task(void * unused)
                    stopped[0] ? "STOPPED " : "", step, s ? now - crx_status.step_ms : 0,
                    rec_step_name[r], crx_status.write_kb, r ? now - crx_status.rec_ms : 0,
                    crx_stat.copy_failed[0] + crx_stat.copy_failed[1]);
+        char card[128];
+        r8_card_text(card, sizeof(card));
+        bmp_printf(FONT_MED, 30, 130, "%s  ", card);
     }
 }
 
@@ -4547,6 +4552,25 @@ int write_mlv_chunk_headers(FILE *f, int chunk, int card_index)
 static GUARDED_BY(RawRecTask) int file_size_limit = 0;         /* have we run into the 4GB limit? */
 static GUARDED_BY(RawRecTask) int mlv_chunk = 0;               /* MLV chunk index from header */
 
+/* R8, one card: is this clip written in the card's speed class mode? Fixed for the whole clip. */
+static GUARDED_BY(RawRecTask) int clip_speed_class = 0;
+static GUARDED_BY(RawRecTask) char card_at_start[128];
+
+static REQUIRES(RawRecTask)
+FILE * create_clip_file(const char * filename)
+{
+    return clip_speed_class ? r8_card_create(filename) : FIO_CreateFile(filename);
+}
+
+/* For a new file that could not be used. */
+static REQUIRES(RawRecTask)
+void drop_clip_file(FILE * f, const char * filename)
+{
+    if (clip_speed_class) f = r8_card_end_of_data(f, filename);
+    if (f) FIO_CloseFile(f);
+    FIO_RemoveFile(filename);
+}
+
 /* update the frame count and close the chunk */
 static REQUIRES(RawRecTask)
 void finish_chunk(FILE *f, int card_index)
@@ -4558,9 +4582,13 @@ void finish_chunk(FILE *f, int card_index)
     /* call the CBRs which may update fields */
     mlv_rec_call_cbr(MLV_REC_EVENT_BLOCK, (mlv_hdr_t *)&file_hdr[card_index]);
     
-    FIO_SeekSkipFile(f, 0, SEEK_SET);
-    FIO_WriteFile(f, &file_hdr[card_index], file_hdr[card_index].blockSize);
-    FIO_CloseFile(f);
+    if (clip_speed_class) f = r8_card_end_of_data(f, chunk_filename[card_index]);
+    if (f)
+    {
+        FIO_SeekSkipFile(f, 0, SEEK_SET);
+        FIO_WriteFile(f, &file_hdr[card_index], file_hdr[card_index].blockSize);
+        FIO_CloseFile(f);
+    }
     chunk_frame_count[card_index] = 0;
 }
 
@@ -4592,7 +4620,7 @@ int write_frames(FILE **pf, void *ptr, int dram_ch, int group_size, int num_fram
 
         printf("About to reach 4GB limit.\n");
         printf("Creating new chunk: %s\n", chunk_filename[card_index]);
-        FILE* g = FIO_CreateFile(chunk_filename[card_index]);
+        FILE* g = create_clip_file(chunk_filename[card_index]);
 
         if (!g)
             return 0;
@@ -4609,8 +4637,7 @@ int write_frames(FILE **pf, void *ptr, int dram_ch, int group_size, int num_fram
         else
         {
             printf("New chunk didn't work. Card full?\n");
-            FIO_CloseFile(g);
-            FIO_RemoveFile(chunk_filename[card_index]);
+            drop_clip_file(g, chunk_filename[card_index]);
             mlv_chunk--;
             return 0;
         }
@@ -4657,7 +4684,7 @@ int write_frames(FILE **pf, void *ptr, int dram_ch, int group_size, int num_fram
         /* try to create a new chunk */
         get_next_chunk_file_name(raw_movie_filename, ++mlv_chunk, chunk_filename[card_index], card_index);
         printf("Creating new chunk: %s\n", chunk_filename[card_index]);
-        FILE *g = FIO_CreateFile(chunk_filename[card_index]);
+        FILE *g = create_clip_file(chunk_filename[card_index]);
         if (!g) return 0;
         
         file_hdr[card_index].fileNum = mlv_chunk;
@@ -4677,8 +4704,7 @@ int write_frames(FILE **pf, void *ptr, int dram_ch, int group_size, int num_fram
         else /* new chunk didn't work, card full */
         {
             printf("New chunk didn't work. Card full?\n");
-            FIO_CloseFile(g);
-            FIO_RemoveFile(chunk_filename[card_index]);
+            drop_clip_file(g, chunk_filename[card_index]);
             mlv_chunk--;
             return 0;
         }
@@ -4742,8 +4768,16 @@ void crm_close_file(FILE **pf)
 {
     /* a failed write may have left something after the last frame */
     int64_t end = FIO_SeekSkipFile(*pf, 0, SEEK_CUR);
-    crm_rec_finish(*pf, MAX(end, written_chunk[0]));
-    FIO_CloseFile(*pf);
+    if (clip_speed_class) *pf = r8_card_end_of_data(*pf, chunk_filename[0]);
+    if (*pf)
+    {
+        crm_rec_finish(*pf, MAX(end, written_chunk[0]));
+        FIO_CloseFile(*pf);
+    }
+    else
+    {
+        DBG_REASON("file not opened again, no CRM header");
+    }
     *pf = 0;
 
     if (!chunk_frame_count[0])
@@ -4765,15 +4799,14 @@ int crm_next_file(FILE **pf)
     snprintf(chunk_filename[0], sizeof(chunk_filename[0]), "%s", get_next_raw_movie_file_name());
     snprintf(raw_movie_filename, sizeof(first), "%s", first);       /* the same static buffer */
 
-    FILE * f = FIO_CreateFile(chunk_filename[0]);
+    FILE * f = create_clip_file(chunk_filename[0]);
     if (!f) return 0;
 
     written_chunk[0] = crm_rec_open(f);
     written_total[0] += written_chunk[0];
     if (!written_chunk[0])
     {
-        FIO_CloseFile(f);
-        FIO_RemoveFile(chunk_filename[0]);
+        drop_clip_file(f, chunk_filename[0]);
         return 0;
     }
     *pf = f;
@@ -5399,7 +5432,9 @@ void raw_video_rec_task(uint32_t card_index)
             goto cleanup;
         }
         snprintf(chunk_filename[card_index], sizeof(chunk_filename[card_index]), "%s", raw_movie_filename);
-        f = FIO_CreateFile(raw_movie_filename);
+        clip_speed_class = speed_class && crx_supported && !card_spanning;
+        if (crx_supported) r8_card_text(card_at_start, sizeof(card_at_start));
+        f = create_clip_file(raw_movie_filename);
         if (!f)
         {
             DBG_REASON("FIO_CreateFile failed");
@@ -5997,7 +6032,17 @@ cleanup:
             static char al[1024];
             rec_step(REC_STEP_LOG);
             if (dbg_writes && raw_movie_filename && raw_movie_filename[0])
+            {
                 clip_log_write(al, write_log_text(al, sizeof(al)));
+                if (crx_supported)
+                {
+                    static char now[128];
+                    r8_card_text(now, sizeof(now));
+                    n = snprintf(al, sizeof(al), "file mode %s; at the start: %s\nat the end: %s\n",
+                                 clip_speed_class ? "Canon movie" : "normal", card_at_start, now);
+                    clip_log_write(al, MIN(n, (int) sizeof(al) - 1));
+                }
+            }
             n = audio_clip ? r8_audio_report(al, sizeof(al), audio_first_vidf) : 0;
             if (n && raw_movie_filename && raw_movie_filename[0]) clip_log_write(al, n);
             if (crm_clip && raw_movie_filename && raw_movie_filename[0])
@@ -6373,6 +6418,15 @@ static struct menu_entry raw_memory_menu[] =
         .choices = CHOICES("OFF", "16 MB", "32 MB", "64 MB", "128 MB", "256 MB", "512 MB", "1 GB"),
         .help  = "Write a large file on the card at camera startup.",
         .help2 = "Some cards seem to get a bit faster after this.",
+    },
+    {
+        .name = "Card file mode",
+        .priv = &speed_class,
+        .max = 1,
+        .choices = CHOICES("Normal", "Canon movie"),
+        .help  = "Canon movie: the clip is written in the card's speed class mode, like Canon's own",
+        .help2 = "movies, in blocks of the card that are completely free. New, compare the speed.",
+        .shidden = 1,   /* R8 only, see raw_rec_init */
     },
     MENU_EOL,
 };
@@ -6834,7 +6888,9 @@ static unsigned int raw_rec_init()
         small_hacks = 0;
     }
 
-    crx_supported = is_camera("R8", "1.5.0");       /* ROM addresses in craw_crx.c */
+    crx_supported = is_camera("R8", "1.5.0");       /* ROM addresses in craw_crx.c and r8_card.c */
+    struct menu_entry *sc = raw_menu_entry_by_priv(raw_memory_menu, &speed_class);
+    if (sc) sc->shidden = !crx_supported;
     audio_supported = is_camera("R8", "1.5.0");     /* ROM addresses in r8_audio.c */
     output_format_max =
         crx_supported ? OUTPUT_12BIT_CRM :
@@ -6901,6 +6957,7 @@ MODULE_CONFIGS_START()
     MODULE_CONFIG(use_srm_memory)
     MODULE_CONFIG(use_dram3_memory)
     MODULE_CONFIG(small_hacks)
+    MODULE_CONFIG(speed_class)
     MODULE_CONFIG(warm_up)
     MODULE_CONFIG(sync_beep)
     MODULE_CONFIG(mlv_audio)
