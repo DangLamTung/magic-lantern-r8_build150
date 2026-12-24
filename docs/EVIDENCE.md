@@ -88,6 +88,11 @@ Memory layout and known issues: [OPEN_GATE.md](OPEN_GATE.md).
 | `img/site_hero.jpg` | `M24-1750.CRM` frame 129, from `crm_6k_lantern.jpg` | web page: cropped to 2.39:1 | `644eb4dd0a5e750fcdd5a803dc7b166c301ac47ed3f5917e9e418ecab95d841b` |
 | `img/site_open_gate.jpg` | `MVI_7734.MP4` at 8.0 s, from `og_4k50_3x2.jpg` | web page: without the recording data, 1800×1200 | `4e1d23656993174f039a8f7fcf6c605dc79d026d3b393d88054b514723f4b3b2` |
 | `img/site_gyro_poster.jpg` | `gyroflow_og25p.mp4` | web page: still of the video | `8c82d38a2a1635160c86174f01f9da3dbbfb64f3de1fb12821c3296e2410f4fe` |
+| `img/film_ektar100.jpg` | EOS 6D, `samples/dalat/07-yellow-flowers.jpg` in the XPan-Digital-Canon-6D repository | web page: preview computed with the 17³ colour table made for the R8 recipe (Ektar 100), not an R8 photo | `2945a7e82d7a426cf092c4da422d01c97c04b9c0c23579686a04224325ad9144` |
+| `img/film_velvia100.jpg` | EOS 6D, `samples/dalat/01-pine-grove-morning.jpg` in the XPan-Digital-Canon-6D repository | web page: preview computed with the 17³ colour table made for the R8 recipe (Velvia 100), not an R8 photo | `555ac6dc3c539fa2a08e2e1fc2b1f083d8a03de8ab7d7e5e259413164d29dfb9` |
+| `img/film_gold200.jpg` | EOS 6D, `samples/dalat/02-hillside-pines.jpg` in the XPan-Digital-Canon-6D repository | web page: preview computed with the 17³ colour table made for the R8 recipe (Gold 200), not an R8 photo | `c4262c4f47f0cc790b5bed0b434d0d6e0ea804edf3cbc4b98a5e292751cea7a3` |
+| `img/film_hp5.jpg` | EOS 6D, `samples/dalat/10-lake-and-tower.jpg` in the XPan-Digital-Canon-6D repository | web page: preview computed with the 17³ colour table made for the R8 recipe (HP5), not an R8 photo | `04acb30410c7bba4b7cf2081f50e7486ecd249a82071c263225d2ce29c454d82` |
+| `img/film_one_scene.jpg` | EOS 6D, `samples/dalat/11-lake-wide.jpg` in the XPan-Digital-Canon-6D repository | web page: preview computed with the 17³ colour table made for the R8 recipe (no look, Portra 400, Velvia 100, Superia 200, Kodachrome 64, HP5), not an R8 photo | `93667e071158b35b8f554b3844d5652d97904d7f6a0701ba22440fc9eceef98d` |
 
 The 1080p C-RAW clip is `M13-2346.MLV` on the card (1920×1080, CRXV, 14-bit, 149 frames); the
 6K C-RAW clip used in the status doc is `M13-2344.MLV` (6016×3400, 11 frames,
