@@ -75,26 +75,14 @@ Memory layout and known issues: [OPEN_GATE.md](OPEN_GATE.md).
 
 | File | Derived from | What it is | SHA-256 |
 |---|---|---|---|
-| `img/craw_1080p_ob_strip.jpg` | `M13-2346.MLV` frame 2 (decoded, 1920×1080) | shows the left optical-black strip (154 columns) | `f2a9d30b1e0df33c70b1a72d895c819acd22272234d68b37754cee750de02e39` |
-| `img/craw_1080p_cropped.jpg` | same frame, columns 154..1920 | after `craw.skip_x = 154` | `eba9c8bdc0cbf8e1fbc7c866f64bc57276021f1ddde39b552f668767a34267a5` |
-| `craw_1080p_6s.mp4` | C-RAW 1080p 149-frame preview (decoded `.MLV`) | 960×540 H.264, 25 fps, 149 frames | `8862bf128950c4350a84d53c7157d0b8996ac8760a41af8b22f2778c81656b23` |
-| `craw_1080p_6s.gif` | same, fps=6, 360 px | inline preview | `1e5c2072739c829dc7d369ba5fa2fc47bc2d3b6c6ef9299ba06417ff4bec1baf` |
+| `img/crm_6k_lantern.jpg` | `M24-1750.CRM` frame 129 | 6016×3400, +3 EV, scaled to 2400 px | `e540806d9c681da4bda7e03bdf3640ac7549c91589b5a592f151e00a26adaa2c` |
+| `img/crm_6k_tree.jpg` | `M24-1752.CRM` frame 0 | columns 0-3776, rows 1000-3130, +3.6 EV, scaled to 2400 px | `df03bc347d632469297dfa165d00d8a73bf6c9fb1d36f195e0d044c9f9ef58f2` |
 
 The 1080p C-RAW clip is `M13-2346.MLV` on the card (1920×1080, CRXV, 14-bit, 149 frames); the
 6K C-RAW clip used in the status doc is `M13-2344.MLV` (6016×3400, 11 frames,
 `sha256 69ec9c1bf48ab1aad88d3d51824fc1c9378a29e4e52e28656fb110b6c517991e`).
 
 ## 5. Reproduce
-
-```bash
-# C-RAW frame + OB crop (decode the MLV with analysis/craw_hw/M13-2346_dng/crxdec.cpp first)
-ffmpeg -ss 2 -i M13-2346_preview.mp4 -frames:v 1 -pix_fmt rgb24 craw_full.png
-python3 - <<'PY'
-from PIL import Image
-im = Image.open("craw_full.png"); w, h = im.size
-im.crop((154, 0, w, h)).save("craw_1080p_cropped.jpg", quality=88)
-PY
-```
 
 On the camera: `Open Gate ▸ Enable OG 50/60p 10-bit` (cold boot first), 4K 50p, HEVC 10-bit +
 C-Log3, REC; `Open Gate ▸ Enable Open Gate 50/60p` for 8-bit H.264.

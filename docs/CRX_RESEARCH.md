@@ -1,7 +1,7 @@
 # CRX on the EOS R8: lossless and lossy
 
 How Canon's CRX encoder (the one behind `.CR3` and Cinema RAW Light) behaves on the R8, read from the ROM (firmware 1.5.0)
-and from clips recorded with `mlv_lite`. How the recorder works is described in [RAW_CRAW_CRX.md](RAW_CRAW_CRX.md).
+and from clips recorded with `mlv_lite`. How to record, the clips, and the programs that open them: [RAW_CRAW_CRX.md](RAW_CRAW_CRX.md).
 
 **[V]** verified in the ROM or in real clips · **[I]** inferred · **[U]** unknown
 
@@ -13,7 +13,7 @@ and from clips recorded with `mlv_lite`. How the recorder works is described in 
 | Wavelet levels | 0 | 3 |
 | Decoded values | the numbers that went in | close to them, not the same |
 | Sensor data | 14, 12 or 10 bits | 12 bits |
-| Bits per pixel, clip averages | 5.0-7.1 at 14 bits, 5.1-6.4 at 12, 2.2-2.9 at 10 | 1.06-1.71 |
+| Bits per pixel, clip averages | 5.0-7.1 at 14 bits, 5.1-6.4 at 12, 2.2-2.9 at 10 | 0.85-2.23 |
 | Fixed bitrate | no, the scene decides | no, the scene decides |
 | File | `.MLV` | `.CRM` |
 
@@ -87,9 +87,11 @@ values; one step of the 12-bit sensor data is 4 of them. Step 1 means no roundin
 | `M24-1338` | 3840×2160 | 1.25 | 30.9 MiB/s | 37.6 MiB/s |
 | `M24-1216` | 3840×2560 | 1.23 | 35.9 MiB/s | 51.2 MiB/s |
 | `M24-1341` | 6016×2516 | 1.06 | 47.6 MiB/s | 119.4 MiB/s |
+| `M24-1723` | 6016×3400 | 1.05 | 64 MiB/s | not measured |
+| `M24-1753` | 6016×3400 | 2.23 | 136 MiB/s | not measured |
 
 Lossless 12-bit at 3520×1980 needed 118 MB/s in an earlier clip; lossy needs about a quarter of that, in another scene.
-A dark room gives small files. A bright and detailed scene needs more, up to the last column.
+A dark room gives small files. A bright and detailed scene needs more.
 
 ## 4. The stream of the lossy frames
 
@@ -100,7 +102,7 @@ A dark room gives small files. A bright and detailed scene needs more, up to the
   that depth at byte 84, which only the longer form has; without a fix the picture comes out as zero. [V]
 - Black is 2048 and clipped highlights reach 16383 in the decoded values. [V]
 
-## 5. Modes of the encoder in the ROM
+## 5. The encoder in the ROM
 
 | Mode | Use | Encoder id | Colour transform |
 |---|---|---|---|
@@ -109,24 +111,33 @@ A dark room gives small files. A bright and detailed scene needs more, up to the
 | 13 | our `.CRM`; no Canon caller found on the R8 | 22 | 3 |
 | 0x10 and up | Canon's movie recorder | — | not examined |
 
-Mode 13 uses the same start function and the same output buffers as mode 0. If a free buffer has the lossless layout (4 parts),
-the ROM cuts it again into the lossy one (40 parts, `0xE0881424`). [V]
+All of this was read from the disassembly, and the recorder depends on it. [V]
 
-## 6. Opening the clips
+- **Calls**: `ALGSMGR_StartEncode 0xE0A2D0EC`, `GetMainHeader 0xE0A2D656`, `GetRingList 0xE0A2D59C`,
+  `FreeEncBuffer 0xE0A2D6A2`.
+- **Descriptor**, 22 words: `[0]` mode, `[1]`/`[2]` width and height, `[5]` bit depth of the source data, `[6]`/`[7]` its IBus
+  address, `[8]` pitch in pixels. The read pitch is pitch × depth / 8. Modes 0 and 13 take any depth from 8 on
+  (`0xE088F556`); only the movie modes 0x12 and 0x13 insist on 14 (`0xE088F596`).
+- **Mode 13** is set up at `0xE088263A` (encoder id 22 of 30, profile 5, 3 wavelet levels) and `0xE08828DA` (colour transform 3).
+- **Output buffer**: 4 parts for lossless, 40 for lossy; the ROM cuts a free buffer again if the mode changes (`0xE0881424`).
+- **Result list**: the "Sub" header and two entries for each part (`0xE0882FC6`), the second for data that wraps around to the start
+  of the part. A lossy frame has at least 41 pieces with data and up to 83. The `CRXV` record in an MLV holds 40, so lossy frames
+  can only go into a `.CRM`.
+- **Main header**: Canon keeps one per encoder id (`+0x2C0 + 8*id` address, `+0x2C4 + 8*id` size) and builds a new one only while the
+  size is 0 (`0xE0881514`). The recorder clears the size before and after each clip; otherwise a clip gets the frame size
+  of the clip before it.
+- **Workspace**: every encoder init takes a piece of one 128 KB block and never checks its end (`0xE088F1E6`): 2,880 bytes
+  lossless, 12,416 lossy. The recorder gives its piece back after the clip, and refuses a clip if less than 36 KB is left.
+- **12 and 10 bits** are made in the pack unit of the sensor DMA: `0xE0848504` writes `0x01` / `0x11` / `0x21` for 10 / 12 / 14
+  bits. Canon's CRM recorder (`0xE0C083C4`) and the 12-bit branch of LiveView RAW (`0xE0366D36`) both end there. The recorder writes
+  the same values and refuses the clip if they do not read back.
+- For 12 and 10 bits Canon's CRM recorder also sets a field at `0xD24310B4` (`0xE08481C8`). LiveView RAW does not, and
+  neither do we. Its meaning is unknown. [U]
 
-| Program | Lossless `.MLV` | Lossy `.CRM` |
-|---|---|---|
-| **[Our MLV App fork](https://github.com/DangLamTung/MLV-App/tree/claude/crx-r8)** (branch `claude/crx-r8`) | yes | yes, picture only, no sound |
-| MLV App (main project) | no | no |
-| LibRaw | with a small tool around it | decodes the frames with the fix from section 4 |
-| Canon Cinema RAW Development 2.15.10 | — | refuses the files, cause not known |
-| DaVinci Resolve, Premiere | — | not tried |
+**The `CRXV` record** in an MLV frame: 192 bytes of header (`CRXV`, version 1, `n`, `hs`, sizes from +32), the CMP1 main header at +192, then the
+pieces, each padded to 64 bytes. The MLV has `videoClass = 0x1001` (`RAW`, and `0x1000` for CRX, as in `crx2mlv.py` of the EOS R fork).
 
-In the fork, 116 lossy frames (4K and 6K) are pixel-identical to LibRaw with that fix, and the lossless clip
-`M13-2346` (149 frames) is identical to LibRaw too. The fork builds on the CRX work of organic-rust/MLV-App. There is no ready-made
-download; it has to be built from the branch.
-
-## 7. Open
+## 6. Open
 
 - The brightness rule for QP was read from one 4K frame; other scenes were not checked block by block.
 - The visible loss: no lossless and lossy recording of the same still scene has been compared yet. Such a pair (tripod, fixed
