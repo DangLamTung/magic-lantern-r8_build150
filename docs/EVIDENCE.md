@@ -89,6 +89,7 @@ Memory layout and known issues: [OPEN_GATE.md](OPEN_GATE.md).
 | `img/gyroflow_og25p.webp` | `MVI_7839.MP4`, frames 0-111 | full frame, faces blurred, contrast raised, original left and stabilised right, 1200×428, 12.5p, no sound | `4852f23d4deae705febff7c68b8a9fb17f0231d79bb3193c4349ef26eeab4cd2` |
 | `img/site_hero.jpg` | `M24-1750.CRM` frame 129, from `crm_6k_lantern.jpg` | web page: cropped to 2.39:1 | `5fbf7b49cf929849487efeab271e68f8210ccedbcef9ac062d78fbf1a03996e4` |
 | `img/site_tree_0ev.jpg` | `M24-1752.CRM` frame 0 | web page: whole frame, not brightened, not denoised, faces blurred, 2400 px | `8f674a787203fa11fcaea3f29024956072043d29d1fb35052b109a40c0382dc4` |
+| `img/site_tree_3ev.jpg` | `M24-1752.CRM` frame 0 | web page: same file as `crm_6k_tree.jpg` | `4a07ba4c803769a12607fd8403672d0d29963b8a34b6733720c090c7b3323797` |
 | `img/site_lantern_0ev.jpg` | `M24-1750.CRM` frame 129 | web page: whole frame, not brightened, not denoised, 2400 px | `f7909a351b66172083b8e625d0c4b050505ec1c21def337b0704389604699219` |
 | `img/site_lantern_3ev.jpg` | `M24-1750.CRM` frame 129 | web page: whole frame, +3 EV, denoised, 2400 px | `defc36aa10a64a2e275db148aafda5a04fb8b4ce11847ea7ce89d163f9c12fbf` |
 | `img/site_open_gate.jpg` | `MVI_7734.MP4` at 8.0 s, from `og_4k50_3x2.jpg` | web page: without the recording data, 1800×1200 | `4e1d23656993174f039a8f7fcf6c605dc79d026d3b393d88054b514723f4b3b2` |
