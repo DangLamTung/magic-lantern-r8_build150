@@ -65,6 +65,7 @@
 #include "r8_audio.h"
 #include "crx_size.h"
 #include "crx_status.h"
+#include "clip_health.h"
 #include "r8_card.h"
 #include "raw.h"
 #include "zebra.h"
@@ -290,6 +291,7 @@ static CONFIG_INT("raw.audio", mlv_audio, 0);
 static CONFIG_INT("raw.output_format", output_format, 3);
 /* mirror of Canon's "Standby: Low res." movie setting */
 static CONFIG_INT("raw.standby_low_res", standby_low_res, 1);
+static CONFIG_INT("raw.crx_status_lcd", crx_status_lcd, 1);
 static CONFIG_INT("raw.speed_class", speed_class, 0);   /* R8: files like Canon's movies, see r8_card.c */
 #define OUTPUT_14BIT_NATIVE 0
 #define OUTPUT_12BIT_UNCOMPRESSED 1
@@ -3932,6 +3934,39 @@ static void crx_process_slot(int slot_index, int fullsize_index)
     }
 }
 
+/* Canon's auto power off during a clip. ML's powersave_prohibit() does nothing on the R8:
+ * the property is not in the port's write list. Canon's GUI sends the same values to the same
+ * property (0xE08272AC): 2 prohibit, 1 permit, counted by MainFrame (0xE01433FE), which passes
+ * the first and the last one on as 0x80030009. So each prohibit needs exactly one permit. */
+static int r8_awake = 0;
+static int r8_awake_state = -1;     /* 0x80030009 after the request, -1: can't be read */
+
+static void r8_keep_awake(int on)
+{
+    if (!crx_supported || on == r8_awake) return;
+    int value = on ? 2 : 1;
+    prop_request_change_unfiltered(PROP_ICU_AUTO_POWEROFF, &value, 4);
+    r8_awake = on;
+}
+
+static struct clip_health health;
+#define R8_DISPLAY_IS_ON ((volatile int *) 0x10340)      /* = DISPLAY_IS_ON in consts.h, not visible to modules */
+
+static int health_text(char * buf, int size)
+{
+    int len = snprintf(buf, size, "lens: focus position %d, last moved at %d ms, moves per 5 s:",
+                       health.pos, health.moved_ms);
+    int last = COERCE((get_ms_clock() - health.start_ms) / HEALTH_PERIOD_MS, 0, HEALTH_PERIODS - 1);
+    for (int i = 0; i <= last && len < size - 1; i++)
+        len += snprintf(buf + len, size - len, " %d", health.moves[i]);
+    if (len < size - 1)
+        len += snprintf(buf + len, size - len, "\nbutton events %d, last at %d ms; display off at %d ms; "
+                        "auto power off: request %s, state %d; status on LCD %d\n",
+                        health.events, health.event_ms, health.display_off_ms,
+                        r8_awake ? "prohibit" : "none", r8_awake_state, crx_status_lcd);
+    return MIN(len, size - 1);
+}
+
 /* Shows the state of a CRX clip on the LCD, and ends it if compress_task hangs. Below the
  * priority of both other tasks. It only reads their notes and never waits for them. */
 static void crx_status_task(void * unused)
@@ -3960,7 +3995,8 @@ static void crx_status_task(void * unused)
             crx_stuck = edmac_active;
             raw_recording_state = RAW_FINISHING;
         }
-        if (!clip || gui_menu_shown()) continue;
+        if (clip && RAW_IS_RECORDING) clip_health_sample(&health, now, lens_info.focus_pos, *R8_DISPLAY_IS_ON);
+        if (!clip || gui_menu_shown() || !crx_status_lcd) continue;
 
         bmp_printf(FONT_MED, 30, 60, "%ds DMA %d enc %d written %d free %d late %d bad %d  ",
                    (now - write_log.start_ms) / 1000, crx_sync.seq, crx_stat.frames, dbg_frames_written,
@@ -3972,6 +4008,9 @@ static void crx_status_task(void * unused)
         char card[128];
         r8_card_text(card, sizeof(card));
         bmp_printf(FONT_MED, 30, 130, "%s  ", card);
+        bmp_printf(FONT_MED, 30, 150, "focus %d, moved at %ds; %d events, last %ds; awake %d/%d  ",
+                   health.pos, health.moved_ms / 1000, health.events, health.event_ms / 1000,
+                   r8_awake, r8_awake_state);
     }
 }
 
@@ -5389,8 +5428,10 @@ void raw_video_rec_task(uint32_t card_index)
 
         /* disable Canon's powersaving (30 min in LiveView) */
         powersave_prohibit();
+        r8_keep_awake(1);
         /* wait for two frames to be sure everything is refreshed */
         wait_lv_frames(2);
+        if (crx_supported && !prop_read_int(0x80030009, &r8_awake_state)) r8_awake_state = -1;
 
         /* detect raw parameters (geometry, black level etc) */
         raw_set_dirty();
@@ -5481,6 +5522,7 @@ void raw_video_rec_task(uint32_t card_index)
 
         /* this will enable the vsync CBR and the other task(s) */
         write_log.start_ms = get_ms_clock();
+        clip_health_start(&health, write_log.start_ms);
         raw_recording_state = pre_record ? RAW_PRE_RECORDING : RAW_RECORDING;
     }
     else if (card_index == 1)
@@ -5810,6 +5852,8 @@ abort_and_check_early_stop:
         }
     }
 
+    if (!lv) DBG_REASON("LiveView went off");
+
     /* make sure the user doesn't rush to turn off the camera or something */
     gui_uilock(UILOCK_EVERYTHING);
     
@@ -6036,6 +6080,7 @@ cleanup:
                 clip_log_write(al, write_log_text(al, sizeof(al)));
                 if (crx_supported)
                 {
+                    clip_log_write(al, health_text(al, sizeof(al)));
                     static char now[128];
                     r8_card_text(now, sizeof(now));
                     n = snprintf(al, sizeof(al), "file mode %s; at the start: %s\nat the end: %s\n",
@@ -6069,6 +6114,7 @@ cleanup:
 
         /* re-enable powersaving  */
         powersave_permit();
+        r8_keep_awake(0);
 
         if (use_h264_proxy() && RECORDING_H264 &&
             get_current_dialog_handler() != &ErrCardForLVApp_handler)
@@ -6100,6 +6146,7 @@ void raw_start_stop()
     if (!RAW_IS_IDLE)
     {
         printf("Stopping raw recording...\n");
+        DBG_REASON("REC pressed");
         raw_recording_state = RAW_FINISHING;
         beep();
     }
@@ -6434,6 +6481,14 @@ static struct menu_entry raw_memory_menu[] =
 static struct menu_entry raw_debug_menu[] =
 {
     {
+        .name = "CRX status on LCD",
+        .priv = &crx_status_lcd,
+        .max = 1,
+        .help  = "CRX and CRM clips: frames, encoder step, card and focus, 5 times per second.",
+        .help2 = "OFF: nothing is drawn, the clip log still has everything.",
+        .shidden = 1,   /* R8 only, see raw_rec_init */
+    },
+    {
         .name = "Show graph",
         .priv = &show_graph,
         .choices = CHOICES("OFF", "Buffers", "Buffer usage"),
@@ -6684,6 +6739,8 @@ unsigned int raw_rec_keypress_cbr_raw(unsigned int raw_event)
 {
     struct event * event = (struct event *) raw_event;
 
+    if (RAW_IS_RECORDING) clip_health_event(&health, get_ms_clock());
+
     if (use_h264_proxy())
     {
         if (RAW_IS_PREPARING || RAW_IS_FINISHING)
@@ -6891,6 +6948,8 @@ static unsigned int raw_rec_init()
     crx_supported = is_camera("R8", "1.5.0");       /* ROM addresses in craw_crx.c and r8_card.c */
     struct menu_entry *sc = raw_menu_entry_by_priv(raw_memory_menu, &speed_class);
     if (sc) sc->shidden = !crx_supported;
+    sc = raw_menu_entry_by_priv(raw_debug_menu, &crx_status_lcd);
+    if (sc) sc->shidden = !crx_supported;
     audio_supported = is_camera("R8", "1.5.0");     /* ROM addresses in r8_audio.c */
     output_format_max =
         crx_supported ? OUTPUT_12BIT_CRM :
@@ -6958,6 +7017,7 @@ MODULE_CONFIGS_START()
     MODULE_CONFIG(use_dram3_memory)
     MODULE_CONFIG(small_hacks)
     MODULE_CONFIG(speed_class)
+    MODULE_CONFIG(crx_status_lcd)
     MODULE_CONFIG(warm_up)
     MODULE_CONFIG(sync_beep)
     MODULE_CONFIG(mlv_audio)

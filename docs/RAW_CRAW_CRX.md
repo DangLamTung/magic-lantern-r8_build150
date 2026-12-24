@@ -124,7 +124,14 @@ The R8 exposes exactly four readouts to the RAW path; **there is no 2×2 binning
   and written ones, and the step of both tasks: `E` encoder, `C0`…`C82` copy of that piece, `R` release, `S` slot, and
   `WRITE` with size and time. If the picture freezes, a photo of them tells where. If no frame comes out for 2.5 s the
   clip is ended, with a header for the frames already in memory. The clip log has the write speed per 5 s.
-  **Not tested on the body yet.**
+  `Debug > CRX status on LCD` turns the drawing off.
+- **Autofocus stops during long clips (open, 2026-12-24)**: in two clips (`M24-1216`, 3840x2560, 111 s; `M24-1219`,
+  3840x2160, 103 s) no frame was lost, but the focus did not move any more after 32-79 s and 18-67 s, and after the second
+  one the camera did not respond. In `M24-1115` (3520x1980, 76 s) the focus still moved at the end. Cause not known.
+  One possible cause: Canon's auto power off kept counting, because `powersave_prohibit()` does nothing on the R8 (the property
+  is not in the write list). The module now sends the request itself (`0x80030024` = 2, after the clip 1, the values of
+  Canon's GUI at `0xE08272AC`). The clip log says per 5 s how often the lens moved, when the last button event came,
+  when the display went off, and whether REC or LiveView ended the clip. **Not tested on the body yet.**
 - **Lossless means lossless**: in all 15 CRX clips recorded so far the headers say codec profile without wavelet
   (0 levels) and without rounding (0 bits in all four planes), at 14, 12 and 10 bits. The decoder then gives back exactly
   the numbers that went in. What 12 and 10 bits drop (2 and 4 low bits) is dropped by the sensor DMA, before CRX.
@@ -240,7 +247,8 @@ live (`CRASH01.LOG`, row 6 = 4K 50/60p family). Use 24/25/30p for RAW/C-RAW.
   [simoneluconi/magiclantern-eosr](https://github.com/simoneluconi/magiclantern-eosr) (d0727d5), a port of Lucian
   Paraian's EOS R6 CRM recorder (GPL); only `crm_writer.h` is changed.
 - [`modules/raw_video/mlv_lite/crx_sync.h`](../modules/raw_video/mlv_lite/crx_sync.h) — RAW buffers from the DMA
-  interrupt; [`crx_status.h`](../modules/raw_video/mlv_lite/crx_status.h) — status, watchdog, write speed log.
+  interrupt; [`crx_status.h`](../modules/raw_video/mlv_lite/crx_status.h) — status, watchdog, write speed log;
+  [`clip_health.h`](../modules/raw_video/mlv_lite/clip_health.h) — lens, buttons and display during a clip.
 - [`tools/crm_repair.c`](../tools/crm_repair.c) — header for a `.CRM` without one.
 - [`modules/raw_video/mlv_lite/craw_crx.h`](../modules/raw_video/mlv_lite/craw_crx.h) — CRXV layout.
 - The encoder calls follow the EOS R port by riz
