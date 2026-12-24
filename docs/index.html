@@ -76,7 +76,7 @@
 
       <div class="stats-grid">
         <div class="stat-card"><div class="stat-val">6016<span>×</span>3400</div><div class="stat-lbl">12-bit RAW video, full sensor width</div></div>
-        <div class="stat-card"><div class="stat-val">24 <span>MB/s</span></div><div class="stat-lbl">4K full-width CRM at 25p, for a V30 card</div></div>
+        <div class="stat-card"><div class="stat-val">24 <span>MB/s</span></div><div class="stat-lbl">megabytes a second (192 Mbit/s): 4K full-width CRM at 25p, for a V30 card</div></div>
         <div class="stat-card"><div class="stat-val">3840<span>×</span>2560</div><div class="stat-lbl">Open Gate, up to 50p in 10-bit HEVC</div></div>
         <div class="stat-card"><div class="stat-val">65<span>:</span>24</div><div class="stat-lbl">XPan stills at 6000×2208, from the camera</div></div>
       </div>
@@ -122,23 +122,24 @@
             <tr>
               <th>Size</th>
               <th class="opt">Field of view</th>
-              <th>Lossless<br>MB/s</th>
-              <th>CRX 12-bit<br>MB/s</th>
-              <th>CRM<br>MB/s</th>
+              <th>Lossless</th>
+              <th>CRX 12-bit</th>
+              <th>CRM</th>
             </tr>
           </thead>
           <tbody id="raw-rows">
-            <tr><th><span class="stock-name">6K 16:9</span><br><span class="stock-file">6016×3400</span></th><td class="opt">full width</td><td class="num"><b>895</b><br><span class="card-req no">over UHS-II</span></td><td class="num"><b>325–412</b><br><span class="card-req no">over UHS-II</span></td><td class="num"><b>67–143</b><br><span class="card-req">V90</span></td></tr>
-            <tr><th><span class="stock-name">6K 2.39:1</span><br><span class="stock-file">6016×2516</span></th><td class="opt">full width</td><td class="num"><b>662</b><br><span class="card-req no">over UHS-II</span></td><td class="num"><b>240–305</b><br><span class="card-req no">over V90</span></td><td class="num"><b>50</b><br><span class="card-req">V60</span></td></tr>
-            <tr><th><span class="stock-name">4K full width</span><br><span class="stock-file">4016×2256</span></th><td class="opt">full width</td><td class="num"><b>—</b></td><td class="num"><b>144–182</b><br><span class="card-req no">over V90</span></td><td class="num"><b>24</b><br><span class="card-req">V30</span></td></tr>
-            <tr><th><span class="stock-name">4K 3:2</span><br><span class="stock-file">3840×2560</span></th><td class="opt">1.57× crop</td><td class="num"><b>430</b><br><span class="card-req no">over UHS-II</span></td><td class="num"><b>156–198</b><br><span class="card-req no">over V90</span></td><td class="num"><b>38</b><br><span class="card-req">V60</span></td></tr>
-            <tr><th><span class="stock-name">4K UHD</span><br><span class="stock-file">3840×2160</span></th><td class="opt">1.57× crop</td><td class="num"><b>363</b><br><span class="card-req no">over UHS-II</span></td><td class="num"><b>132–167</b><br><span class="card-req no">over V90</span></td><td class="num"><b>32</b><br><span class="card-req">V60</span></td></tr>
-            <tr><th><span class="stock-name">1440p</span><br><span class="stock-file">2560×1440</span></th><td class="opt">2.34× crop</td><td class="num"><b>161</b><br><span class="card-req no">over V90</span></td><td class="num"><b>59–74</b><br><span class="card-req">V90</span></td><td class="num"><b>10–26*</b><br><span class="card-req">V30</span></td></tr>
-            <tr><th><span class="stock-name">1080p</span><br><span class="stock-file">1920×1080</span></th><td class="opt">3.13× crop</td><td class="num"><b>91</b><br><span class="card-req no">over V90</span></td><td class="num"><b>33–42</b><br><span class="card-req">V60</span></td><td class="num"><b>11</b><br><span class="card-req">V30</span></td></tr>
+            <tr><th><span class="stock-name">6K 16:9</span><br><span class="stock-file">6016×3400</span></th><td class="opt">full width</td><td class="num"><b>895</b> MB/s<span class="mbit">7,160 Mbit/s</span><span class="card-req no">over UHS-II</span></td><td class="num"><b>325–412</b> MB/s<span class="mbit">2,600–3,300 Mbit/s</span><span class="card-req no">over UHS-II</span></td><td class="num"><b>67–143</b> MB/s<span class="mbit">536–1,140 Mbit/s</span><span class="card-req">V90</span></td></tr>
+            <tr><th><span class="stock-name">6K 2.39:1</span><br><span class="stock-file">6016×2516</span></th><td class="opt">full width</td><td class="num"><b>662</b> MB/s<span class="mbit">5,300 Mbit/s</span><span class="card-req no">over UHS-II</span></td><td class="num"><b>240–305</b> MB/s<span class="mbit">1,920–2,440 Mbit/s</span><span class="card-req no">over V90</span></td><td class="num"><b>50</b> MB/s<span class="mbit">400 Mbit/s</span><span class="card-req">V60</span></td></tr>
+            <tr><th><span class="stock-name">4K full width</span><br><span class="stock-file">4016×2256</span></th><td class="opt">full width</td><td class="num"><b>—</b></td><td class="num"><b>144–182</b> MB/s<span class="mbit">1,150–1,460 Mbit/s</span><span class="card-req no">over V90</span></td><td class="num"><b>24</b> MB/s<span class="mbit">192 Mbit/s</span><span class="card-req">V30</span></td></tr>
+            <tr><th><span class="stock-name">4K 3:2</span><br><span class="stock-file">3840×2560</span></th><td class="opt">1.57× crop</td><td class="num"><b>430</b> MB/s<span class="mbit">3,440 Mbit/s</span><span class="card-req no">over UHS-II</span></td><td class="num"><b>156–198</b> MB/s<span class="mbit">1,250–1,580 Mbit/s</span><span class="card-req no">over V90</span></td><td class="num"><b>38</b> MB/s<span class="mbit">304 Mbit/s</span><span class="card-req">V60</span></td></tr>
+            <tr><th><span class="stock-name">4K UHD</span><br><span class="stock-file">3840×2160</span></th><td class="opt">1.57× crop</td><td class="num"><b>363</b> MB/s<span class="mbit">2,900 Mbit/s</span><span class="card-req no">over UHS-II</span></td><td class="num"><b>132–167</b> MB/s<span class="mbit">1,060–1,340 Mbit/s</span><span class="card-req no">over V90</span></td><td class="num"><b>32</b> MB/s<span class="mbit">256 Mbit/s</span><span class="card-req">V60</span></td></tr>
+            <tr><th><span class="stock-name">1440p</span><br><span class="stock-file">2560×1440</span></th><td class="opt">2.34× crop</td><td class="num"><b>161</b> MB/s<span class="mbit">1,290 Mbit/s</span><span class="card-req no">over V90</span></td><td class="num"><b>59–74</b> MB/s<span class="mbit">472–592 Mbit/s</span><span class="card-req">V90</span></td><td class="num"><b>10–26*</b> MB/s<span class="mbit">80–208* Mbit/s</span><span class="card-req">V30</span></td></tr>
+            <tr><th><span class="stock-name">1080p</span><br><span class="stock-file">1920×1080</span></th><td class="opt">3.13× crop</td><td class="num"><b>91</b> MB/s<span class="mbit">728 Mbit/s</span><span class="card-req no">over V90</span></td><td class="num"><b>33–42</b> MB/s<span class="mbit">264–336 Mbit/s</span><span class="card-req">V60</span></td><td class="num"><b>11</b> MB/s<span class="mbit">88 Mbit/s</span><span class="card-req">V30</span></td></tr>
           </tbody>
         </table>
       </div>
       <p class="table-note">
+        <b>MB/s is megabytes per second</b>, the unit printed on cards; 1 MB/s = 8 Mbit/s.
         Under each rate: the card for a take that goes on. V30, V60 and V90 cards guarantee 30, 60 and 90 MB/s.
         <b>Over V90</b>: no speed class covers it, so expect short takes. <b>Over UHS-II</b>: more than the 312 MB/s of the bus.
       </p>
@@ -288,6 +289,21 @@
         </p>
       </div>
 
+      <div class="two-col" style="margin-bottom:20px">
+        <figure class="photo-card">
+          <img src="img/site_r8_xpan.jpg" width="1500" height="1000" loading="lazy" alt="An EOS R8 held in one hand, LiveView letterboxed to the wide 65:24 XPan shape" data-zoom>
+          <figcaption class="photo-cap"><span><b>65:24 LiveView on the R8</b></span><code>photo of the camera</code></figcaption>
+        </figure>
+        <article class="highlight-card">
+          <span class="pill-tag tag-cyan">LiveView and JPEG</span>
+          <h3>Frame it wide, on the camera</h3>
+          <p>
+            LiveView shows only the wide frame, with Canon's own settings, histogram and focus frame still in place.
+            Pick the preset in the Film menu; the JPEG leaves the camera in that shape.
+          </p>
+        </article>
+      </div>
+
       <div class="table-wrap">
         <table>
           <thead>
@@ -319,17 +335,9 @@
       </div>
 
       <div class="two-col">
-        <figure class="lcd-card">
-          <div class="lcd-bezel"><img src="img/film_shelf_e100.png" width="720" height="480" loading="lazy" alt="Film Shelf screen with the E100 slide film selected" data-zoom></div>
-          <figcaption class="lcd-cap"><b>Film Shelf</b><span>Recipes from the card</span></figcaption>
-        </figure>
-        <figure class="lcd-card">
-          <div class="lcd-bezel"><img src="img/colour_creator.png" width="720" height="480" loading="lazy" alt="Colour Creator screen with a 12-wedge colour wheel" data-zoom></div>
-          <figcaption class="lcd-cap"><b>Colour Creator</b><span>12 wedges</span></figcaption>
-        </figure>
-        <figure class="lcd-card">
-          <div class="lcd-bezel"><img src="img/white_balance.png" width="720" height="480" loading="lazy" alt="White balance shift screen with a colour grid" data-zoom></div>
-          <figcaption class="lcd-cap"><b>White balance shift</b><span>B/A · G/M</span></figcaption>
+        <figure class="photo-card">
+          <img src="img/site_r8_film_shelf.jpg" width="1500" height="1000" loading="lazy" alt="An EOS R8 held in one hand, its screen showing the Film Shelf with Portra 160 VC as the active look" data-zoom>
+          <figcaption class="photo-cap"><span><b>Film Shelf on the R8</b> · Portra 160 VC applied</span><code>photo of the camera</code></figcaption>
         </figure>
         <article class="highlight-card">
           <span class="pill-tag tag-cyan">Also in the port</span>
@@ -341,9 +349,14 @@
           <p>
             A C-Log 3 to C-Log 2 conversion works this way as an approximation. A native C-Log 2 is still research.
           </p>
+          <h3>Colour tools</h3>
+          <p>
+            The Film menu also has a <b>white balance shift</b> grid and a 12-wedge <b>Colour Creator</b>. The
+            Colour Creator has only been tested in the emulator so far.
+          </p>
         </article>
       </div>
-      <p class="table-note">The three screens come from the emulator. Film recipes are not included: you bring your own.</p>
+      <p class="table-note">Film recipes are not included: you bring your own.</p>
 
       <h3 style="margin-top:40px">Straight from the R8</h3>
       <figure class="photo-card" style="margin-top:16px">
@@ -354,31 +367,6 @@
         </figcaption>
       </figure>
       <p class="table-note">The camera writes the name of the film into each JPEG. Look at the red label, the green bottle and the white cap.</p>
-
-      <h3 style="margin-top:40px">More looks, computed previews</h3>
-      <div class="two-col" style="margin-top:16px">
-        <figure class="photo-card">
-          <img src="img/film_ektar100.jpg" width="1200" height="443" loading="lazy" alt="Yellow flowers in the Ektar 100 look" data-zoom>
-          <figcaption class="photo-cap"><b>Ektar 100</b><code>colour negative</code></figcaption>
-        </figure>
-        <figure class="photo-card">
-          <img src="img/film_velvia100.jpg" width="1200" height="443" loading="lazy" alt="A horse in a pine grove in the Velvia 100 look" data-zoom>
-          <figcaption class="photo-cap"><b>Velvia 100</b><code>slide</code></figcaption>
-        </figure>
-        <figure class="photo-card">
-          <img src="img/film_gold200.jpg" width="1200" height="443" loading="lazy" alt="Pine hills in low sun in the Gold 200 look" data-zoom>
-          <figcaption class="photo-cap"><b>Gold 200</b><code>colour negative</code></figcaption>
-        </figure>
-        <figure class="photo-card">
-          <img src="img/film_hp5.jpg" width="1200" height="443" loading="lazy" alt="A lake and a church tower in the HP5 black and white look" data-zoom>
-          <figcaption class="photo-cap"><b>HP5</b><code>black and white</code></figcaption>
-        </figure>
-      </div>
-      <p class="table-note">
-        These are previews, not photos from the R8. The scenes were shot in Đà Lạt on an EOS 6D and developed without a look, then
-        run on a computer through the 17³ colour tables made for the R8 recipes. Colour only, without grain or halation.
-        For more pictures straight from a camera, see <a class="link" href="https://github.com/DangLamTung/XPan-Digital-Canon-6D">XPan Digital for EOS 6D</a>.
-      </p>
     </section>
 
     <!-- ── Limits ───────────────────────────────────────────── -->

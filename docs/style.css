@@ -599,6 +599,8 @@ tbody td {
 }
 
 .num b { color: var(--ink); font-weight: 700; }
+td .card-req { display: block; }
+.mbit { display: block; color: var(--muted); font-size: 0.8em; }
 
 .bar-cell { width: 22%; }
 .bar-track {
@@ -778,7 +780,7 @@ tbody td { color: var(--ink-soft); font-size: 0.92rem; }
   tbody th, tbody td, thead th { padding: 11px 8px; }
   thead th { letter-spacing: 0.02em; }
   .stock-name, tbody td .num b, .num { font-size: 0.86rem; }
-  .opt { display: none; }
+  .opt, .mbit { display: none; }
   .bar-cell { display: table-cell; min-width: 62px; }
   .stat-val { font-size: 1.1rem; }
 }
