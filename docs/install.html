@@ -1,0 +1,191 @@
+<!doctype html>
+<html lang="en">
+
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Install Guide — Magic Lantern R8</title>
+  <meta name="description" content="Build Magic Lantern for the Canon EOS R8 (firmware 1.5.0), prepare the SD card and record a first RAW or Open Gate clip.">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link
+    href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap"
+    rel="stylesheet">
+  <link rel="stylesheet" href="style.css">
+</head>
+
+<body>
+
+  <header>
+    <div class="wrap top">
+      <a class="identity" href="index.html"><span class="mark"></span>Magic Lantern R8</a>
+      <nav class="nav-links" aria-label="sections">
+        <a href="index.html">Overview</a>
+        <a href="#build">Build</a>
+        <a href="#card">SD card</a>
+        <a href="#first-clip">First clip</a>
+      </nav>
+      <a class="gh-pill" href="https://github.com/DangLamTung/magic-lantern-r8_build150">GitHub →</a>
+    </div>
+  </header>
+
+  <section class="hero" style="padding:44px 0 48px">
+    <div class="wrap">
+      <p class="eyebrow">Canon EOS R8 · Firmware 1.5.0 only</p>
+      <h1>Build &amp; <em>install</em></h1>
+      <p class="summary" style="max-width:40rem;margin-top:14px">
+        There is no ready-made package yet, so you build it from source. Magic Lantern runs from the SD card:
+        take the card out and the camera starts Canon's firmware.
+      </p>
+    </div>
+  </section>
+
+  <main class="wrap">
+    <section id="requirements">
+      <div class="section-head">
+        <div>
+          <p class="section-kicker">Before you start</p>
+          <h2>What you need</h2>
+        </div>
+      </div>
+      <div class="three-col">
+        <article class="highlight-card">
+          <span class="pill-tag tag-coral">Camera</span>
+          <h3>EOS R8, firmware 1.5.0</h3>
+          <p>Any other version will not work. The camera must already be set to start from the card (Canon's boot flag). This guide does not cover that step.</p>
+        </article>
+        <article class="highlight-card">
+          <span class="pill-tag tag-amber">Card</span>
+          <h3>A fast UHS-II SD card</h3>
+          <p>RAW clip length depends on it. The card used for our clips writes 42 to 50 MiB/s in the camera. Copy your photos off first.</p>
+        </article>
+        <article class="highlight-card">
+          <span class="pill-tag tag-sage">Computer</span>
+          <h3>ARM GNU Toolchain 13.3</h3>
+          <p>Builds of <code>arm-none-eabi-gcc</code> without the newlib headers fail, Homebrew's among them. Python 3 runs the source check.</p>
+        </article>
+      </div>
+    </section>
+
+    <section id="build">
+      <div class="section-head">
+        <div>
+          <p class="section-kicker">Step 1</p>
+          <h2>Build the core and the modules</h2>
+        </div>
+      </div>
+      <pre class="code-block">git clone -b claude/r8-website https://github.com/DangLamTung/magic-lantern-r8_build150.git
+cd magic-lantern-r8_build150
+export PATH="/path/to/arm-gnu-toolchain-13.3/bin:$PATH"
+
+# core: autoexec.bin and R8_150.sym
+make -C platform/R8.150 CROSS_COMPILE=arm-none-eabi- build/autoexec.bin build/R8_150.sym
+
+# modules: build the ones you want
+for m in fsgui lvlut ogate ogqpmax xpan_mmu gyro_probe raw_video/mlv_lite; do
+  make -C modules/$m CROSS_COMPILE=arm-none-eabi- || break
+done
+
+# look for mistakes that crash when a module loads
+python3 tools/lint_modules.py modules</pre>
+      <p class="table-note">This is the test branch with everything the web page shows. <code>main</code> does not have all of it yet.</p>
+    </section>
+
+    <section id="card">
+      <div class="section-head">
+        <div>
+          <p class="section-kicker">Step 2</p>
+          <h2>Prepare the SD card</h2>
+        </div>
+      </div>
+      <pre class="code-block">SD card/
+├── autoexec.bin       from platform/R8.150/build/
+└── ML/
+    ├── MODULES/       R8_150.sym and the *.mo files
+    ├── FONTS/         from data/fonts/
+    ├── CROPMKS/       from data/cropmks/
+    ├── SETTINGS/      &lt;module&gt;.en switches a module on
+    ├── LOGS/          written by the modules
+    ├── FILM/          your film recipes, not included
+    └── LUT/           your .cube or .lut files</pre>
+      <div class="two-col" style="margin-top:20px">
+        <article class="highlight-card">
+          <span class="pill-tag tag-cyan">Switch on</span>
+          <h3>One empty file per module</h3>
+          <p>Create <code>ML/SETTINGS/ogate.en</code> to load <code>ogate.mo</code>, or use the Modules menu. Always copy <code>autoexec.bin</code> and <code>R8_150.sym</code> from the same build.</p>
+        </article>
+        <article class="highlight-card">
+          <span class="pill-tag tag-coral">Leave off</span>
+          <h3>Modules the R8 cannot load</h3>
+          <p><code>crop_rec</code>, <code>adtglog2</code>, <code>edmac</code>, <code>edmaclog</code>, <code>raw_twk</code>, <code>mlv_snd</code>, <code>selftest</code>, <code>yolo</code>. One module that cannot load stops all the others.</p>
+        </article>
+      </div>
+    </section>
+
+    <section id="first-clip">
+      <div class="section-head">
+        <div>
+          <p class="section-kicker">Step 3</p>
+          <h2>Record a first clip</h2>
+        </div>
+      </div>
+      <div class="two-col">
+        <article class="highlight-card">
+          <span class="pill-tag tag-amber">RAW</span>
+          <h3>6K or 4K .CRM</h3>
+          <ol>
+            <li>Canon menu: movie, 4K 25p, no crop.</li>
+            <li><b>Movie → RAW video → Format</b>: Data format <code>12-bit CRM</code>, then the CRX size.</li>
+            <li>Set <b>Standby low res</b> to OFF.</li>
+            <li>For <code>4016x2256 full width</code>, restart the camera once.</li>
+            <li>Turn <b>RAW video</b> on and press REC. It is off again after each power-on.</li>
+          </ol>
+        </article>
+        <article class="highlight-card">
+          <span class="pill-tag tag-sage">Open Gate</span>
+          <h3>3:2 in 4K</h3>
+          <ol>
+            <li>Turn RAW video off.</li>
+            <li>For 25p: <b>Open Gate → Enable Open Gate (24-30p)</b>, then REC.</li>
+            <li>For 50p in 10-bit: set HEVC 10-bit with C-Log3, switch the camera off and on, choose <b>Enable OG 50/60p 10-bit</b> before the first clip.</li>
+            <li>For 10-bit at 25p: <b>OG 10-bit QP range → 12-20</b> reduces stripes.</li>
+          </ol>
+        </article>
+        <article class="highlight-card">
+          <span class="pill-tag tag-cyan">Gyro</span>
+          <h3>Log for Gyroflow</h3>
+          <ol>
+            <li>Movie Digital IS off, M mode, fixed shutter, 25p.</li>
+            <li><b>Gyro → Gyro log: start</b>, then REC.</li>
+            <li>Stop REC, then <b>Gyro log: stop (save GCSV)</b>.</li>
+            <li>Keep one clip per log, up to about 60 seconds.</li>
+          </ol>
+        </article>
+        <article class="highlight-card">
+          <span class="pill-tag tag-coral">XPan</span>
+          <h3>65:24 stills</h3>
+          <ol>
+            <li>Turn Open Gate off and restart the camera.</li>
+            <li>Set Canon's still aspect ratio to 16:9.</li>
+            <li><b>Film → Aspect Ratio → Native Aspect (MMU)</b>: choose <code>65:24 XPan</code>.</li>
+          </ol>
+        </article>
+      </div>
+      <div class="note-box">
+        <b>If something goes wrong:</b> restarting the camera undoes the Open Gate, LUT and XPan patches. If the
+        camera stops responding, take the battery out. If a start was interrupted, delete <code>ML/MODULES/LOADING.LCK</code> from the
+        card. Use a charged battery, and install at your own risk.
+      </div>
+    </section>
+  </main>
+
+  <footer>
+    <div class="wrap foot-inner">
+      <span><a class="link" href="index.html">← Back to the overview</a></span>
+      <span>Canon EOS R8 (1.5.0) · GPL v2</span>
+    </div>
+  </footer>
+
+</body>
+
+</html>
