@@ -55,7 +55,7 @@
 
 #define CRX_DESC_WORDS      22
 #define CRX_MAX_CHUNK       (64u * 1024u * 1024u)
-#define CRX_MAX_RING        128
+#define CRX_MAX_RING        128             /* sanity limit, with unused entries */
 
 /* The encoders share a 128 KB workspace (*0x2BEC4). Every init takes a piece of it and
  * never checks the end (0xE088F1E6); only a change of the encoder mode empties it
@@ -100,12 +100,15 @@ static uint32_t crx_work_old, crx_work_new; /* workspace cursor before and after
 static int      crx_w, crx_h, crx_bpp, crx_line_px, crx_lossy;
 
 static const char *crx_error = "none";
+static char crx_error_text[48];             /* for reasons with numbers */
 
 static struct
 {
     int ok, ms_max, ms_sum;                 /* times without the first, slow one */
     int free_timeouts, orphans, orphans_lost;
     int work_clip, work_left;               /* encoder workspace: taken by the clip, left after it */
+    int ring, chunks_max;                   /* ring list: entries, and how many had data */
+    uint32_t sub_size, sub_word;            /* entry 0, the "Sub" header, of the last frame */
 } crx_stat;
 
 const char *craw_crx_error(void)
@@ -337,9 +340,11 @@ static int crx_read_result(struct craw_crx_frame *out)
 
     if (!hs || hs > CRAW_CRX_MAX_CMP1 || !n || n > CRX_MAX_RING || !addrs || !sizes)
     {
-        crx_error = "empty result";
+        snprintf(crx_error_text, sizeof(crx_error_text), "bad result, header %d, list %d", hs, n);
+        crx_error = crx_error_text;
         return 0;
     }
+    crx_stat.ring = n;
 
     out->hs = hs;
     out->hdr_ibus = crx_to_ibus(hdr);
@@ -350,7 +355,8 @@ static int crx_read_result(struct craw_crx_frame *out)
         if (!sizes[i]) continue;            /* unused ring entry */
         if (out->n == CRAW_CRX_MAX_CHUNKS || sizes[i] > CRX_MAX_CHUNK)
         {
-            crx_error = "too much data";
+            snprintf(crx_error_text, sizeof(crx_error_text), "piece %d of %d has %d bytes", i, n, sizes[i]);
+            crx_error = crx_error_text;
             return 0;
         }
         out->chunk_ibus[out->n] = crx_to_ibus(addrs[i]);
@@ -364,6 +370,11 @@ static int crx_read_result(struct craw_crx_frame *out)
         crx_error = "bad result address";
         return 0;
     }
+
+    const uint32_t *sub = craw_crx_cpu(out->chunk_ibus[0]);
+    crx_stat.sub_size = out->chunk_size[0];
+    crx_stat.sub_word = sub && !((uint32_t) sub & 3) ? sub[0] : 0;
+    crx_stat.chunks_max = MAX(crx_stat.chunks_max, out->n);
     return 1;
 }
 
@@ -473,9 +484,11 @@ void craw_crx_pack_header(const struct craw_crx_frame *f, uint32_t *dst)
 int craw_crx_report(char *buf, int size)
 {
     int len = snprintf(buf, size, "encode avg %d max %d; encoder buffers: not freed %d, late %d, lost %d; "
-                       "workspace: clip %d, left %d\n",
+                       "workspace: clip %d, left %d\n"
+                       "result list: %d entries, %d used; first %d bytes, starts with %08x\n",
                        crx_stat.ms_sum / MAX(crx_stat.ok - 1, 1), crx_stat.ms_max,
                        crx_stat.free_timeouts, crx_stat.orphans, crx_stat.orphans_lost,
-                       crx_stat.work_clip, crx_stat.work_left);
+                       crx_stat.work_clip, crx_stat.work_left,
+                       crx_stat.ring, crx_stat.chunks_max, crx_stat.sub_size, crx_stat.sub_word);
     return MIN(len, size - 1);
 }

@@ -22,7 +22,12 @@
 /* CRXV fixed header: tag(4) ver(4) n(4) hs(4), then n u32 sizes at +32.
  * The CMP1 main header starts at +192; it and every chunk are padded to 64. */
 #define CRAW_CRX_HDR_SIZE   192
-#define CRAW_CRX_MAX_CHUNKS 40      /* fills the header; R8 returns 9 at 1920x540 lossless */
+#define CRAW_CRX_HDR_CHUNKS 40      /* sizes that fit in this header */
+
+/* Longest ring list: the "Sub" header plus two entries for each part of the output buffer
+ * (0xE0882FC6; the second one is used when the part wraps around). Lossless has 4 parts,
+ * lossy 40 or 41, so a lossy frame has 41 to 83 entries. */
+#define CRAW_CRX_MAX_CHUNKS 83
 #define CRAW_CRX_MAX_CMP1   256     /* 52 on R8 lossless, 64 on R6 lossy */
 
 struct craw_crx_frame
@@ -61,7 +66,7 @@ const void *craw_crx_cpu(uint64_t ibus);
 /* Does the CMP1 header describe the frame we asked for? */
 int  craw_crx_check_cmp1(const uint8_t *cmp1, uint32_t hs);
 
-/* CRXV fixed header, 48 words */
+/* CRXV fixed header, 48 words; only for frames of up to CRAW_CRX_HDR_CHUNKS chunks */
 void craw_crx_pack_header(const struct craw_crx_frame *f, uint32_t *dst);
 
 const char *craw_crx_error(void);

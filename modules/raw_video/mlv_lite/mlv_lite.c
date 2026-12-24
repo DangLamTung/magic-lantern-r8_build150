@@ -3248,7 +3248,10 @@ static struct
 
 static int crx_clip_active = 0;     /* craw_crx_start was called for this clip */
 static const char * crx_error = "none";     /* last lost frame */
+static char crx_error_text[48];             /* for reasons with numbers */
 static char crx_copy_error[160];            /* first failed copy of the clip */
+static uint32_t crx_cmp1[CRAW_CRX_MAX_CMP1 / 4];    /* main header of the last frame */
+static int crx_cmp1_size;
 
 /* wait until the sensor has finished a frame */
 static void crx_tail_pause()
@@ -3278,12 +3281,17 @@ static int crx_copy(int slot_index, int offset, int limit, uint64_t src, int siz
         dst = exmem_cpu_to_ibus(slots[slot_index].ptr + offset);
     }
 
-    if (!dst || (src & 7))
+    if (!dst || (src & 3))
     {
         return 1;
     }
 
-    const volatile uint32_t *cpu = crx_cpu_copy ? craw_crx_cpu(src) : 0;
+    /* the "Sub" header is in CPU memory, maybe not at a multiple of 8 */
+    const volatile uint32_t *cpu = crx_cpu_copy || (src & 7) ? craw_crx_cpu(src) : 0;
+    if (!cpu && (src & 7))
+    {
+        return 1;
+    }
     if (cpu)
     {
         for (int i = 0; i < (size + 3) / 4; i++)
@@ -3390,7 +3398,8 @@ static int crm_store_frame(int slot_index, const struct craw_crx_frame *f, int l
         end += f->chunk_size[i];
         if (f->chunk_size[i] % 8 && i < f->n - 1)
         {
-            crx_error = "chunk size not a multiple of 8";
+            snprintf(crx_error_text, sizeof(crx_error_text), "piece %d of %d has %d bytes", i, f->n, f->chunk_size[i]);
+            crx_error = crx_error_text;
             return CRAW_CRX_BAD_FRAME;
         }
     }
@@ -3419,7 +3428,9 @@ static int crm_store_frame(int slot_index, const struct craw_crx_frame *f, int l
  * Returns the size of the CRXV record, or CRAW_CRX_BAD_FRAME / CRAW_CRX_DEAD. */
 static int crx_compress_frame(int slot_index, void * fullsize_buffer, int timeout_ms)
 {
-    struct craw_crx_frame f;
+    /* static: too big for the stack of compress_task. The other caller is crx_clip_start,
+     * before the clip, when compress_task has nothing to do. */
+    static struct craw_crx_frame f;
     int limit = slots[slot_index].size - 4;     /* room for the EDMAC check */
 
     uint64_t src = exmem_cpu_to_ibus(fullsize_buffer);
@@ -3441,14 +3452,24 @@ static int crx_compress_frame(int slot_index, void * fullsize_buffer, int timeou
     int t1 = get_ms_clock();
 
     const volatile uint32_t *cmp1 = craw_crx_cpu(f.hdr_ibus);
-    int ok = cmp1 && craw_crx_check_cmp1((const uint8_t *) cmp1, f.hs);
-    if (!ok) crx_error = "unexpected CMP1 header";
+    crx_cmp1_size = cmp1 ? f.hs : 0;
+    for (int i = 0; i < crx_cmp1_size / 4; i++)
+    {
+        crx_cmp1[i] = cmp1[i];
+    }
+    int ok = cmp1 && craw_crx_check_cmp1((const uint8_t *) crx_cmp1, f.hs);
+    if (!ok)
+    {
+        snprintf(crx_error_text, sizeof(crx_error_text), "CMP1 header %d bytes, starts %08x", f.hs, crx_cmp1[0]);
+        crx_error = crx_error_text;
+    }
 
     if (crm_clip)
     {
         if (ok && crx_verify_all && !crm_rec_set_cmp1(cmp1, f.hs))
         {
-            crx_error = "CMP1 header not for CRM";
+            snprintf(crx_error_text, sizeof(crx_error_text), "CMP1 header not for CRM, %d bytes", f.hs);
+            crx_error = crx_error_text;
             ok = 0;
         }
         int size = ok ? crm_store_frame(slot_index, &f, limit) : CRAW_CRX_BAD_FRAME;
@@ -3460,6 +3481,14 @@ static int crx_compress_frame(int slot_index, void * fullsize_buffer, int timeou
         }
         crx_count_frame(size, t1);
         return size;
+    }
+
+    if (f.n > CRAW_CRX_HDR_CHUNKS)
+    {
+        craw_crx_release();
+        crx_error = "too many chunks for MLV, use .CRM";
+        crx_stat.bad++;
+        return CRAW_CRX_BAD_FRAME;
     }
 
     int offset = VIDF_HDR_SIZE + CRAW_CRX_HDR_SIZE;
@@ -4699,6 +4728,7 @@ int crx_clip_start()
     memset(&crx_stat, 0, sizeof(crx_stat));
     crx_error = "none";
     crx_copy_error[0] = 0;
+    crx_cmp1_size = 0;
     crx_tail_reset(&crx_tail);
 
     if (!crx_supported)
@@ -4780,7 +4810,7 @@ void crx_clip_stop()
     }
     craw_crx_stop();
 
-    static char log[1024];
+    static char log[2048];
     int frames = MAX(crx_stat.frames, 1);
     int avg = crx_stat.size_sum / frames;
     int bpp100 = (int64_t) avg * 800 / (res_x * res_y);
@@ -4807,6 +4837,14 @@ void crx_clip_stop()
         len += snprintf(log + len, sizeof(log) - len, "EDMAC test failed, frames copied by the CPU\n");
         len = MIN(len, (int) sizeof(log) - 1);
     }
+    len += snprintf(log + len, sizeof(log) - len, "CMP1 %d bytes:", crx_cmp1_size);
+    len = MIN(len, (int) sizeof(log) - 1);
+    for (int i = 0; i < crx_cmp1_size / 4 && len < (int) sizeof(log) - 12; i++)
+    {
+        const uint8_t * b = (const uint8_t *) &crx_cmp1[i];
+        len += snprintf(log + len, sizeof(log) - len, " %02x%02x%02x%02x", b[0], b[1], b[2], b[3]);
+    }
+    log[len++] = '\n';
 
     clip_log_write(log, len);
 }

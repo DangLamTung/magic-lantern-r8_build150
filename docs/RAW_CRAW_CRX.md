@@ -80,7 +80,7 @@ The R8 exposes exactly four readouts to the RAW path; **there is no 2×2 binning
   | 6 | 14-bit CRX lossless | recorded and decoded on the body (with the old writer) |
   | 7 | 12-bit CRX lossless | 12-bit sensor stream, lossless CRX; recorded and decoded at 1080p, 1440p and 3520×1980 |
   | 8 | 10-bit CRX lossless | 10-bit sensor stream, lossless CRX; recorded and decoded at 1080p |
-  | 9 | 12-bit C-RAW MLV | 12-bit sensor stream, Canon's lossy CRX (codec 13, encoder id 22), the one the R6 port uses for `.CRM`; **not tested on the body** |
+  | 9 | 12-bit C-RAW MLV | 12-bit sensor stream, Canon's lossy CRX (codec 13, encoder id 22), the one the R6 port uses for `.CRM`; refused at the start of the clip, because a frame has more pieces than the MLV record holds (section 3). Use 10 |
   | 10 | 12-bit CRM (lossy) | the same frames in a `.CRM` file, see section 4; **not tested on the body** |
 
 - `raw.video.enabled` is not persisted across reboots on R8: enable `RAW video` from the ML
@@ -95,11 +95,16 @@ The R8 exposes exactly four readouts to the RAW path; **there is no 2×2 binning
   **source data**, `[6]`/`[7]` IBus address, `[8]` pitch in pixels. The encoder computes its read pitch as
   pitch × depth / 8. Types 0 and 13 accept any depth ≥ 8 (`0xE088F556`); only the movie types 0x12 and
   0x13 insist on 14 (`0xE088F596`).
-- **Codec 13 in the ROM** (read, not yet run): same start function and output buffers as type 0, encoder id 22 of
+- **Codec 13 in the ROM**: same start function and output buffers as type 0, encoder id 22 of
   30 (`0xE088263A`), profile 5, 3 wavelet levels, colour transform 3 (`0xE08828DA`, accepted at `0xE088F120`).
   Canon's own C-RAW photos use type 2, which differs only in the encoder id (2) and the colour transform (0). No Canon
   caller of codec 13 was found on the R8: photos use types 0 to 12, the movie recorder 0x10 and up. If the free output
   buffer has the lossless layout (4 parts), algsmgr re-cuts it into the lossy one (40 parts, `0xE0881424`).
+- **Codec 13 on the camera**: in the first test (1920×1080, 2026-12-24) the encoder answered with a main header and a
+  result list. The module then refused the clip ("too much data") because it accepted 40 pieces at most. The list has
+  the "Sub" header and two entries for each part of the output buffer (`0xE0882FC6`), the second one for data that wraps
+  around to the start of the part. A lossy frame therefore has at least 41 pieces with data, and up to 83; the R6 port
+  uses the same limit. The clip's log now gives the number and the main header. No lossy frame has been decoded yet.
 - **Lossless means lossless**: in all 15 CRX clips recorded so far the headers say codec profile without wavelet
   (0 levels) and without rounding (0 bits in all four planes), at 14, 12 and 10 bits. The decoder then gives back exactly
   the numbers that went in. What 12 and 10 bits drop (2 and 4 low bits) is dropped by the sensor DMA, before CRX.
@@ -120,7 +125,8 @@ The R8 exposes exactly four readouts to the RAW path; **there is no 2×2 binning
   [CRAW_WRITE_NOTES.md](CRAW_WRITE_NOTES.md).
 - **MLV / CRXV**: each VIDF payload is a `CRXV` record — fixed 192-byte header
   (`CRXV`, version 1, `n`, `hs`, sizes at +32), then the CMP1 main header at +192, then the
-  bitstream chunks; every part is padded to 64 bytes. The MLV file header sets
+  bitstream chunks; every part is padded to 64 bytes. The header has room for 40 sizes, so lossy frames can only be
+  recorded as `.CRM`. The MLV file header sets
   `videoClass = RAW | CRX = 0x1001` (`MLV_VIDEO_CLASS_FLAG_CRX = 0x1000` in `mlv_rec/mlv.h`,
   matching the EOS R fork's `crx2mlv.py`). 14-bit lossless frames decode with the LibRaw-based
   `crxdec` tool; PC post-LUTs are not needed to decode (the stream is linear sensor data —
@@ -130,7 +136,7 @@ The R8 exposes exactly four readouts to the RAW path; **there is no 2×2 binning
 ## 4. `.CRM` files (Cinema RAW Light)
 
 With data format 10 the clip is a `.CRM` instead of an MLV. The container comes from the EOS R6 port; the
-frames are the ones of data format 9, unchanged.
+frames are 12-bit, compressed with codec 13.
 
 - **Layout**: 16 MiB header region (metadata, preview, tables), then frames and sound on 512-byte sectors. A
   frame is its number (4 bytes, big-endian), 4 zero bytes, 34,836 bytes of Canon metadata (CTMD), and the CRX
@@ -154,7 +160,7 @@ frames are the ones of data format 9, unchanged.
 
 `tools/host_tests/test_crm.c` writes files with lost frames, early and late sound and a split, and reads them back
 through their own tables. The header is byte-identical to the one of the unchanged R6 writer for the same frames.
-Not known until a clip exists: whether codec 13 works on the R8, and whether Premiere or Resolve accept its frames.
+Not known until a clip exists: whether the lossy frames of the R8 decode, and whether Premiere or Resolve accept its frames.
 
 ## 5. Measured results (real EOS R8 1.5.0)
 
