@@ -94,10 +94,8 @@ Memory layout and known issues: [OPEN_GATE.md](OPEN_GATE.md).
 | `img/site_lantern_3ev.jpg` | `M24-1750.CRM` frame 129 | web page: whole frame, +3 EV, denoised, 2400 px | `defc36aa10a64a2e275db148aafda5a04fb8b4ce11847ea7ce89d163f9c12fbf` |
 | `img/site_open_gate.jpg` | `MVI_7734.MP4` at 8.0 s, from `og_4k50_3x2.jpg` | web page: without the recording data, 1800×1200 | `4e1d23656993174f039a8f7fcf6c605dc79d026d3b393d88054b514723f4b3b2` |
 | `img/site_gyro_poster.jpg` | `gyroflow_og25p.mp4` | web page: still of the video | `8c82d38a2a1635160c86174f01f9da3dbbfb64f3de1fb12821c3296e2410f4fe` |
-| `img/film_ektar100.jpg` | EOS 6D, `samples/dalat/07-yellow-flowers.jpg` in the XPan-Digital-Canon-6D repository | web page: preview computed with the 17³ colour table made for the R8 recipe (Ektar 100), not an R8 photo | `2945a7e82d7a426cf092c4da422d01c97c04b9c0c23579686a04224325ad9144` |
-| `img/film_velvia100.jpg` | EOS 6D, `samples/dalat/01-pine-grove-morning.jpg` in the XPan-Digital-Canon-6D repository | web page: preview computed with the 17³ colour table made for the R8 recipe (Velvia 100), not an R8 photo | `555ac6dc3c539fa2a08e2e1fc2b1f083d8a03de8ab7d7e5e259413164d29dfb9` |
-| `img/film_gold200.jpg` | EOS 6D, `samples/dalat/02-hillside-pines.jpg` in the XPan-Digital-Canon-6D repository | web page: preview computed with the 17³ colour table made for the R8 recipe (Gold 200), not an R8 photo | `c4262c4f47f0cc790b5bed0b434d0d6e0ea804edf3cbc4b98a5e292751cea7a3` |
-| `img/film_hp5.jpg` | EOS 6D, `samples/dalat/10-lake-and-tower.jpg` in the XPan-Digital-Canon-6D repository | web page: preview computed with the 17³ colour table made for the R8 recipe (HP5), not an R8 photo | `04acb30410c7bba4b7cf2081f50e7486ecd249a82071c263225d2ce29c454d82` |
+| `img/site_r8_film_shelf.jpg` | photo of the R8 taken with an EOS 6D, `IMG_7108.JPG` | cropped, 1500×1000, metadata removed | `294f1ac2c9dee59ec040410e3337d53c645c91f1bb19df160121426685aafcfc` |
+| `img/site_r8_xpan.jpg` | photo of the R8 taken with an EOS 6D, `IMG_7110.JPG` | cropped, 1500×1000, metadata removed. The picture on the screen measures 611×226, 2.70:1 | `60f65d51e85053b09cf67ad09c4fd7c80c91f96afd99fd2fb771b88a17f2eae1` |
 | `img/film_r8_four_stocks.jpg` | EOS R8, `IMG_7853.JPG`, `IMG_7855.JPG`, `IMG_7856.JPG`, `IMG_7857.JPG` | camera JPEGs scaled to 1000 px, labels added. The film names are those in the files' Canon MakerNote | `067c4b9f300db04ba4e5dcf373613e0fb41c0953b3f29709d654d842a7cd3e17` |
 
 The 1080p C-RAW clip is `M13-2346.MLV` on the card (1920×1080, CRXV, 14-bit, 149 frames); the
