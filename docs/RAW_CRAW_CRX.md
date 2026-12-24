@@ -66,7 +66,7 @@ The R8 exposes exactly four readouts to the RAW path; **there is no 2×2 binning
     as Bayer data, to 4016×2256; `f4k.c` makes it write that picture to our buffers. 12-bit formats only, Canon 4K
     24/25/30p without crop. The clip shows what Canon's 4K LiveView shows.
     Status: the picture itself is verified on the body with a test module (8 frames, one decoded).
-    **No clip recorded on the body yet**: the first try was refused, its buffers needed one block of 45 MB (fixed).
+    Recorded on the body: `M24-1623.CRM`, 142 s without a lost frame, see section 5.
     - It patches six words of Canon's code and tables in RAM (MMU) when the module loads, and only if this size and a
       CRX format are already selected. After selecting it, restart the camera once.
     - Canon reads the patched setting when it sets up LiveView, which at power-on is over before the module loads. So
@@ -230,6 +230,7 @@ tables. The header is byte-identical to the one of the unchanged R6 writer for t
 | **3840×2560 12-bit CRM** (1:1) | **2,777 / 111 s** | **1.51 MB** | **1.23** | none lost by the encoder (`M24-1216.CRM`); ended at 4 GB, which cut the last frames; card 36.9 MiB/s; focus stopped, see section 3 |
 | **3840×2160 12-bit CRM** (1:1) | **2,569 / 103 s** | **1.24 MB** | **1.20** | none lost (`M24-1219.CRM`); card 33.6 MiB/s; focus stopped, see section 3 |
 | **3840×2160 12-bit CRM** (1:1) | **2,944 / 118 s** | **1.30 MB** | **1.25** | none lost (`M24-1338.CRM`), ended with REC; no gap in the frame numbers; 209 consecutive frames decoded; encoder 4 ms/frame; focus still moved at 117 s |
+| **4016×2256 12-bit CRM** (full width) | **3,542 / 142 s** | **0.95 MB** | **0.85** | none lost (`M24-1623.CRM`), ended with REC; no gap in the frame numbers; 25 frames from the start to the end decoded; rate 17-41 MiB/s, depends on the scene; encoder 6 ms/frame |
 | **6016×2516 12-bit CRM** (1:1) | **2,100 / 84 s** | **2.00 MB** | **1.06** | `M24-1341.CRM`: 2,186 frames encoded in 87 s, the last 86 cut at 4 GB; 210 consecutive frames decoded; card 47.0 MiB/s; encoder 6 ms/frame |
 | **6016×2516 12-bit CRM** (1:1), before | **143 and 6**, then the clip stopped | **3.16 MB** | **1.71** | `M24-1118.CRM`, `M24-1119.CRM`; 5 frames decoded, header by `crm_repair`; needs 81 MB/s at 25p |
 | **6016×3400 14-bit** (1:1) | **11** | ~14.5–17.5 MB (model) | — | decoded 11/11; encoder 20–59 ms/frame |
@@ -268,7 +269,7 @@ live (`CRASH01.LOG`, row 6 = 4K 50/60p family). Use 24/25/30p for RAW/C-RAW.
 
 ## 7. Open items
 
-- `4016x2256 full width`: recording, the automatic LiveView restart, field of view and linearity against a Canon 4K clip,
+- `4016x2256 full width`: the automatic LiveView restart, field of view and linearity against a Canon 4K clip,
   and Canon's own 4K MP4 while the patches are in place.
 - `.CRM`: three clips stopped at or soon after the start, without header or log: `M24-1118` and
   `M24-1119` (6016×2516), `M24-1215` (3840×2560, no frame written; the camera hung). The cause is not known.
