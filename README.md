@@ -27,7 +27,7 @@ A Magic Lantern source tree (`digic-x-is-happening` base) **ported, extended and
 - **`fsgui`** — in-camera Film Shelf: 26 film recipes (PF3 → Canon User Def 1), ColorChecker, vector scope, canister labels, 12-wedge Colour Creator, WB Shift, grain/halation.
 - **`ogate`** — Open Gate 4K: 3:2 `3840×2560` and cinema aspect presets, 8-bit up to 50p, 10-bit 25/30p and **10-bit 50p HEVC 4:2:2 C-Log3 up to 102.72 s**. `ogqpmax` reduces the stripes in 10-bit clips.
 - **`gyro_probe`** — logs the camera's gyro and accelerometer while Canon records, for Gyroflow. Works together with Open Gate; those files are not aligned to the video yet.
-- **`mlv_lite` + `craw_crx`** — RAW and **C-RAW**: Canon's own CRX / CR3 lossless encoder driven directly, 14-bit C-RAW in a standard `.MLV`; 1080p, 1440p and 6K recorded and decoded.
+- **`mlv_lite` + `craw_crx`** — RAW and **C-RAW**: Canon's own CRX / CR3 lossless encoder driven directly, 14-bit C-RAW in a standard `.MLV`; 1080p, 1440p and 6K recorded and decoded. Also lossy **`.CRM`** (Cinema RAW Light): 4K 3840×2160 for 118 s and 6016×2516 for 87 s.
 - **`lvlut`** — realtime 3D LUT: replace Canon's C-Log 3 "Lucky" 25³ cube in RAM (no flash), with `.lut`/`.cube` conversion and a C-Log 3 → C-Log 2 transform; **CLog2 research** (the real 1D tone table) is tracked in [REALTIME_LUT_CLOG2.md](docs/REALTIME_LUT_CLOG2.md).
 
 > **No Canon firmware is distributed in this repository.** Magic Lantern is GPLv2; you need a `gang100.bin` dump of firmware `1.5.0` for the QEMU companion, and you supply your own film recipes / LUTs. See [Legal](#legal--credits).
@@ -48,6 +48,7 @@ Companion emulator, QEMU regression suite and ROM research notes: **[DangLamTung
 | **Gyro log for Gyroflow** — runs in parallel with REC, also with Open Gate | `gyro_probe` | 🟡 logging works on R8 (4K25 and Open Gate 25p); alignment to the video unproven, Open Gate and 10-bit files are not aligned | [§ Gyro](#gyro-log-for-gyroflow) |
 | **RAW** — uncompressed 14-bit MLV, readout/aspect/resolution control | `mlv_lite` | ✅ | [§ RAW & CRX](#raw--c-raw--canon-crx-encoder) |
 | **C-RAW / CRX encoder** — Canon CR3 lossless from the RAW-LV surface | `mlv_lite`, `craw_crx` | 🟡 14/12/10-bit clips recorded and decoded; with the fix for torn frames 1440p 12-bit (1,552 frames) and 6016×2516 10-bit (418) have none; 1080p 10-bit not re-tested | [§ RAW & CRX](#raw--c-raw--canon-crx-encoder) |
+| **CRM** — 12-bit lossy Cinema RAW Light from the RAW-LV surface | `mlv_lite`, `craw_crx` | 🟡 25p: 3840×2160 118 s and 6016×2516 87 s without a frame lost by the encoder; three clips stopped at or soon after the start, cause unknown; Canon Cinema RAW Development does not open the files | [§ RAW & CRX](#raw--c-raw--canon-crx-encoder) |
 | **Realtime 3D LUT** — replace Canon's C-Log 3 Lucky cube | `lvlut` | ✅ apply + verify + revert on R8; C-Log 3 video/LV only | [§ LUT/CLog2](#realtime-lut--clog2-research) |
 | **CLog 2** — CLog3→CLog2 transform / real 1D tone table | `lvlut`, `ogprobe` | 🧪 research: approximate via cube works; **native 1D tone table not yet** | [§ LUT/CLog2](#realtime-lut--clog2-research) |
 | Custom shutter / startup / half-shutter sounds | `audiose` | 🟡 on-card WAV, optional | [§ Other modules](#other-modules) |
@@ -210,11 +211,11 @@ Full details: **[docs/GYRO.md](docs/GYRO.md)**.
 | **1:1 zoom** | 6192×4120 | none | 1× | zoom x5 / x10 |
 
 - **There is no 2×2 binning readout on R8** (1×1, 3×3, 3×6 only; 2:1/3:1 row binning belongs to the Open Gate movie path, not the RAW tap). Binning is a whole-sensor mode chosen by the Canon movie mode + "Standby: Low res." (`raw.standby_low_res`); ML cannot set an arbitrary binning.
-- **CRX size** (`raw.crx_size`): one choice for width and height — `1920x1080`, `2560x1440`, `3520x1980`, `6016x3400 16:9`, `6016x2516 2.39:1`, `3840x2160`, `3840x2560 3:2`. Resolution, Max area and Aspect ratio are hidden for CRX. Everything above 1080p needs the 1:1 readout (otherwise REC is refused); 6K records short bursts: 16.7 s at 6016×2516 10-bit in the one clip made so far. It is not 2517 because frame heights must be even.
+- **CRX size** (`raw.crx_size`): one choice for width and height — `1920x1080`, `2560x1440`, `3520x1980`, `6016x3400 16:9`, `6016x2516 2.39:1`, `3840x2160`, `3840x2560 3:2`. Resolution, Max area and Aspect ratio are hidden for CRX. Everything above 1080p needs the 1:1 readout (otherwise REC is refused); lossless 6K records short bursts: 16.7 s at 6016×2516 10-bit in the one clip made so far; as `.CRM` the same size ran 87 s. It is not 2517 because frame heights must be even.
 - In the binned readouts CRX records 1920×1080 (3×3) or 1920×540 to be stretched 2× (3×6). 3×6 was tested before the crop-origin fix; 3×3 still needs a re-test.
 - **Resolution presets** (not CRX): 640 to 6200, plus **3840** and **6016** (`raw.res_x`, fine-tune with `raw.res_x_fine`), limited to what the readout offers. In the 1:1 readout 3520×1980 is a 1.70× crop of the full sensor width.
 - **RAW aspect ratios** (`raw.aspect.ratio`, not CRX): all 18 presets from `5:1` to `1:2` can be selected. Recorded so far: 16:9 and 3:2.
-- `raw.output_format`: `0` RAW 14-bit, `1` 12-bit, `2` 10-bit, `6` CRX 14-bit, `7` CRX 12-bit, `8` CRX 10-bit (`3–5` LJ92 does not exist on DIGIC X and is skipped in the menu). 12- and 10-bit CRX record a real 12/10-bit sensor stream; clips of both decode correctly.
+- `raw.output_format`: `0` RAW 14-bit, `1` 12-bit, `2` 10-bit, `6` CRX 14-bit, `7` CRX 12-bit, `8` CRX 10-bit, `10` CRM 12-bit (`3–5` LJ92 does not exist on DIGIC X and is skipped in the menu). 12- and 10-bit CRX record a real 12/10-bit sensor stream; clips of both decode correctly.
 - The window is centred in the readout's active area. 3×6 is anamorphic: `RAWC` records the squeeze for post.
 - **50/60p RAW/C-RAW is refused** (Canon `SensorDriverState` assert at 50p when the raw path is live); use 24/25/30p.
 
@@ -235,6 +236,20 @@ Full details: **[docs/GYRO.md](docs/GYRO.md)**.
 | **6016×3400 14-bit** (1:1) | **11** | ~14.5–17.5 MB (model) | — | decoded 11/11; encode 20–59 ms/frame |
 | **2560×1440 12-bit** (1:1), new writer | **1,552 / 62 s** | **2.97 MB** | **6.44** | decoded 1552/1552, none torn, none missing (`M23-1443.MLV`); buffer full |
 | **6016×2516 10-bit** (1:1), new writer | **418 / 16.7 s** | **4.3 MB** | **2.27** | decoded 418/418, none torn, 1 frame missing at the start (`M23-1409.MLV`); buffer full |
+
+### Measured CRM clips (12-bit, lossy, 25p, 1:1 readout)
+
+| Size | Crop | Frames / duration | Frame size | bpp | Average rate | notes |
+|---|---|---|---|---|---|---|
+| **3840×2160** | 1.57× | **2,944 / 118 s** | **1.30 MB** | 1.25 | 30.9 MiB/s | none lost, stopped with REC (`M24-1338.CRM`) |
+| **3840×2560** | 1.57× | **2,777 / 111 s** | **1.51 MB** | 1.23 | 35.9 MiB/s | none lost by the encoder, ended at 4 GB (`M24-1216.CRM`) |
+| **6016×2516** | 1.00× | **2,100 / 84 s** | **2.00 MB** | 1.06 | 47.6 MiB/s | 2,186 encoded in 87 s, the last 86 cut at 4 GB (`M24-1341.CRM`) |
+| **3520×1980** | 1.70× | **1,906 / 76 s** | **1.31 MB** | 1.54 | 31 MiB/s | none lost (`M24-1115.CRM`) |
+
+There is no fixed bitrate, the size follows the scene: 6016×2516 needed 37 MiB/s for a dark room and up to 119 MiB/s for a
+screen full of text, and the test card writes 47-49 MiB/s. Clips should now go on in a new file after 4 GB; that is not tested on the
+body yet. The frames decode with LibRaw (small change needed); Canon Cinema RAW Development refuses the files, Resolve and
+Premiere were not tried. Details: [docs/RAW_CRAW_CRX.md](docs/RAW_CRAW_CRX.md), sections 4, 5 and 7.
 
 C-RAW frame decoded from the `.MLV` (old 1080p clip; left 154 columns are the pre-fix optical-black strip, right is the centred crop):
 

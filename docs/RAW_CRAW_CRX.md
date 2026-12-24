@@ -1,12 +1,14 @@
 # RAW & C-RAW (CRX encoder) on the EOS R8
 
 Everything in this file is about the **`raw_video/mlv_lite`** module (with `craw_crx.c`).
-It covers two different recording paths that share the same MLV container:
+It covers three recording paths. The first two write `.MLV`, the third `.CRM`:
 
 1. **RAW** — uncompressed 14-bit (or 12/10-bit) sensor data written straight to `.MLV`.
 2. **C-RAW** — each RAW frame is compressed by **Canon's own CRX / CR3 lossless encoder**
    (the engine used for in-camera C-RAW and `.CR3` stills) and written as a `CRXV` record
    inside a normal `.MLV`.
+3. **CRM** — each RAW frame is compressed by the same encoder in its lossy mode and written to a `.CRM` file
+   (Cinema RAW Light). The longest clips so far: 3840×2160 for 118 s and 6016×2516 for 87 s, see section 5.
 
 > The encoder is Canon's: `craw_crx.c` calls the algsmgr functions of the ROM
 > (`ALGSMGR_StartEncode 0xE0A2D0EC`, `GetMainHeader 0xE0A2D656`, `GetRingList 0xE0A2D59C`,
@@ -40,7 +42,7 @@ The R8 exposes exactly four readouts to the RAW path; **there is no 2×2 binning
 |---|---|---|
 | 3×6 | 1920×1080, recorded as 1920×540 and stretched 2× in post | 1920×540 tested before the crop-origin fix (M11-0959, 131 frames) |
 | 3×3 | 1920×1080 | not yet re-tested after the crop fix |
-| 1:1 | all (up to 6016×3400) | all recorded; 6016×3400 only 11 frames, with the old writer |
+| 1:1 | all (up to 6016×3400) | all recorded; 6016×3400 only 11 frames, lossless, with the old writer |
 
 ## 2. RAW menu: resolutions & aspect ratios
 
@@ -56,8 +58,8 @@ The R8 exposes exactly four readouts to the RAW path; **there is no 2×2 binning
   | 2 | `3520x1980` | 16:9 | 1.70× |
   | 3 | `6016x3400 16:9` | 1.769:1, the whole 1:1 readout | 1.00× |
   | 4 | `6016x2516 2.39:1` | 2.391:1 | 1.00× |
-  | 5 | `3840x2160` | 16:9 | 1.57× (not recorded on the body yet) |
-  | 6 | `3840x2560 3:2` | 3:2 | 1.57× (not recorded on the body yet). Center crop of the stock 4K readout: works without the `ogate` module, not the whole 3:2 sensor |
+  | 5 | `3840x2160` | 16:9 | 1.57× |
+  | 6 | `3840x2560 3:2` | 3:2 | 1.57×. Center crop of the stock 4K readout: works without the `ogate` module, not the whole 3:2 sensor |
 
   - Why not 6016×2517: that is exactly 2.39:1, but Bayer rows come in pairs. The encoder splits the frame into
     four planes of half the height, and LibRaw rejects such frames if the width or height is odd. 2516 is one row
@@ -83,7 +85,7 @@ The R8 exposes exactly four readouts to the RAW path; **there is no 2×2 binning
   | 7 | 12-bit CRX lossless | 12-bit sensor stream, lossless CRX; recorded and decoded at 1080p, 1440p and 3520×1980 |
   | 8 | 10-bit CRX lossless | 10-bit sensor stream, lossless CRX; recorded and decoded at 1080p |
   | 9 | 12-bit C-RAW MLV | 12-bit sensor stream, Canon's lossy CRX (codec 13, encoder id 22), the one the R6 port uses for `.CRM`; refused at the start of the clip, because a frame has more pieces than the MLV record holds (section 3). Use 10 |
-  | 10 | 12-bit CRM (lossy) | the same frames in a `.CRM` file, see section 4; 1920×1080 recorded and decoded |
+  | 10 | 12-bit CRM (lossy) | the same frames in a `.CRM` file, see section 4; recorded and decoded at 1920×1080, 3520×1980, 3840×2160, 3840×2560 and 6016×2516 |
 
 - `raw.video.enabled` is not persisted across reboots on R8: enable `RAW video` from the ML
   `Movie` menu each session (`RAW video ON`).
@@ -193,9 +195,14 @@ frames are 12-bit, compressed with codec 13.
 
 `tools/host_tests/test_crm.c` writes files with lost frames, early and late sound and a split, and reads them back
 through their own tables. The header is byte-identical to the one of the unchanged R6 writer for the same frames.
-The lossy frames decode with LibRaw's CRX decoder if the median bits are read from byte 60 of the 64-byte header (14 on
-the R8; LibRaw takes them from a place that this header does not have, and the picture is then all zero). Not known:
-whether Premiere or Resolve accept the file.
+
+**Opening the files on a computer**
+
+- The frames decode with LibRaw's CRX decoder if the median bits are read from byte 60 of the 64-byte header (14 on
+  the R8; LibRaw takes them from a place that this header does not have, and the picture is then all zero).
+- **Canon Cinema RAW Development 2.15.10 (Mac) does not open the files**, also not after every camera name and id in the
+  header was changed to the EOS R5, a model it knows. The cause is not known.
+- DaVinci Resolve and Premiere: not tried.
 
 ## 5. Measured results (real EOS R8 1.5.0)
 
@@ -206,11 +213,28 @@ whether Premiere or Resolve accept the file.
 | **2560×1440 14-bit** (1:1) | **285 / 11.4 s** | **3.16 MB** | **6.85** | decoded 285/285 (`M16-0006.MLV`); stopped by DRAM3 buffer-full, not by encoder; drained ~55 s after stop |
 | **1920×1080 12-bit CRM** (1:1) | **134 / 11 s** | **427 KB** | **1.69** | decoded 134/134 (`M24-1048.CRM`), dark scene; every second frame lost, see section 3; encoder 3 ms/frame |
 | **3520×1980 12-bit CRM** (1:1) | **1906 / 76 s** | **1.31 MB** | **1.54** | none lost (`M24-1115.CRM`), 2 frames decoded; encoder 4 ms/frame; stopped by the card, which wrote only 23.8 MiB/s (47 in earlier clips) |
-| **6016×2516 12-bit CRM** (1:1) | **143 and 6**, then the clip stopped | **3.16 MB** | **1.71** | `M24-1118.CRM`, `M24-1119.CRM`; 5 frames decoded, header by `crm_repair`; needs 81 MB/s at 25p |
+| **3840×2560 12-bit CRM** (1:1) | **2,777 / 111 s** | **1.51 MB** | **1.23** | none lost by the encoder (`M24-1216.CRM`); ended at 4 GB, which cut the last frames; card 36.9 MiB/s; focus stopped, see section 3 |
+| **3840×2160 12-bit CRM** (1:1) | **2,569 / 103 s** | **1.24 MB** | **1.20** | none lost (`M24-1219.CRM`); card 33.6 MiB/s; focus stopped, see section 3 |
+| **3840×2160 12-bit CRM** (1:1) | **2,944 / 118 s** | **1.30 MB** | **1.25** | none lost (`M24-1338.CRM`), ended with REC; no gap in the frame numbers; 209 consecutive frames decoded; encoder 4 ms/frame; focus still moved at 117 s |
+| **6016×2516 12-bit CRM** (1:1) | **2,100 / 84 s** | **2.00 MB** | **1.06** | `M24-1341.CRM`: 2,186 frames encoded in 87 s, the last 86 cut at 4 GB; 210 consecutive frames decoded; card 47.0 MiB/s; encoder 6 ms/frame |
+| **6016×2516 12-bit CRM** (1:1), before | **143 and 6**, then the clip stopped | **3.16 MB** | **1.71** | `M24-1118.CRM`, `M24-1119.CRM`; 5 frames decoded, header by `crm_repair`; needs 81 MB/s at 25p |
 | **6016×3400 14-bit** (1:1) | **11** | ~14.5–17.5 MB (model) | — | decoded 11/11; encoder 20–59 ms/frame |
 
-These clips were made with the old serial writer. Clips made with the new one, including 6016×2516, and what to
-expect: [CRAW_WRITE_NOTES.md](CRAW_WRITE_NOTES.md).
+All at 25p. The 14-bit clips were made with the old serial writer. Lossless clips made with the new one, including
+6016×2516, and what to expect: [CRAW_WRITE_NOTES.md](CRAW_WRITE_NOTES.md).
+
+**Data rate of the CRM clips** (picture data only, per second of recording). There is no fixed bitrate: the size follows
+the scene. For short peaks the memory buffer holds what the card cannot take.
+
+| Clip | Size | Lowest | Average | Highest |
+|---|---|---|---|---|
+| `M24-1219` | 3840×2160 | 25.7 MiB/s | 29.6 MiB/s | 43.9 MiB/s |
+| `M24-1338` | 3840×2160 | 23.0 MiB/s | 30.9 MiB/s | 37.6 MiB/s |
+| `M24-1216` | 3840×2560 | 29.0 MiB/s | 35.9 MiB/s | 51.2 MiB/s |
+| `M24-1341` | 6016×2516 | 37.2 MiB/s | 47.6 MiB/s | 119.4 MiB/s (a screen full of text) |
+
+The card (64 GB, UHS-II, video speed class) took at most 47-49 MiB/s. So 3840×2160 fits with room to spare, and 6016×2516
+is at the limit: a detailed scene fills the buffer.
 
 50/60p RAW/C-RAW is refused: Canon's `SensorDriverState` asserts at 50p when the raw path is
 live (`CRASH01.LOG`, row 6 = 4K 50/60p family). Use 24/25/30p for RAW/C-RAW.
@@ -228,10 +252,13 @@ live (`CRASH01.LOG`, row 6 = 4K 50/60p family). Use 24/25/30p for RAW/C-RAW.
 
 ## 7. Open items
 
-- `.CRM` at 6016×2516: two clips stopped without header or log, after 0.3 to 10 s. The cause is not known.
+- `.CRM`: three clips stopped at or soon after the start, without header or log: `M24-1118` and
+  `M24-1119` (6016×2516), `M24-1215` (3840×2560, no frame written; the camera hung). The cause is not known.
+- `.CRM` longer than 4 GB: the change to the next file is tested on a computer only, not on the body.
+- `.CRM` in Canon Cinema RAW Development: refused, cause not known.
 - In `M24-1115.CRM` 2 of about 80,000 EDMAC copies never started (repeated, no data lost), and the card was half as fast
   as before. Cause of both not known; for the card see *Card file mode* in [CRAW_WRITE_NOTES.md](CRAW_WRITE_NOTES.md).
-- `.CRM` at 1920×1080 without lost frames, 6016×3400, then with sound; Premiere and Resolve.
+- `.CRM` at 1920×1080 without lost frames, 6016×3400, then with sound; Resolve and Premiere.
 - 1920×1080 10-bit, panning over vertical lines: torn before the sensor wait, not recorded since.
 - 1920×1080 12-bit for 3 minutes; 24p and 30p.
 - In the 14-bit clip, all values below about 3800 were multiples of 4: compare 14 and 12 bits on one scene.
