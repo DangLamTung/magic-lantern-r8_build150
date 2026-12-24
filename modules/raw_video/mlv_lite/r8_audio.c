@@ -15,7 +15,7 @@
 
 #include "r8_audio.h"
 
-#ifndef R8_AUDIO_HOST_TEST      /* tools/host_tests/test_r8_audio_calls.c has its own */
+#ifndef R8_AUDIO_HOST_TEST      /* a test on a computer has its own */
 
 #include <dryos.h>
 #include <string.h>
@@ -42,6 +42,7 @@
 
 /* ACTRL: Canon's audio device state machine */
 #define ACTRL_CTX       RD32(0xFC70)
+#define ACTRL_OFS_OBJ   4           /* state object, see canon_state() */
 #define ACTRL_IDLE      1
 #define ACTRL_REC_ON    4           /* also in standby, for the level meter */
 #define ACTRL_OFS_SYNC  0x64
@@ -49,7 +50,9 @@
 #define ACTRL_OFS_MODE  0xFC
 #define ACTRL_BITS_REC  0x101001    /* movie, voice memo, USB camera */
 
+/* AStrm: the stream itself, 0 = stopped */
 #define ASTRM_CTX       RD32(0xFC80)
+#define ASTRM_OFS_OBJ   8           /* +4 is its task */
 
 /* AprocCtrl: buffers of the audio DMA */
 #define APROC_ENDIAN    RD32(0xFBC8 + 0x1C)
@@ -112,11 +115,11 @@ static int start_ms, stop_ms, no_start_cbr;
 static uint32_t now_us(void) { return (uint32_t) get_us_clock(); }
 static const uint8_t *ring_map(uint32_t addr) { return UNCACHEABLE(addr); }
 
-/* Canon state objects: context +4 -> object, +0x1C = state */
-static int canon_state(uint32_t ctx)
+/* Canon state objects: context -> object, +0x1C = state. The object is at another place in each context. */
+static int canon_state(uint32_t ctx, int ofs_obj)
 {
     if (!IS_RAM(ctx)) return -1;
-    uint32_t obj = RD32(ctx + 4);
+    uint32_t obj = RD32(ctx + ofs_obj);
     return IS_RAM(obj) ? (int) RD32(obj + 0x1C) : -1;
 }
 
@@ -156,7 +159,7 @@ static int stop_cbr(void *ctx, const uint32_t *info)
 const char *r8_audio_check(void)
 {
     uint32_t ctx = ACTRL_CTX;
-    int s = canon_state(ctx);
+    int s = canon_state(ctx, ACTRL_OFS_OBJ);
 
     if (s < 0) return "Canon audio not running";
     if (s == ACTRL_IDLE) return "turn on Canon Sound recording";
@@ -166,7 +169,7 @@ const char *r8_audio_check(void)
     uint32_t mode = RD32(ctx + ACTRL_OFS_MODE);
     if (mode >= 6 && mode <= 8) return "streaming mode";
 
-    if (canon_state(ASTRM_CTX) != 0) return "Canon audio stream busy";
+    if (canon_state(ASTRM_CTX, ASTRM_OFS_OBJ) != 0) return "Canon audio stream busy";
 
     uint32_t m = APROC_BUFFERS;
     if (!IS_RAM(m)) return "no audio buffer";
@@ -201,7 +204,7 @@ const char *r8_audio_start(uint64_t mlv_start)
     if (!buf) return "no memory";
 
     uint32_t ctx = ACTRL_CTX;
-    seen.state = canon_state(ctx);
+    seen.state = canon_state(ctx, ACTRL_OFS_OBJ);
     seen.bits = RD32(ctx + ACTRL_OFS_BITS);
     seen.mode = RD32(ctx + ACTRL_OFS_MODE);
     seen.sync = RD32(ctx + ACTRL_OFS_SYNC);
@@ -334,6 +337,6 @@ int r8_audio_report(char *out, int size, uint64_t first_frame)
         start_ms, no_start_cbr ? " (no start callback)" : "",
         stop_ms, stopped ? "" : " (no stop callback)",
         seen.state, seen.bits, seen.mode, seen.sync, seen.endian,
-        canon_state(ACTRL_CTX), IS_RAM(ACTRL_CTX) ? RD32(ACTRL_CTX + ACTRL_OFS_BITS) : 0);
+        canon_state(ACTRL_CTX, ACTRL_OFS_OBJ), IS_RAM(ACTRL_CTX) ? RD32(ACTRL_CTX + ACTRL_OFS_BITS) : 0);
     return MIN(len, size - 1);
 }
