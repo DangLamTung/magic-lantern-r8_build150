@@ -202,6 +202,7 @@ through their own tables. The header is byte-identical to the one of the unchang
   the R8; LibRaw takes them from a place that this header does not have, and the picture is then all zero).
 - **Canon Cinema RAW Development 2.15.10 (Mac) does not open the files**, also not after every camera name and id in the
   header was changed to the EOS R5, a model it knows. The cause is not known.
+- **[Our MLV App fork](https://github.com/DangLamTung/MLV-App/tree/claude/crx-r8)** opens them (picture only, no sound).
 - DaVinci Resolve and Premiere: not tried.
 
 ## 5. Measured results (real EOS R8 1.5.0)
@@ -241,6 +242,8 @@ live (`CRASH01.LOG`, row 6 = 4K 50/60p family). Use 24/25/30p for RAW/C-RAW.
 
 ## 6. Post-processing & decode
 
+- **MLV App**: [our fork](https://github.com/DangLamTung/MLV-App/tree/claude/crx-r8) (branch `claude/crx-r8`) opens CRX lossless `.MLV` and lossy `.CRM`
+  clips and exports DNG. It has to be built from source.
 - **Decode**: `MLV` + `CRXV` frames decode with the LibRaw-based `crxdec` tool in the companion
   research tree (`analysis/craw_hw/M13-2346_dng/`); `tools/crx_pack.py` can inspect/repack the
   container. `crx2mlv.py` from the EOS R fork accepts the same CRXV layout and the `0x1000`
@@ -286,6 +289,7 @@ live (`CRASH01.LOG`, row 6 = 4K 50/60p family). Use 24/25/30p for RAW/C-RAW.
 - The encoder calls follow the EOS R port by riz
   ([magiclantern-eosr](https://github.com/rizmarino/magiclantern-eosr), `src/crxtest_r.c`); the R8
   addresses and the 22-word descriptor were read from the R8 ROM.
+- [CRX_RESEARCH.md](CRX_RESEARCH.md) — what the lossless and lossy modes do to the picture, rounding, data rate.
 - Companion research: `qemu-canon-r8` → `analysis/R8_CRX_LOSSLESS_RE.md`,
   `CRAW_CRX_CODE_REVIEW.md`, `CRAW_TEST_PROTOCOL.md`, `R8_CRAW_RE_MAP.md`, plus the
   write-speed/writer-reference notes.

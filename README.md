@@ -248,8 +248,24 @@ Full details: **[docs/GYRO.md](docs/GYRO.md)**.
 
 There is no fixed bitrate, the size follows the scene: 6016×2516 needed 37 MiB/s for a dark room and up to 119 MiB/s for a
 screen full of text, and the test card writes 47-49 MiB/s. Clips should now go on in a new file after 4 GB; that is not tested on the
-body yet. The frames decode with LibRaw (small change needed); Canon Cinema RAW Development refuses the files, Resolve and
-Premiere were not tried. Details: [docs/RAW_CRAW_CRX.md](docs/RAW_CRAW_CRX.md), sections 4, 5 and 7.
+body yet. Canon Cinema RAW Development refuses the files; Resolve and Premiere were not tried.
+Details: [docs/RAW_CRAW_CRX.md](docs/RAW_CRAW_CRX.md), sections 4, 5 and 7.
+
+### Lossless and lossy CRX
+
+| | Lossless (`.MLV`) | Lossy (`.CRM`) |
+|---|---|---|
+| Method | prediction and short codes, nothing is lost | 3-level wavelet, then rounding of fine detail |
+| Bits per pixel | 5.0-7.1 at 14 bits, 5.1-6.4 at 12, 2.2-2.9 at 10 | 1.06-1.71 (12-bit sensor data) |
+| Size control | none, the scene decides | none: constant quality, the scene decides |
+
+In the lossy mode the coarse picture is kept exactly and only fine detail is rounded, a little more in bright areas than in dark ones.
+Numbers, stream format and open questions: **[docs/CRX_RESEARCH.md](docs/CRX_RESEARCH.md)**.
+
+### Opening the clips: our MLV App fork
+
+**[DangLamTung/MLV-App, branch `claude/crx-r8`](https://github.com/DangLamTung/MLV-App/tree/claude/crx-r8)** opens CRX lossless `.MLV` and lossy `.CRM` clips of the R8 (picture
+only for `.CRM`) and exports DNG. The main MLV App project cannot read them. Build it from the branch, there is no ready-made download.
 
 C-RAW frame decoded from the `.MLV` (old 1080p clip; left 154 columns are the pre-fix optical-black strip, right is the centred crop):
 
@@ -444,6 +460,7 @@ tools/                ML host tools (font/patch helpers; shelf art lives in the 
 - [docs/NATIVE_XPAN.md](docs/NATIVE_XPAN.md) — native multi-aspect/XPan: presets, LiveView rows, limits
 - [docs/FILM_SIMULATION.md](docs/FILM_SIMULATION.md) — Film Shelf, PF3 format/injection, fspost, grain/halation
 - [docs/RAW_CRAW_CRX.md](docs/RAW_CRAW_CRX.md) — readouts, RAW aspects, CRX encoder, measured clips, ceilings
+- [docs/CRX_RESEARCH.md](docs/CRX_RESEARCH.md) — CRX lossless and lossy: rounding, data rate, stream format, programs that open the clips
 - [docs/CRAW_WRITE_NOTES.md](docs/CRAW_WRITE_NOTES.md) — writer bottleneck, phase-1/phase-2 plan, EOS R reference
 - [docs/REALTIME_LUT_CLOG2.md](docs/REALTIME_LUT_CLOG2.md) — Lucky cube, `lvlut`, CLog2 1D-tone research
 
