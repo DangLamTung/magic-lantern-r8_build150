@@ -55,14 +55,15 @@ Data rate at 25p, and the SD card for a take that goes on:
 
 | Size | Field of view | Lossless | CRX, 12-bit | CRM |
 |---|---|---|---|---|
-| **6K 16:9** 6016×3400 | full width | 895 MB/s<br>over UHS-II | 325–412 MB/s<br>over UHS-II | 67–143 MB/s<br>V90 |
-| **6K 2.39:1** 6016×2516 | full width | 662 MB/s<br>over UHS-II | 240–305 MB/s<br>over V90 | 50 MB/s<br>V60 |
-| **4K full width** 4016×2256 | full width | — | 144–182 MB/s<br>over V90 | 24 MB/s<br>V30 |
-| **4K 3:2** 3840×2560 | 1.57× crop | 430 MB/s<br>over UHS-II | 156–198 MB/s<br>over V90 | 38 MB/s<br>V60 |
-| **4K UHD** 3840×2160 | 1.57× crop | 363 MB/s<br>over UHS-II | 132–167 MB/s<br>over V90 | 32 MB/s<br>V60 |
-| **1440p** 2560×1440 | 2.34× crop | 161 MB/s<br>over V90 | 59–74 MB/s<br>V90 | 10–26* MB/s<br>V30 |
-| **1080p** 1920×1080 | 3.13× crop | 91 MB/s<br>over V90 | 33–42 MB/s<br>V60 | 11 MB/s<br>V30 |
+| **6K 16:9** 6016×3400 | full width | 895 MB/s<br>7,160 Mbit/s<br>over UHS-II | 325–412 MB/s<br>2,600–3,300 Mbit/s<br>over UHS-II | 67–143 MB/s<br>536–1,140 Mbit/s<br>V90 |
+| **6K 2.39:1** 6016×2516 | full width | 662 MB/s<br>5,300 Mbit/s<br>over UHS-II | 240–305 MB/s<br>1,920–2,440 Mbit/s<br>over V90 | 50 MB/s<br>400 Mbit/s<br>V60 |
+| **4K full width** 4016×2256 | full width | — | 144–182 MB/s<br>1,150–1,460 Mbit/s<br>over V90 | 24 MB/s<br>192 Mbit/s<br>V30 |
+| **4K 3:2** 3840×2560 | 1.57× crop | 430 MB/s<br>3,440 Mbit/s<br>over UHS-II | 156–198 MB/s<br>1,250–1,580 Mbit/s<br>over V90 | 38 MB/s<br>304 Mbit/s<br>V60 |
+| **4K UHD** 3840×2160 | 1.57× crop | 363 MB/s<br>2,900 Mbit/s<br>over UHS-II | 132–167 MB/s<br>1,060–1,340 Mbit/s<br>over V90 | 32 MB/s<br>256 Mbit/s<br>V60 |
+| **1440p** 2560×1440 | 2.34× crop | 161 MB/s<br>1,290 Mbit/s<br>over V90 | 59–74 MB/s<br>472–592 Mbit/s<br>V90 | 10–26* MB/s<br>80–208* Mbit/s<br>V30 |
+| **1080p** 1920×1080 | 3.13× crop | 91 MB/s<br>728 Mbit/s<br>over V90 | 33–42 MB/s<br>264–336 Mbit/s<br>V60 | 11 MB/s<br>88 Mbit/s<br>V30 |
 
+- MB/s is megabytes per second, the unit printed on cards; 1 MB/s = 8 Mbit/s.
 - V30, V60 and V90 cards guarantee 30, 60 and 90 MB/s. *Over V90*: no speed class covers it, expect short takes. *Over UHS-II*: more than the [312 MB/s of the bus](https://www.sdcard.org/developers/sd-standard-overview/bus-speed-default-speed-high-speed-uhs-sd-express/).
 - CRM: average of real clips, one scene each, except * (calculated). A bright or noisy scene can double it; then take the next class.
 - CRX: calculated from 5.1 to 6.4 bits per pixel in real clips. 10-bit CRX needs about half.
