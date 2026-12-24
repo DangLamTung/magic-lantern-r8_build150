@@ -210,7 +210,7 @@ Full details: **[docs/GYRO.md](docs/GYRO.md)**.
 | **1:1 zoom** | 6192×4120 | none | 1× | zoom x5 / x10 |
 
 - **There is no 2×2 binning readout on R8** (1×1, 3×3, 3×6 only; 2:1/3:1 row binning belongs to the Open Gate movie path, not the RAW tap). Binning is a whole-sensor mode chosen by the Canon movie mode + "Standby: Low res." (`raw.standby_low_res`); ML cannot set an arbitrary binning.
-- **CRX size** (`raw.crx_size`): one choice for width and height — `1920x1080`, `2560x1440`, `3520x1980`, `6016x3400 16:9`, `6016x2516 2.39:1`. Resolution, Max area and Aspect ratio are hidden for CRX. Everything above 1080p needs the 1:1 readout (otherwise REC is refused); 6K records short bursts: 16.7 s at 6016×2516 10-bit in the one clip made so far. It is not 2517 because frame heights must be even.
+- **CRX size** (`raw.crx_size`): one choice for width and height — `1920x1080`, `2560x1440`, `3520x1980`, `6016x3400 16:9`, `6016x2516 2.39:1`, `3840x2160`, `3840x2560 3:2`. Resolution, Max area and Aspect ratio are hidden for CRX. Everything above 1080p needs the 1:1 readout (otherwise REC is refused); 6K records short bursts: 16.7 s at 6016×2516 10-bit in the one clip made so far. It is not 2517 because frame heights must be even.
 - In the binned readouts CRX records 1920×1080 (3×3) or 1920×540 to be stretched 2× (3×6). 3×6 was tested before the crop-origin fix; 3×3 still needs a re-test.
 - **Resolution presets** (not CRX): 640 to 6200, plus **3840** and **6016** (`raw.res_x`, fine-tune with `raw.res_x_fine`), limited to what the readout offers. In the 1:1 readout 3520×1980 is a 1.70× crop of the full sensor width.
 - **RAW aspect ratios** (`raw.aspect.ratio`, not CRX): all 18 presets from `5:1` to `1:2` can be selected. Recorded so far: 16:9 and 3:2.
