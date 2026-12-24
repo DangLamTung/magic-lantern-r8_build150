@@ -83,7 +83,7 @@ Legend: ✅ verified on a real EOS R8 with logs/clips · 🟡 works with caveats
 
 <table>
 <tr>
-<td width="50%" align="center"><img src="docs/img/crm_6k_tree.jpg" alt="Part of a 6K CRM frame"><br><sub><b>12-bit RAW — part of a 6016×3400 <code>.CRM</code> frame, 25p, 1/45, f/2.8, EF40mm f/2.8 STM</b></sub></td>
+<td width="50%" align="center"><img src="docs/img/crm_6k_tree.jpg" alt="One whole 6K CRM frame"><br><sub><b>12-bit RAW — one whole 6016×3400 <code>.CRM</code> frame, 25p, 1/45, f/2.8, EF40mm f/2.8 STM (<a href="docs/img/crm_6k_tree_6016.jpg">full size</a>, faces blurred)</b></sub></td>
 <td width="50%" align="center"><img src="docs/img/film_shelf.png" alt="Film Shelf"><br><sub><b>Film Shelf — Film Simulation / User Def 1 recipes</b></sub></td>
 </tr>
 <tr>
@@ -134,6 +134,10 @@ Film looks are applied by **Canon's own DSP** through **User Def 1** (`PROP_PC_F
 - **Grain + Halation**: the shelf's values feed `ML/SETTINGS/yuvhook.fs` (bridge to the experimental in-shutter `yuvhook` module; companion build).
 - **Look / tools**: LiveView film badge, XPan 65:24 guide, reload `ML/FILM/`, backup User Def 1, load/save `.fs`, bake.
 - Film packs are **not bundled** (third-party recipes are your choice); the test card held 26 `.BIN` + `.REC` recipes. `ML/FILM/<STEM>.BIN` is the 83,036-byte recipe; `<STEM>.REC` carries `NAME`, `BRAND`, `WB_BA`, `WB_GM`, `ASPECT`.
+
+![One scene, four stocks](docs/img/film_r8_four_stocks.jpg)
+
+*Straight from the R8: the same scene on Portra 400, Gold 200, Classic Neg and Velvia 100. Camera JPEGs, only made smaller; 1/160, f/2.8, EF40mm, Auto ISO. The camera writes the film's name into each file.*
 
 | Film Shelf — Portra 800 + halation | Film Shelf — E100 |
 |---|---|

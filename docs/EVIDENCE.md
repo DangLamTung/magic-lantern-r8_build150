@@ -80,7 +80,8 @@ Memory layout and known issues: [OPEN_GATE.md](OPEN_GATE.md).
 | File | Derived from | What it is | SHA-256 |
 |---|---|---|---|
 | `img/crm_6k_lantern.jpg` | `M24-1750.CRM` frame 129 | 6016×3400, +3 EV, scaled to 2400 px, recording data added below | `000e465f3866f242e91be48e32af238c27785de56c51de4fb0e600c09f8a0bf9` |
-| `img/crm_6k_tree.jpg` | `M24-1752.CRM` frame 0 | columns 0-3776, rows 1000-3130, +3.6 EV, scaled to 2400 px | `df03bc347d632469297dfa165d00d8a73bf6c9fb1d36f195e0d044c9f9ef58f2` |
+| `img/crm_6k_tree.jpg` | `M24-1752.CRM` frame 0 | whole frame, +3.6 EV, faces blurred, scaled to 2400 px | `3a903128ee9c67b8d85272bd5210d29b0c387bc788bef90ac6e8f74863f50316` |
+| `img/crm_6k_tree_6016.jpg` | `M24-1752.CRM` frame 0 | the same at 6016×3400, not scaled | `e5782b71087114fac101db7be96d553c52d2563378569886964c0e1aae3d3997` |
 | `img/og_4k50_3x2.jpg` | `MVI_7734.MP4` at 8.0 s | 3840×2560 scaled to 2400 px, recording data added below | `426d50ae75459de68ea60526ca23afd3d5b375a19eaa330d8ab5ee0708056037` |
 | `img/og_4k50_preview.mp4` | `MVI_7734.MP4`, 7-13 s | 960×640, 50p, H.264, no sound | `79d8f7bae7aabbe4585b4e55bd3e696703b42cd5f95817618c7a07266341d156` |
 | `img/gyroflow_og25p.mp4` | `MVI_7839.MP4`, frames 0-111 | full frame, faces blurred, contrast raised, original left and stabilised right, 1920×684, 25p, H.264, no sound | `18661dd53559043d9ddb2141bba11afe34aac7d183f599b1cebe6acc7e521f2e` |
@@ -92,7 +93,7 @@ Memory layout and known issues: [OPEN_GATE.md](OPEN_GATE.md).
 | `img/film_velvia100.jpg` | EOS 6D, `samples/dalat/01-pine-grove-morning.jpg` in the XPan-Digital-Canon-6D repository | web page: preview computed with the 17³ colour table made for the R8 recipe (Velvia 100), not an R8 photo | `555ac6dc3c539fa2a08e2e1fc2b1f083d8a03de8ab7d7e5e259413164d29dfb9` |
 | `img/film_gold200.jpg` | EOS 6D, `samples/dalat/02-hillside-pines.jpg` in the XPan-Digital-Canon-6D repository | web page: preview computed with the 17³ colour table made for the R8 recipe (Gold 200), not an R8 photo | `c4262c4f47f0cc790b5bed0b434d0d6e0ea804edf3cbc4b98a5e292751cea7a3` |
 | `img/film_hp5.jpg` | EOS 6D, `samples/dalat/10-lake-and-tower.jpg` in the XPan-Digital-Canon-6D repository | web page: preview computed with the 17³ colour table made for the R8 recipe (HP5), not an R8 photo | `04acb30410c7bba4b7cf2081f50e7486ecd249a82071c263225d2ce29c454d82` |
-| `img/film_one_scene.jpg` | EOS 6D, `samples/dalat/11-lake-wide.jpg` in the XPan-Digital-Canon-6D repository | web page: preview computed with the 17³ colour table made for the R8 recipe (no look, Portra 400, Velvia 100, Superia 200, Kodachrome 64, HP5), not an R8 photo | `93667e071158b35b8f554b3844d5652d97904d7f6a0701ba22440fc9eceef98d` |
+| `img/film_r8_four_stocks.jpg` | EOS R8, `IMG_7853.JPG`, `IMG_7855.JPG`, `IMG_7856.JPG`, `IMG_7857.JPG` | camera JPEGs scaled to 1000 px, labels added. The film names are those in the files' Canon MakerNote | `067c4b9f300db04ba4e5dcf373613e0fb41c0953b3f29709d654d842a7cd3e17` |
 
 The 1080p C-RAW clip is `M13-2346.MLV` on the card (1920×1080, CRXV, 14-bit, 149 frames); the
 6K C-RAW clip used in the status doc is `M13-2344.MLV` (6016×3400, 11 frames,
