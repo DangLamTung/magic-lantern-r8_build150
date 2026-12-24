@@ -291,7 +291,7 @@ static CONFIG_INT("raw.audio", mlv_audio, 0);
 static CONFIG_INT("raw.output_format", output_format, 3);
 /* mirror of Canon's "Standby: Low res." movie setting */
 static CONFIG_INT("raw.standby_low_res", standby_low_res, 1);
-static CONFIG_INT("raw.crx_status_lcd", crx_status_lcd, 1);
+static CONFIG_INT("raw.crx_status_lcd", crx_status_lcd, 0);
 #define OUTPUT_14BIT_NATIVE 0
 #define OUTPUT_12BIT_UNCOMPRESSED 1
 #define OUTPUT_10BIT_UNCOMPRESSED 2
@@ -301,24 +301,22 @@ static CONFIG_INT("raw.crx_status_lcd", crx_status_lcd, 1);
 #define OUTPUT_14BIT_CRX 6
 #define OUTPUT_12BIT_CRX 7
 #define OUTPUT_10BIT_CRX 8
-#define OUTPUT_12BIT_CRAW 9
-#define OUTPUT_12BIT_CRM 10
+#define OUTPUT_12BIT_CRM 9
 
 /* LJ92: ML's lossless JPEG, not ported to DIGIC X */
 #define OUTPUT_COMPRESSION (output_format > 2 && output_format < 6)
 
-/* CRX: Canon's CR3 encoder (EOS R8), lossless or lossy (C-RAW), see craw_crx.h. The sensor data is
+/* CRX: Canon's CR3 encoder (EOS R8), lossless or lossy, see craw_crx.h. The sensor data is
  * really packed with 14, 12 or 10 bits, like the uncompressed formats. */
 #define OUTPUT_CRX         (output_format >= 6)
-#define OUTPUT_CRAW        (output_format == OUTPUT_12BIT_CRAW || OUTPUT_CRM)
 
-/* C-RAW in a .CRM file (Cinema RAW Light) instead of an MLV, see crm_rec.h */
+/* lossy, in a .CRM file (Cinema RAW Light) instead of an MLV, see crm_rec.h */
 #define OUTPUT_CRM         (output_format == OUTPUT_12BIT_CRM)
 
 /* frames have different sizes: slots are resized after compression */
 #define OUTPUT_VARSIZE     (output_format > 2)
 /* container BPP (variable for uncompressed and CRX, always 14 for lossless JPEG) */
-static const int bpp_container[] = { 14, 12, 10, 14, 14, 14, 14, 12, 10, 12, 12 };
+static const int bpp_container[] = { 14, 12, 10, 14, 14, 14, 14, 12, 10, 12 };
 
 /* "fake" lower bit depths using digital gain (for lossless JPEG) */
 //static const int bpp_digi_gain[] = { 14, 14, 14, 14, 12, 11, 10,  9,  8 };
@@ -1103,7 +1101,6 @@ static int get_estimated_compression_ratio()
         case OUTPUT_10BIT_CRX:
             return 45;
         /* the R6 port writes 65 MB/s at 4352x2448 25p: about 2 bits per pixel */
-        case OUTPUT_12BIT_CRAW:
         case OUTPUT_12BIT_CRM:
             return 14;
         default:
@@ -1558,11 +1555,11 @@ static void size_menus_update()
 }
 
 /* Cameras with CRX have no lossless JPEG. Uncompressed 12/10-bit is left out too (CRX saves the
- * same data in less space), and C-RAW in an MLV: both still work when set in the config file. */
+ * same data in less space); it still works when set in the config file. */
 static int output_format_hidden()
 {
-    return crx_supported && output_format != OUTPUT_14BIT_NATIVE && !OUTPUT_CRM &&
-           (output_format < OUTPUT_14BIT_CRX || output_format > OUTPUT_10BIT_CRX);
+    return crx_supported && output_format != OUTPUT_14BIT_NATIVE &&
+           output_format < OUTPUT_14BIT_CRX;
 }
 
 static MENU_SELECT_FUNC(output_format_select)
@@ -1862,13 +1859,13 @@ void add_slots(intptr_t ptr, int size, int dram_ch, int max_frame_size)
     {
         /* one reserved slot takes the space left at the end of this block;
          * with two more for each full slot, frames compressed to 1/3 still fill the memory
-         * (C-RAW: six, 1/7) */
+         * (.CRM: six, 1/7) */
         int first = total_slot_count;
         add_reserved_slots((void*)ptr, dram_ch, 1);
         if (total_slot_count > first)
         {
             slots[first].size = size & ~511;
-            add_reserved_slots((void*)ptr + slots[first].size, dram_ch, group_size / max_frame_size * (OUTPUT_CRAW ? 6 : 2) - 1);
+            add_reserved_slots((void*)ptr + slots[first].size, dram_ch, group_size / max_frame_size * (OUTPUT_CRM ? 6 : 2) - 1);
         }
         return;
     }
@@ -3654,7 +3651,7 @@ static int crx_compress_frame(int slot_index, void * fullsize_buffer, int timeou
     if (f.n > CRAW_CRX_HDR_CHUNKS)
     {
         craw_crx_release();
-        crx_error = "too many chunks for MLV, use .CRM";
+        crx_error = "too many chunks";
         crx_stat.bad++;
         return CRAW_CRX_BAD_FRAME;
     }
@@ -5321,7 +5318,7 @@ int crx_clip_start()
         return crx_refuse("sensor data has another bit depth");
 
     crx_clip_active = 1;
-    if (craw_crx_start(res_x, res_y, BPP, full_4k ? F4K_WIDTH : raw_info.width, OUTPUT_CRAW) != 0)
+    if (craw_crx_start(res_x, res_y, BPP, full_4k ? F4K_WIDTH : raw_info.width, OUTPUT_CRM) != 0)
         return crx_refuse(craw_crx_error());
 
     void * first = fullsize_buffers[1];     /* the frame for the test */
@@ -6489,7 +6486,7 @@ static struct menu_entry raw_format_menu[] =
     {
         .name       = "Data format",
         .priv       = &output_format,
-        .max        = 10,
+        .max        = OUTPUT_12BIT_CRM,
         .select     = output_format_select,
         .update     = output_format_update,
         .choices    = CHOICES(
@@ -6502,7 +6499,6 @@ static struct menu_entry raw_format_menu[] =
                         "14-bit CRX lossless",
                         "12-bit CRX lossless",
                         "10-bit CRX lossless",
-                        "12-bit C-RAW MLV",
                         "12-bit CRM (lossy)",
                       ),
         .help       = "Choose the output format (bit depth, compression) for the raw stream:",
@@ -6515,8 +6511,7 @@ static struct menu_entry raw_format_menu[] =
                       "Canon's lossless CR3 encoder, 14-bit sensor data.\n"
                       "2 LSB trimmed by the sensor DMA, then lossless CR3.\n"
                       "4 LSB trimmed by the sensor DMA, then lossless CR3.\n"
-                      "Canon's lossy C-RAW, 12-bit sensor data. Experimental.\n"
-                      "Canon's lossy C-RAW in a .CRM file (Cinema RAW Light). Experimental.\n"
+                      "Lossy CR3 in a .CRM file (Cinema RAW Light), 12-bit sensor data.\n"
     },
     MENU_EOL,
 };
