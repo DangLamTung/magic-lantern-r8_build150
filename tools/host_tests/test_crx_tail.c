@@ -98,7 +98,7 @@ static void run(const char *name, int is_single, int per, int tail, int encode, 
     if (!quiet) printf("%-34s good %4d torn %d given up %4d late %4d unmarked %3d waited %4d max %d us\n",
            name, good, torn, given_up, late, t.unmarked, t.waited, t.max_us);
     /* waiting must not cost frames when there is enough time */
-    if (!jitter && encode + 15300 < period && late) { printf("FAILED: late frames\n"); exit(1); }
+    if (!jitter && encode + 25300 < period && late) { printf("FAILED: late frames\n"); exit(1); }
     if (torn || (want_timeouts ? !given_up : given_up)) { printf("FAILED\n"); exit(1); }
 }
 
@@ -111,7 +111,7 @@ int main(void)
     run("25p, stuck for several frames",   0, 40000,  4000, 10000, 200000, 2, 0);
     run("always too slow (6K)",            0, 40000,  7000, 45000,  20000, 0, 0);
     run("single buffer",                   1, 40000,  4000, 10000,  32000, 0, 0);
-    run("end of frame after the limit",    0, 40000, 20000, 10000,      0, 0, 1);
+    run("end of frame after the limit",    0, 40000, 27000, 10000,      0, 0, 1);
 
     /* work that ends just before, at and after the next vsync and the end of the frame */
     quiet = 1;

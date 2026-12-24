@@ -45,6 +45,12 @@
 #define ALG_FN_FREE         0xE0A2D6A2u
 #define ALG_INIT_FLAG_OFS   0x1A8u          /* + 4 * encoder id */
 
+/* Canon keeps the CMP1 main header of each encoder id (u32 address, u32 size) and builds
+ * a new one only while the size is 0 (0xE0881514). Only a change of the encoder mode
+ * clears it (0xE088279E), not the init flag. So without this, a clip gets the header of
+ * the last clip, with its size in pixels, and Canon's lossless photos would get ours. */
+#define ALG_HEADER_SIZE_OFS 0x2C4u          /* + 8 * encoder id */
+
 /* Word 0 of the descriptor and the encoder id that Canon derives from it (0xE088263A).
  * Both are below 0x10, so algsmgr stays in its still mode (0xE088279E) and uses the
  * same StartDEncode. The R6 records its .CRM movies with codec 13 as well. */
@@ -96,6 +102,8 @@ static int      crx_issued;                 /* our first job was queued: the ini
 static int      crx_free_pending;
 static uint32_t crx_flag_addr;
 static uint32_t crx_flag_old;
+static uint32_t crx_header_addr;            /* size of the main header that Canon keeps */
+static uint32_t crx_header_old;
 static uint32_t crx_work_old, crx_work_new; /* workspace cursor before and after our init */
 static int      crx_w, crx_h, crx_bpp, crx_line_px, crx_lossy;
 
@@ -240,9 +248,12 @@ int craw_crx_start(int w, int h, int bpp, int line_px, int lossy)
     }
 
     /* the flag must look like a boolean, else we have the wrong address */
-    uint32_t flag_addr = mgr + ALG_INIT_FLAG_OFS + 4 * (lossy ? ENCODER_LOSSY : ENCODER_LOSSLESS);
+    uint32_t id = lossy ? ENCODER_LOSSY : ENCODER_LOSSLESS;
+    uint32_t flag_addr = mgr + ALG_INIT_FLAG_OFS + 4 * id;
     uint32_t flag = RD32(flag_addr);
-    if (flag > 1)
+    uint32_t header_addr = mgr + ALG_HEADER_SIZE_OFS + 8 * id;
+    uint32_t header_size = RD32(header_addr);
+    if (flag > 1 || header_size > CRAW_CRX_MAX_CMP1)
     {
         crx_error = "unexpected init flag";
         return -1;
@@ -279,7 +290,10 @@ int craw_crx_start(int w, int h, int bpp, int line_px, int lossy)
 
     crx_flag_addr = flag_addr;
     crx_flag_old  = flag;
+    crx_header_addr = header_addr;
+    crx_header_old  = header_size;
     RD32(flag_addr) = 0;
+    RD32(header_addr) = 0;
     crx_started = 1;
     return 0;
 }
@@ -298,11 +312,13 @@ void craw_crx_stop(void)
         int idle = crx_wait_free();
         /* the encoder is configured for our frames: make Canon set it up again */
         RD32(crx_flag_addr) = 0;
+        RD32(crx_header_addr) = 0;
         if (idle) crx_work_restore();
     }
     else
     {
         RD32(crx_flag_addr) = crx_flag_old;
+        RD32(crx_header_addr) = crx_header_old;
     }
 }
 

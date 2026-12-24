@@ -25,7 +25,7 @@
 #include <stdint.h>
 
 #define CRX_TAIL_MARK       0x5AC35AC3
-#define CRX_TAIL_MAX_US     15000       /* after vsync; then the frame is given up */
+#define CRX_TAIL_MAX_US     25000       /* after vsync; then the frame is given up */
 #define CRX_TAIL_MARGIN_US  3000
 #define CRX_TAIL_SETTLE_US  30000       /* nothing more is written this long after vsync */
 

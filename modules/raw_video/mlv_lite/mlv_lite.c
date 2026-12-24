@@ -474,7 +474,7 @@ static GUARDED_BY(settings_sem) struct memSuite * shoot_mem_suite = 0;  /* memor
 static GUARDED_BY(settings_sem) struct memSuite * srm_mem_suite = 0;
 static GUARDED_BY(settings_sem) const struct dram3_mem * dram3_mem = 0;   /* DRAM Ch3, held while recording */
 
-static GUARDED_BY(settings_sem) void * fullsize_buffers[2];         /* original image, before cropping, double-buffered */
+static GUARDED_BY(settings_sem) void * fullsize_buffers[3];         /* original image, before cropping, double-buffered; [2] only with crx_sync */
 static GUARDED_BY(LiveViewTask) int fullsize_buffer_pos = 0;        /* which of the full size buffers (double buffering) is currently in use */
 
 // Protect frame slots and the write queue, for card spanning
@@ -1925,7 +1925,7 @@ void free_buffers()
     {
         ASSERT(fullsize_buffers[1] == UNCACHEABLE(raw_info.buffer));
     }
-    fullsize_buffers[1] = 0;
+    fullsize_buffers[1] = fullsize_buffers[2] = 0;
 
     if (shoot_mem_suite)
     {
@@ -2014,7 +2014,7 @@ int setup_buffers()
     printf("fullres size %s)\n", format_memory_size(fullres_buf_size));
 
     /* discard old full-size buffers */
-    fullsize_buffers[0] = fullsize_buffers[1] = 0;
+    fullsize_buffers[0] = fullsize_buffers[1] = fullsize_buffers[2] = 0;
     crm_mem = 0;
 
     if (fullres_buf_size > 20 * 1024 * 1024 - 1024 && !OUTPUT_VARSIZE)
@@ -3262,6 +3262,7 @@ static void crx_tail_pause()
 #define CRX_TAIL_NOW()   ((uint32_t) get_us_clock())
 #define CRX_TAIL_PAUSE() crx_tail_pause()
 #include "crx_tail.h"
+#include "crx_sync.h"
 static struct crx_tail crx_tail;
 #define CRX_MAX_TIMEOUTS 5          /* incomplete frames in a row that end the clip */
 
@@ -3596,16 +3597,234 @@ static int crx_redirect_ok(int fullsize_index)
     return 0;
 }
 
+/* ---- RAW frames from the interrupt at the end of the sensor DMA, see crx_sync.h ----
+ *
+ * Canon's Mem1WritePath.c calls the function at state+0x70 at the end of each frame of
+ * the RAW DMA (0xE0366D24) with the word at +0x3C as argument, normally the imager's
+ * imagerMem1PathWrDmacCompleteCBR (0xE034DF8E). In its VD interrupt it programs the DMA
+ * for the next frame from the address at +0x80 (0xE0366F4E, 0xE03671F8). The chunk of
+ * memory behind that address belongs to Mem1WritePath alone and is larger than a frame.
+ */
+#define RAWP_STATE          0x16078
+#define RAWP_ACTIVE         0x04    /* DMA set up */
+#define RAWP_RING           0x44    /* Canon's own multi-frame mode */
+#define RAWP_CHUNK_SIZE     0x38
+#define RAWP_WIDTH          0x58
+#define RAWP_DONE_CBR       0x70
+#define RAWP_BASE           0x80    /* u64 IBus */
+#define RAWP(ofs)           (*(volatile uint32_t *)(RAWP_STATE + (ofs)))
+#define RAWP_BASE64         (*(volatile uint64_t *)(RAWP_STATE + RAWP_BASE))
+
+#define CRX_MSG_FRAME       0x40000000  /* for compress_task: | index of the full-size buffer */
+
+static struct crx_sync crx_sync;
+static volatile int crx_sync_on;            /* frames come from the interrupt, not from vsync */
+static volatile int crx_sync_hooked;
+static volatile int crx_sync_accept;        /* give Canon our buffers */
+static volatile int crx_sync_lost;          /* Canon has set up another buffer */
+static uint64_t crx_sync_ibus[CRX_SYNC_MAX];
+static volatile uint64_t crx_sync_base;     /* what we wrote last */
+static void (*crx_sync_next_cbr)(void *);
+static uint32_t crx_sync_seen;              /* seq of the last frame that was processed */
+static uint32_t crx_sync_check_seq;         /* for crx_sync_check */
+static int crx_sync_check_ms;
+static const char * crx_sync_why = "not used";
+
+/* interrupt context */
+static void crx_frame_done_cbr(void * arg)
+{
+    if (crx_sync_hooked && !crx_sync_lost)
+    {
+        if (RAWP_BASE64 != crx_sync_base)
+        {
+            crx_sync_lost = 1;
+        }
+        else if (crx_sync_accept)
+        {
+            int done = crx_sync_frame_done(&crx_sync, crx_sync_on && RAW_IS_RECORDING && !buffer_full);
+            crx_sync_base = crx_sync_ibus[crx_sync.target];
+            RAWP_BASE64 = crx_sync_base;
+            if (done >= 0)
+            {
+                msg_queue_post(compress_mq, CRX_MSG_FRAME | done);
+            }
+        }
+        else
+        {
+            crx_sync.seq++;
+        }
+    }
+
+    if (crx_sync_next_cbr) crx_sync_next_cbr(arg);
+}
+
+static void crx_sync_wait(uint32_t frames, int timeout_ms)
+{
+    uint32_t seq = crx_sync.seq;
+    for (int t = 0; t < timeout_ms && crx_sync.seq - seq < frames && !crx_sync_lost; t += 10)
+    {
+        msleep(10);
+    }
+}
+
+/* Canon gets the old buffer back, and nothing is written to ours any more. */
+static void crx_sync_stop()
+{
+    crx_sync_on = 0;
+    if (!crx_sync_hooked)
+    {
+        return;
+    }
+
+    crx_sync_accept = 0;
+    uint32_t old_int = cli();
+    if (!crx_sync_lost && RAWP_BASE64 == crx_sync_base)
+    {
+        crx_sync_base = crx_sync_ibus[1];
+        RAWP_BASE64 = crx_sync_base;
+    }
+    sei(old_int);
+
+    /* two frames may still go to the old addresses */
+    crx_sync_wait(3, 250);
+
+    if (RAWP(RAWP_DONE_CBR) == (uint32_t) crx_frame_done_cbr)
+    {
+        RAWP(RAWP_DONE_CBR) = (uint32_t) crx_sync_next_cbr;
+    }
+    crx_sync_hooked = 0;
+}
+
+/* Returns 1 if the frames come from the interrupt now. If not, vsync is used as before. */
+static REQUIRES(settings_sem)
+int crx_sync_start()
+{
+    uint8_t * canon = fullsize_buffers[1];
+    int frame_size = raw_info.pitch * raw_info.height;
+    int n = 2;
+
+    crx_sync_on = crx_sync_accept = crx_sync_lost = 0;
+    crx_sync_seen = 0;
+    crx_sync_check_ms = 0;
+    fullsize_buffers[2] = 0;
+    crx_sync_init(&crx_sync, n, 1);
+
+    if (fullsize_buffers[0] == fullsize_buffers[1])
+    {
+        crx_sync_why = "no second buffer";
+        return 0;
+    }
+    crx_sync_ibus[0] = exmem_cpu_to_ibus(fullsize_buffers[0]);
+    crx_sync_ibus[1] = exmem_cpu_to_ibus(canon);
+    if (RAWP(RAWP_ACTIVE) != 1 || RAWP(RAWP_RING) != 0 || (int) RAWP(RAWP_WIDTH) != raw_info.width ||
+        !crx_sync_ibus[0] || !crx_sync_ibus[1] || RAWP_BASE64 != crx_sync_ibus[1])
+    {
+        crx_sync_why = "unexpected RAW DMA state";
+        return 0;
+    }
+
+    /* the rest of Canon's memory, if there is room for another frame */
+    int offset = (frame_size + 2 * raw_info.pitch + 63) & ~63;
+    uint64_t third = exmem_cpu_to_ibus(canon + offset);
+    if (offset + frame_size <= (int) RAWP(RAWP_CHUNK_SIZE) &&
+        third == crx_sync_ibus[1] + offset &&
+        exmem_cpu_to_ibus(canon + offset + frame_size - 1) == third + frame_size - 1)
+    {
+        fullsize_buffers[2] = canon + offset;
+        crx_sync_ibus[2] = third;
+        n = 3;
+    }
+
+    crx_sync_init(&crx_sync, n, 1);
+    for (int i = 0; i < n; i++)
+    {
+        /* near the last line, in the black border on the left: outside of any crop */
+        crx_sync.mark[i] = (volatile uint32_t *) (((uint32_t) UNCACHEABLE(fullsize_buffers[i]) +
+            (raw_info.height - 4) * raw_info.pitch + 16) & ~3);
+    }
+
+    crx_sync_next_cbr = (void *) RAWP(RAWP_DONE_CBR);
+    crx_sync_base = crx_sync_ibus[1];
+    crx_sync_hooked = 1;
+    RAWP(RAWP_DONE_CBR) = (uint32_t) crx_frame_done_cbr;
+
+    /* no interrupt, no change of the buffers */
+    crx_sync_wait(2, 300);
+    if (crx_sync.seq < 2)
+    {
+        crx_sync_why = "no interrupt";
+        crx_sync_stop();
+        return 0;
+    }
+
+    crx_sync_accept = 1;
+    crx_sync_wait(8, 500);
+    if (crx_sync_lost || crx_sync.now + crx_sync.next < 4)
+    {
+        crx_sync_why = crx_sync_lost ? "buffer changed by Canon" : "buffers not used";
+        crx_sync_stop();
+        return 0;
+    }
+
+    crx_sync_why = "ok";
+    crx_sync_on = 1;
+    return 1;
+}
+
+/* from compress_task: a complete frame, choose a slot for it */
+static void process_frame(int next_fullsize_buffer_pos);
+static void crx_sync_process(int fullsize_index)
+{
+    if (crx_sync_on && RAW_IS_RECORDING && !buffer_full)
+    {
+        /* Lost frames leave a gap in the numbers. Pre-recorded frames have to be
+         * numbered without gaps. */
+        int lost = crx_sync_seen ? crx_sync.busy_seq - crx_sync_seen - 1 : 0;
+        crx_sync_seen = crx_sync.busy_seq;
+        if (frame_count > 0 && raw_recording_state != RAW_PRE_RECORDING)
+        {
+            frame_count += lost;
+            crx_stat.late += lost;
+        }
+
+        crx_tail.vsync_us = get_us_clock();
+        process_frame(fullsize_index);
+        if (edmac_active)
+        {
+            return;     /* the slot follows as the next message */
+        }
+    }
+    crx_sync.busy = -1;
+}
+
+/* from vsync, during recording: do the frames still arrive? */
+static void crx_sync_check()
+{
+    int now = get_ms_clock();
+
+    if (crx_sync.seq != crx_sync_check_seq || !crx_sync_check_ms)
+    {
+        crx_sync_check_seq = crx_sync.seq;
+        crx_sync_check_ms = now;
+    }
+    else if (now - crx_sync_check_ms > 1000)
+    {
+        DBG_REASON(crx_sync_lost ? "RAW buffer changed by Canon" : "no more RAW frames");
+        raw_recording_state = RAW_FINISHING;
+    }
+}
+
 /* from compress_task: one frame, already in a slot marked as SLOT_CAPTURING */
 static void crx_process_slot(int slot_index, int fullsize_index)
 {
     int size = CRAW_CRX_BAD_FRAME;
     int late = crx_stat.late;
+    int sync = crx_sync_on;
 
     /* first let the sensor finish this frame */
-    int complete = crx_tail_wait(&crx_tail, crx_tail_index(fullsize_index), crx_tail_mark(fullsize_index));
+    int complete = sync || crx_tail_wait(&crx_tail, crx_tail_index(fullsize_index), crx_tail_mark(fullsize_index));
 
-    if (crx_redirect_ok(fullsize_index))
+    if (sync || crx_redirect_ok(fullsize_index))
     {
         if (complete)
         {
@@ -3622,13 +3841,25 @@ static void crx_process_slot(int slot_index, int fullsize_index)
         }
     }
 
-    /* The buffer is ours until edmac_active is cleared: mark it for its next frame.
-     * Without double buffering, a frame that came in meanwhile is still being written
-     * to it and would remove the mark too early: the mark does not count then. */
-    crx_tail_arm(&crx_tail, crx_tail_index(fullsize_index), crx_tail_mark(fullsize_index));
-    if (fullsize_buffers[0] == fullsize_buffers[1] && late != crx_stat.late)
+    if (sync)
     {
-        crx_tail.writes[0] = 2;
+        if (crx_sync.torn && size > 0)
+        {
+            crx_error = "overwritten by the next frame";
+            crx_stat.bad++;
+            size = CRAW_CRX_BAD_FRAME;
+        }
+    }
+    else
+    {
+        /* The buffer is ours until edmac_active is cleared: mark it for its next frame.
+         * Without double buffering, a frame that came in meanwhile is still being written
+         * to it and would remove the mark too early: the mark does not count then. */
+        crx_tail_arm(&crx_tail, crx_tail_index(fullsize_index), crx_tail_mark(fullsize_index));
+        if (fullsize_buffers[0] == fullsize_buffers[1] && late != crx_stat.late)
+        {
+            crx_tail.writes[0] = 2;
+        }
     }
 
     /* all frames, also the lost ones */
@@ -3711,6 +3942,12 @@ static void compress_task()
             continue;
         }
 
+        if ((msg & ~0xF) == CRX_MSG_FRAME)
+        {
+            crx_sync_process(msg & 0xF);
+            continue;
+        }
+
         int slot_index = msg & 0xFFFF;
         if (slot_index < 0)
             continue;
@@ -3726,6 +3963,7 @@ static void compress_task()
             crx_process_slot(slot_index, fullsize_index);
             slots[slot_index].status = SLOT_FULL;
             edmac_active = 0;
+            crx_sync.busy = -1;
             continue;
         }
 
@@ -3950,6 +4188,12 @@ unsigned int FAST raw_rec_vsync_cbr(unsigned int unused)
         return 0;
     }
     if (buffer_full) return 0;
+
+    if (crx_sync_on)
+    {
+        crx_sync_check();       /* the frames come from crx_frame_done_cbr */
+        return 0;
+    }
 
     if (OUTPUT_CRX && edmac_active)
     {
@@ -4784,7 +5028,7 @@ int crx_clip_start()
 
     /* statistics are for the recorded frames */
     memset(&crx_stat, 0, sizeof(crx_stat));
-    if (fullsize_buffers[0] != fullsize_buffers[1])
+    if (!crx_sync_start() && fullsize_buffers[0] != fullsize_buffers[1])
     {
         *crx_redirect_mark() = CRX_TAIL_MARK;
         /* Canon is still writing to the other one: no mark there yet */
@@ -4808,6 +5052,8 @@ void crx_clip_stop()
     {
         msleep(100);
     }
+    int synced = crx_sync_on;
+    crx_sync_stop();
     craw_crx_stop();
 
     static char log[2048];
@@ -4831,6 +5077,12 @@ void crx_clip_stop()
         crx_stat.total_ms_max, 1000000 / MAX(fps_get_current_x1000(), 1),
         crx_stat.copy_ms_sum / frames, crx_stat.copy_ms_max);
     len = MIN(len, (int) sizeof(log) - 1);
+    len += snprintf(log + len, sizeof(log) - len,
+        "\nRAW DMA interrupt: %s; %d buffers, %d frames, address used at once %d, one frame later %d, not written %d, dropped %d; "
+        "Canon memory %d KB, state %d %d\n",
+        synced ? "used" : crx_sync_why, crx_sync.n, crx_sync.seq, crx_sync.now, crx_sync.next,
+        crx_sync.missed, crx_sync.dropped, RAWP(RAWP_CHUNK_SIZE) >> 10, RAWP(RAWP_ACTIVE), RAWP(RAWP_RING));
+    len = MIN(len, (int) sizeof(log) - 1);
     len += craw_crx_report(log + len, sizeof(log) - len);
     if (crx_cpu_copy)
     {
@@ -4847,6 +5099,12 @@ void crx_clip_stop()
     log[len++] = '\n';
 
     clip_log_write(log, len);
+
+    if (crx_stat.frames + crx_stat.bad)
+    {
+        NotifyBox(8000, "%dx%d: %d frames, %d bad, %d late\nRAW DMA interrupt: %s",
+            res_x, res_y, crx_stat.frames, crx_stat.bad, crx_stat.late, synced ? "used" : crx_sync_why);
+    }
 }
 
 extern thunk ErrCardForLVApp_handler;

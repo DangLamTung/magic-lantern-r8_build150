@@ -81,7 +81,7 @@ The R8 exposes exactly four readouts to the RAW path; **there is no 2×2 binning
   | 7 | 12-bit CRX lossless | 12-bit sensor stream, lossless CRX; recorded and decoded at 1080p, 1440p and 3520×1980 |
   | 8 | 10-bit CRX lossless | 10-bit sensor stream, lossless CRX; recorded and decoded at 1080p |
   | 9 | 12-bit C-RAW MLV | 12-bit sensor stream, Canon's lossy CRX (codec 13, encoder id 22), the one the R6 port uses for `.CRM`; refused at the start of the clip, because a frame has more pieces than the MLV record holds (section 3). Use 10 |
-  | 10 | 12-bit CRM (lossy) | the same frames in a `.CRM` file, see section 4; **not tested on the body** |
+  | 10 | 12-bit CRM (lossy) | the same frames in a `.CRM` file, see section 4; 1920×1080 recorded and decoded |
 
 - `raw.video.enabled` is not persisted across reboots on R8: enable `RAW video` from the ML
   `Movie` menu each session (`RAW video ON`).
@@ -104,7 +104,18 @@ The R8 exposes exactly four readouts to the RAW path; **there is no 2×2 binning
   result list. The module then refused the clip ("too much data") because it accepted 40 pieces at most. The list has
   the "Sub" header and two entries for each part of the output buffer (`0xE0882FC6`), the second one for data that wraps
   around to the start of the part. A lossy frame therefore has at least 41 pieces with data, and up to 83; the R6 port
-  uses the same limit. The clip's log now gives the number and the main header. No lossy frame has been decoded yet.
+  uses the same limit. In the second test the list had 83 entries, 42 of them with data, and all 134 recorded frames decode.
+- **The main header is kept by Canon**: algsmgr stores one per encoder id (`+0x2C0 + 8*id` address, `+0x2C4 + 8*id`
+  size) and builds a new one only while the size is 0 (`0xE0881514`). Only a change of the encoder mode clears it, not
+  the init flag. The module therefore clears the size before and after each clip. Without that, a clip with another
+  frame size gets the header of the clip before it (3520×1980 and 6016×3400 were refused for this reason).
+- **Which frame is complete**: ML's vsync on the R8 is a software timer with an arbitrary phase to the sensor, and
+  Canon programs the RAW DMA again for every frame from its own state (`0x16078 + 0x80`, in the VD interrupt). In the
+  second test the redirection to our buffer failed and every second frame was lost. CRX and CRM clips now use the
+  interrupt at the end of each RAW frame (`0xE0366D24` calls the function at `0x16078 + 0x70`): it changes Canon's
+  address, so Canon programs our buffers itself, and it hands over complete frames only (`crx_sync.h`). A third
+  buffer comes from the unused rest of Canon's own RAW memory, if there is room. If the interrupt or the buffers do
+  not work at the start of a clip, the old method is used, and the log says why. **Not tested on the body yet.**
 - **Lossless means lossless**: in all 15 CRX clips recorded so far the headers say codec profile without wavelet
   (0 levels) and without rounding (0 bits in all four planes), at 14, 12 and 10 bits. The decoder then gives back exactly
   the numbers that went in. What 12 and 10 bits drop (2 and 4 low bits) is dropped by the sensor DMA, before CRX.
@@ -131,7 +142,8 @@ The R8 exposes exactly four readouts to the RAW path; **there is no 2×2 binning
   matching the EOS R fork's `crx2mlv.py`). 14-bit lossless frames decode with the LibRaw-based
   `crxdec` tool; PC post-LUTs are not needed to decode (the stream is linear sensor data —
   apply a C-Log/look LUT in post only if you want one).
-- **No ROM/flash modification**: only the two words named at the top are written at runtime.
+- **No ROM/flash modification**: only words in RAM are written at runtime: the init flag and header size of the encoder, its
+  workspace cursor, and the address and callback of the RAW DMA.
 
 ## 4. `.CRM` files (Cinema RAW Light)
 
@@ -160,7 +172,9 @@ frames are 12-bit, compressed with codec 13.
 
 `tools/host_tests/test_crm.c` writes files with lost frames, early and late sound and a split, and reads them back
 through their own tables. The header is byte-identical to the one of the unchanged R6 writer for the same frames.
-Not known until a clip exists: whether the lossy frames of the R8 decode, and whether Premiere or Resolve accept its frames.
+The lossy frames decode with LibRaw's CRX decoder if the median bits are read from byte 60 of the 64-byte header (14 on
+the R8; LibRaw takes them from a place that this header does not have, and the picture is then all zero). Not known:
+whether Premiere or Resolve accept the file.
 
 ## 5. Measured results (real EOS R8 1.5.0)
 
@@ -169,6 +183,7 @@ Not known until a clip exists: whether the lossy frames of the R8 decode, and wh
 | 1920×540 14-bit (3×6 anamorphic) | 131 / 5.2 s | 737,865 B | 5.69 | early clip, before crop-origin fix |
 | **1920×1080 14-bit** (1:1) | **149 / 6 s** | **~1.37 MB** | ~5.3 | decoded |
 | **2560×1440 14-bit** (1:1) | **285 / 11.4 s** | **3.16 MB** | **6.85** | decoded 285/285 (`M16-0006.MLV`); stopped by DRAM3 buffer-full, not by encoder; drained ~55 s after stop |
+| **1920×1080 12-bit CRM** (1:1) | **134 / 11 s** | **427 KB** | **1.69** | decoded 134/134 (`M24-1048.CRM`), dark scene; every second frame lost, see section 3; encoder 3 ms/frame |
 | **6016×3400 14-bit** (1:1) | **11** | ~14.5–17.5 MB (model) | — | decoded 11/11; encoder 20–59 ms/frame |
 
 These clips were made with the old serial writer. Clips made with the new one, including 6016×2516, and what to
@@ -190,6 +205,7 @@ live (`CRASH01.LOG`, row 6 = 4K 50/60p family). Use 24/25/30p for RAW/C-RAW.
 
 ## 7. Open items
 
+- `.CRM` at 1920×1080 without lost frames, then 3520×1980 and 6016×3400, then with sound; Premiere and Resolve.
 - 1920×1080 10-bit, panning over vertical lines: torn before the sensor wait, not recorded since.
 - 1920×1080 12-bit for 3 minutes; 24p and 30p.
 - In the 14-bit clip, all values below about 3800 were multiples of 4: compare 14 and 12 bits on one scene.
