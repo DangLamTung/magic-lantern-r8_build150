@@ -14,6 +14,10 @@
 #ifndef CONFIG_DIGIC_X
 #define CONFIG_DIGIC_X
 #endif
+/* Modules don't get the platform's consts.h either. Without this, memiarb_allowed() only says "unknown". */
+#ifndef MEMIARB_PID_TABLE
+#define MEMIARB_PID_TABLE   0x6288
+#endif
 #include "ibus.h"
 
 /* In the R8 core. The headers declare them only for the R8, which modules can't know. */
@@ -199,7 +203,7 @@ int f4k_usable(const void *memory)
     uint8_t *cpu = (uint8_t *) UNCACHEABLE(memory);
     uint64_t ibus = cpu_to_ibus(cpu);
     return !((uint32_t) memory & 63) && ibus && cpu_to_ibus(cpu + F4K_FRAME - 1) == ibus + F4K_FRAME - 1 &&
-           memiarb_allowed(DMA_CH3_PID, IBUS_DRAM_CH(ibus)) == 1;
+           memiarb_allowed(DMA_CH3_PID, IBUS_DRAM_CH(ibus)) != 0;     /* as exmem_ibus_alloc() */
 }
 
 int f4k_start(void * const *memory, int n)
