@@ -323,7 +323,18 @@ void crm_rec_sound_put(const void *pcm, int bytes, int us)
     }
 }
 
-void *crm_rec_sound_chunk(int *bytes, int end)
+/* samples in sound_buf and after it that belong to the frames in this file */
+static int64_t sound_wanted(void)
+{
+    return sound_pos(next_number) - snd.pos;
+}
+
+int crm_rec_sound_complete(void)
+{
+    return !snd.silence && sound_wanted() <= 0;
+}
+
+void *crm_rec_sound_chunk(int *bytes, int which)
 {
     if (sound_n >= MAX_SOUNDS) return 0;
     snd.chunk_silence = snd.silence > 0;
@@ -351,10 +362,12 @@ void *crm_rec_sound_chunk(int *bytes, int end)
     snd.in_left -= n;
     snd.fill += n;
 
-    if (snd.fill < SOUND_SAMPLES && !(end && snd.fill)) return 0;
     snd.chunk = snd.fill;
+    if (which == CRM_SOUND_FILE && sound_wanted() <= snd.fill) snd.chunk = MAX((int) sound_wanted(), 0);
+    else if (which != CRM_SOUND_ALL && snd.fill < SOUND_SAMPLES) return 0;
+    if (!snd.chunk) return 0;
     *bytes = (snd.chunk * 4 + SECTOR - 1) & ~(SECTOR - 1);
-    memset(sound_buf + snd.chunk * 4, 0, *bytes - snd.chunk * 4);
+    if (snd.chunk == snd.fill) memset(sound_buf + snd.chunk * 4, 0, *bytes - snd.chunk * 4);
     CRM_BARRIER();
     return sound_buf;
 }
@@ -370,7 +383,8 @@ void crm_rec_sound_written(int64_t offset)
         return;
     }
     snd.pos += snd.chunk;
-    snd.fill = 0;
+    snd.fill -= snd.chunk;
+    if (snd.fill) memmove(sound_buf, sound_buf + snd.chunk * 4, snd.fill * 4);
 }
 
 /* ---- results ------------------------------------------------------------- */

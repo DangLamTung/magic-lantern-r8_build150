@@ -64,8 +64,17 @@ int crm_rec_sound_ready(void);
  * us: time of the first sample after the first frame (first call of a clip only). */
 void crm_rec_sound_put(const void *pcm, int bytes, int us);
 
-/* The next chunk to be written, or 0. end: also one that isn't full. */
-void *crm_rec_sound_chunk(int *bytes, int end);
+/* The next chunk to be written, or 0 */
+enum
+{
+    CRM_SOUND_FULL,         /* only full ones */
+    CRM_SOUND_ALL,          /* also one that isn't full */
+    CRM_SOUND_FILE,         /* full ones, and the last one for the frames in this file */
+};
+void *crm_rec_sound_chunk(int *bytes, int which);
+
+/* Is the sound for all frames in this file written? */
+int crm_rec_sound_complete(void);
 
 /* ... it was written at this offset */
 void crm_rec_sound_written(int64_t offset);

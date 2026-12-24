@@ -2085,7 +2085,7 @@ int setup_buffers()
     if (full_4k)
     {
         /* own buffers, see full_4k_alloc; the value is only compared with the last one */
-        fullres_buf_size = F4K_MAX_BUFFERS * F4K_BUFFER;
+        fullres_buf_size = F4K_MAX_BUFFERS * F4K_BUFFER + (OUTPUT_CRM ? CRM_REC_MEM : 0);
     }
 
     int pre_recording_settings = pre_record | (rec_trigger << 8);
@@ -2672,7 +2672,7 @@ void f4k_prepare()
     if (tried || f4k_ready()) return;
 
     msleep(1000);       /* LiveView may just be starting */
-    if (f4k_ready() || !f4k_right_mode() || gui_menu_shown()) return;
+    if (f4k_ready() || !f4k_right_mode() || !RAW_IS_IDLE || RECORDING || gui_menu_shown()) return;
     tried = 1;
 
     NotifyBox(8000, "4K full width: LiveView restarts...");
@@ -4954,12 +4954,19 @@ void crm_close_file(FILE **pf)
     chunk_frame_count[0] = 0;
 }
 
+static int crm_audio_write(FILE **pf, int *more, int which);
+
 /* This file is full: close it, continue in the next one. The clip keeps its name in
  * raw_movie_filename, for the log. */
 static REQUIRES(RawRecTask)
 int crm_next_file(FILE **pf)
 {
     char first[FIO_MAX_PATH_LENGTH];
+
+    /* the sound of the last frames; the next file starts with the sound of its first frame */
+    int more;
+    while (crm_audio_write(pf, &more, CRM_SOUND_FILE) && more);
+
     crm_close_file(pf);
 
     snprintf(first, sizeof(first), "%s", raw_movie_filename);
@@ -5185,9 +5192,10 @@ int crm_write_sound(FILE **pf, void *chunk, int bytes)
     return 1;
 }
 
-/* audio_write for .CRM: chunks of sound between the frames */
+/* audio_write for .CRM: chunks of sound between the frames.
+ * which: CRM_SOUND_FULL during the clip, _FILE at the end of a file, _ALL at the end of the clip */
 static REQUIRES(RawRecTask)
-int crm_audio_write(FILE **pf, int *more, int end)
+int crm_audio_write(FILE **pf, int *more, int which)
 {
     *more = 0;
     if (!audio_active || !crm_rec_sound_ready())
@@ -5198,18 +5206,18 @@ int crm_audio_write(FILE **pf, int *more, int end)
         /* what is left of the last block, before r8_audio_block() reuses its memory */
         int bytes;
         void * chunk;
-        while ((chunk = crm_rec_sound_chunk(&bytes, 0)))
+        while ((chunk = crm_rec_sound_chunk(&bytes, which == CRM_SOUND_FILE ? CRM_SOUND_FILE : CRM_SOUND_FULL)))
         {
             int rc = crm_write_sound(pf, chunk, bytes);
-            if (rc <= 0) return rc == 0;
+            if (rc <= 0) { *more = 0; return rc == 0; }
         }
-        if (*more) return 1;
+        if (*more || (which == CRM_SOUND_FILE && crm_rec_sound_complete())) return 1;
 
         int size;
         mlv_audf_hdr_t * block = r8_audio_block(&size);
         if (!block)
         {
-            if (end && (chunk = crm_rec_sound_chunk(&bytes, 1)))
+            if (which != CRM_SOUND_FULL && (chunk = crm_rec_sound_chunk(&bytes, CRM_SOUND_ALL)))
                 return crm_write_sound(pf, chunk, bytes) >= 0;
             return 1;
         }
@@ -5227,7 +5235,7 @@ static REQUIRES(RawRecTask)
 int audio_write(FILE **pf, int *more, int end)
 {
     if (crm_clip)
-        return crm_audio_write(pf, more, end);
+        return crm_audio_write(pf, more, end ? CRM_SOUND_ALL : CRM_SOUND_FULL);
 
     int size;
     void * block = audio_active ? r8_audio_block(&size) : 0;
