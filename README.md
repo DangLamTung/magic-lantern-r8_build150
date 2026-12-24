@@ -381,6 +381,7 @@ The QEMU companion's `scripts/build_r8_ml.sh` builds the core + modules in one s
     └── DATA/                        ← FILMCAN.DAT (optional canister labels)
 ```
 
+- **Boot flags**: set the one on the card after every format, on a Mac with `sudo python3 tools/card-flags/set_exfat_bootable.py /dev/disk4s1 --eject` (your partition from `diskutil list`; `--check` only looks). On Linux use `tools/card-flags/edit_card_flags.py`. The camera's own flag (`EnableBootDisk`) must be on too; no script for it here yet. Details: [install guide](docs/install.html#boot-flags).
 - Enable a module by creating an empty `ML/SETTINGS/<module>.en` file (or via the ML Modules menu). On R8, `raw.video.enabled` is **not** persisted: turn `RAW video` on in the `Movie` menu each session.
 - Remove `ML/MODULES/LOADING.LCK` if a previous boot was interrupted.
 - Never copy `*.RUN` test markers from QEMU/CI to a real card; delete stale `CRASH*.LOG`/`ASSERT*.LOG` before a run.
