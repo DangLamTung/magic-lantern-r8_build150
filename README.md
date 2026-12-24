@@ -26,7 +26,7 @@ A Magic Lantern source tree (`digic-x-is-happening` base) **ported, extended and
 - **`xpan_mmu`** — native multi-aspect: stills at 6000×2208 (65:24 XPan), 2.39:1, 2.35:1, 2.00:1, 1.85:1, 3:1 and a native letterboxed LiveView (no overlay, no ISR).
 - **`fsgui`** — in-camera Film Shelf: 26 film recipes (PF3 → Canon User Def 1), ColorChecker, vector scope, canister labels, 12-wedge Colour Creator, WB Shift, grain/halation.
 - **`ogate`** — Open Gate 4K: 3:2 `3840×2560` and cinema aspect presets, 8-bit up to 50p, 10-bit 25/30p and **10-bit 50p HEVC 4:2:2 C-Log3 up to 102.72 s**. `ogqpmax` reduces the stripes in 10-bit clips.
-- **`gyro_probe`** — logs the camera's gyro and accelerometer while Canon records, for Gyroflow. Works together with Open Gate; those files are not aligned to the video yet.
+- **`gyro_probe`** — logs the camera's gyro and accelerometer while Canon records, for Gyroflow. Works together with Open Gate; at 25p it writes a file aligned to the video.
 - **`mlv_lite` + `craw_crx`** — RAW, **lossless CRX** (Canon's CR3 encoder, 14/12/10-bit in an `.MLV`) and lossy **`.CRM`** (Cinema RAW Light): 4K full width for 142 s and 6K 6016×3400 for 43 s.
 - **`lvlut`** — realtime 3D LUT: replace Canon's C-Log 3 "Lucky" 25³ cube in RAM (no flash), with `.lut`/`.cube` conversion and a C-Log 3 → C-Log 2 transform; **CLog2 research** (the real 1D tone table) is tracked in [REALTIME_LUT_CLOG2.md](docs/REALTIME_LUT_CLOG2.md).
 
@@ -69,7 +69,7 @@ All recorded on an EOS R8 at 25p, on a UHS-II card that writes 42 to 50 MiB/s in
 | **Film Simulation** — Film Shelf, PF3/User Def 1, Colour Creator, WB Shift, grain/halation | `fsgui`, `fspost`, `fshook` | ✅ PF3 → LiveView switching on R8; Film Shelf/creator QEMU-verified; `fspost`/`yuvhook` optional/experimental | [§ Film Sim](#film-simulation) |
 | **Open Gate 4K** — 3:2 `3840×2560`, 4K50 10-bit HEVC, cinema aspect presets | `ogate` | ✅ 8-bit 50p, 10-bit 25p, 10-bit 50p (102.72 s) on R8; 1.90/2.00/2.39/2.70 presets. Known issue: autofocus is slower than stock and hunts | [§ Open Gate](#open-gate-4k--aspect-ratios) |
 | **Open Gate 10-bit stripe reduction** — narrower encoder QP range | `ogqpmax` | 🟡 range 12-20 at 25p: no visible stripes in the frames checked, not a full repair; 50p untested; OFF at every boot | [§ Open Gate](#open-gate-4k--aspect-ratios) |
-| **Gyro log for Gyroflow** — runs in parallel with REC, also with Open Gate | `gyro_probe` | 🟡 logging works on R8 (4K25 and Open Gate 25p); alignment to the video unproven, Open Gate and 10-bit files are not aligned | [§ Gyro](#gyro-log-for-gyroflow) |
+| **Gyro log for Gyroflow** — runs in parallel with REC, also with Open Gate | `gyro_probe` | 🟡 logging works on R8 (4K25 and Open Gate 25p); the aligned Open Gate file is checked on a computer with real clips, not yet written by the camera | [§ Gyro](#gyro-log-for-gyroflow) |
 | **RAW** — uncompressed 14-bit MLV, readout/aspect/resolution control | `mlv_lite` | ✅ | [§ RAW & CRX](#raw--c-raw--canon-crx-encoder) |
 | **CRX lossless** — Canon CR3 encoder, 14/12/10-bit, in an `.MLV` | `mlv_lite`, `craw_crx` | 🟡 1440p 12-bit 62 s and 6016×2516 10-bit 16.7 s, all frames decoded | [§ RAW & CRX](#raw--c-raw--canon-crx-encoder) |
 | **CRM** — 12-bit lossy Cinema RAW Light, up to 6016×3400, 4K without a crop | `mlv_lite`, `craw_crx` | 🟡 25p: 4016×2256 full width 142 s, 6016×3400 42.8 s, none lost by the encoder; no sound yet; opens in our MLV App fork only | [§ RAW & CRX](#raw--c-raw--canon-crx-encoder) |
@@ -201,16 +201,16 @@ Clip data (`ffprobe`, hashes) for stock 4K50 10-bit, Open Gate 10-bit 50p and th
 
 ## Gyro log for Gyroflow
 
-`gyro_probe` (menu `Gyro`) records the camera's own gyro (up to 8 kHz) and accelerometer (about 330 Hz) while Canon records video.
+`gyro_probe` (menu `Gyro`) records the camera's own gyro (2 kHz) and accelerometer (about 330 Hz) while Canon records video.
 
 | Recording | File next to the clip | Aligned to the video? |
 |---|---|---|
-| 4K 25p `3840×2160`, H.264 8-bit, Digital IS OFF, fixed shutter | `MVI_xxxx.GCSV` | Written as aligned; accuracy **not proven** |
-| **Open Gate** `3840×2560` | `MVI_xxxx_RAW.GCSV` | **No** |
-| 10-bit HEVC, 24/30/50/60p, anything else | `MVI_xxxx_RAW.GCSV` | **No** |
+| **Open Gate** `3840×2560` 25p, 8 or 10-bit, Digital IS OFF, fixed shutter | `MVI_xxxx.GCSV` | Yes, checked against the picture at 1/50 |
+| 4K `3840×2160` 25p, same conditions | `MVI_xxxx.GCSV` | Written as aligned; accuracy **not proven** |
+| 24/30/50/60p, anything else | `MVI_xxxx_RAW.GCSV` | **No** |
 
-- **With Open Gate**: tested on the R8 at 25p 8-bit (`MVI_7799`): 267 frames, 109,551 gyro samples, none lost. The file stays RAW because the Open Gate sensor readout time has not been measured.
-- **Use**: `Gyro log: start`, REC, stop REC, `Gyro log: stop (save GCSV)`. Keep it under about 16 s and record one clip per log.
+- **With Open Gate**: from the logs of two real clips (`MVI_7799` 8-bit, `MVI_7839` 10-bit) the module code makes an aligned file. In Gyroflow's own core, `MVI_7839` goes from 5.5 px of shake to 0.5 px (at 960 px width). The camera itself has not written such a file yet.
+- **Use**: `Gyro log: start`, REC, stop REC, `Gyro log: stop (save GCSV)`. Keep it under about 60 s and record one clip per log.
 - Do not load `eislog.mo` together with `gyroprb.mo`.
 
 Full details: **[docs/GYRO.md](docs/GYRO.md)**.
