@@ -13,7 +13,7 @@
 
 **Native XPan / multi-aspect** · **Film Simulation (Film Shelf + PF3)** · **Open Gate 3:2 & cinema aspects** · **6K / 4K 12-bit RAW video** · **Realtime 3D LUT & CLog2 R&D**
 
-[Quick start](#quick-start) · [6K RAW](#6k-and-4k-raw-video-on-the-card) · [Features](#feature-matrix) · [XPan](#native-xpan--multi-aspect) · [Film Sim](#film-simulation) · [Open Gate](#open-gate-4k--aspect-ratios) · [Gyro](#gyro-log-for-gyroflow) · [RAW & CRX](#raw--c-raw--canon-crx-encoder) · [LUT / CLog2](#realtime-lut--clog2-research) · [Evidence](#evidence) · [Companion QEMU](https://github.com/DangLamTung/qemu-canon-r8)
+[Quick start](#quick-start) · [6K RAW](#6k-and-4k-raw-video-on-the-card) · [Features](#feature-matrix) · [XPan](#native-xpan--multi-aspect) · [Film Sim](#film-simulation) · [Open Gate](#open-gate-4k--aspect-ratios) · [Gyro](#gyro-log-for-gyroflow) · [RAW & CRX](#raw--c-raw--canon-crx-encoder) · [LUT / CLog2](#realtime-lut--clog2-research) · [Evidence](#evidence) · [Demo videos (YouTube)](https://www.youtube.com/@lamtungang8749/videos) · [Companion QEMU](https://github.com/DangLamTung/qemu-canon-r8)
 
 </div>
 
