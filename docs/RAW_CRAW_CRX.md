@@ -133,8 +133,7 @@ The R8 exposes exactly four readouts to the RAW path; **there is no 2×2 binning
   nothing on the R8 (the property is not in the write list): `0x80030024` = 2, after the clip 1, the values of Canon's GUI at
   `0xE08272AC`. With it, and with `CRX status on LCD` off, the lens still moved at 117 s of 118 (`M24-1338`,
   3840x2160) and at 78 s of 87 (`M24-1341`, 6016x2516), and the camera stayed usable. Which of the two changes
-  made the difference is not known. The clip log says per 5 s how often the lens moved, when the last button event
-  came, when the display went off, and what ended the clip.
+  made the difference is not known.
 - **6016x2516, 25p, on the body** (`M24-1341`): 2,186 frames in 87 s, none lost by the encoder. The rate follows the scene:
   40-48 MiB/s for a dark table, 82 MiB/s for 10 s of a screen full of text; the card took 47 MiB/s. The clip ended
   at 4 GB because of an error in the module, not because of the card.
@@ -193,8 +192,8 @@ frames are 12-bit, compressed with codec 13.
   `lens_get_live_iso`, the ISO is the template's too.
 - The camera cannot play these files.
 
-`tools/host_tests/test_crm.c` writes files with lost frames, early and late sound and a split, and reads them back
-through their own tables. The header is byte-identical to the one of the unchanged R6 writer for the same frames.
+Tested on a computer: files with lost frames, early and late sound and a split, read back through their own
+tables. The header is byte-identical to the one of the unchanged R6 writer for the same frames.
 
 **Opening the files on a computer**
 
@@ -260,7 +259,7 @@ live (`CRASH01.LOG`, row 6 = 4K 50/60p family). Use 24/25/30p for RAW/C-RAW.
 - `.CRM` longer than 4 GB: the change to the next file is tested on a computer only, not on the body.
 - `.CRM` in Canon Cinema RAW Development: refused, cause not known.
 - In `M24-1115.CRM` 2 of about 80,000 EDMAC copies never started (repeated, no data lost), and the card was half as fast
-  as before. Cause of both not known; for the card see *Card file mode* in [CRAW_WRITE_NOTES.md](CRAW_WRITE_NOTES.md).
+  as before. Cause of both not known.
 - `.CRM` at 1920×1080 without lost frames, 6016×3400, then with sound; Resolve and Premiere.
 - 1920×1080 10-bit, panning over vertical lines: torn before the sensor wait, not recorded since.
 - 1920×1080 12-bit for 3 minutes; 24p and 30p.
@@ -274,16 +273,14 @@ live (`CRASH01.LOG`, row 6 = 4K 50/60p family). Use 24/25/30p for RAW/C-RAW.
   cropping, slots, writer.
 - [`modules/raw_video/mlv_lite/craw_crx.c`](../modules/raw_video/mlv_lite/craw_crx.c) —
   CRX encoder stage (start/encode/release).
-- [`modules/raw_video/mlv_lite/r8_card.c`](../modules/raw_video/mlv_lite/r8_card.c) — files in the card's speed class
-  mode, SD bus state.
 - [`modules/raw_video/mlv_lite/crx_size.h`](../modules/raw_video/mlv_lite/crx_size.h) — the fixed CRX sizes.
 - [`modules/raw_video/mlv_lite/crm_rec.c`](../modules/raw_video/mlv_lite/crm_rec.c) — `.CRM` recording. The files
   in `crm/` are from `modules/crmraw` of
   [simoneluconi/magiclantern-eosr](https://github.com/simoneluconi/magiclantern-eosr) (d0727d5), a port of Lucian
-  Paraian's EOS R6 CRM recorder (GPL); only `crm_writer.h` is changed.
+  Paraian's EOS R6 CRM recorder (GPL); `crm_writer.h` is changed, and
+  the data tables are now files (`*.dat`, `crm_preview.jpg`) that the compiler includes.
 - [`modules/raw_video/mlv_lite/crx_sync.h`](../modules/raw_video/mlv_lite/crx_sync.h) — RAW buffers from the DMA
-  interrupt; [`crx_status.h`](../modules/raw_video/mlv_lite/crx_status.h) — status, watchdog, write speed log;
-  [`clip_health.h`](../modules/raw_video/mlv_lite/clip_health.h) — lens, buttons and display during a clip.
+  interrupt; [`crx_status.h`](../modules/raw_video/mlv_lite/crx_status.h) — status, watchdog, write speed log.
 - [`tools/crm_repair.c`](../tools/crm_repair.c) — header for a `.CRM` without one.
 - [`modules/raw_video/mlv_lite/craw_crx.h`](../modules/raw_video/mlv_lite/craw_crx.h) — CRXV layout.
 - The encoder calls follow the EOS R port by riz

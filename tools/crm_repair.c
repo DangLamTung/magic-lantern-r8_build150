@@ -1,6 +1,6 @@
 /* Gives a .CRM file its header back, when the camera stopped before it was written.
  *
- *   gcc -O2 -Wall -o crm_repair tools/crm_repair.c
+ *   gcc -O2 -Wall -o crm_repair tools/crm_repair.c       (in the top folder of the repository)
  *   crm_repair BROKEN.CRM NEW.CRM WIDTHxHEIGHT [frames per second, default 25]
  *
  * The recorder (modules/raw_video/mlv_lite/crm_rec.c) writes the frames after an empty
@@ -16,6 +16,7 @@
 #include <stdint.h>
 
 #define CRM_HOST_TEST
+#define CRM_DATA_DIR "modules/raw_video/mlv_lite/crm/"
 #define CRM_BARRIER()
 #define MIN(a,b) ((a) < (b) ? (a) : (b))
 #define MAX(a,b) ((a) > (b) ? (a) : (b))

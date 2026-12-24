@@ -17,7 +17,7 @@
  * With two buffers the second case leaves no free one: then the buffer in work is
  * chosen, and its frame counts as torn if it is still in work when the DMA gets there.
  *
- * No camera calls in here, see tools/host_tests/test_crx_sync.c.
+ * No camera calls in here.
  */
 
 #include <stdint.h>

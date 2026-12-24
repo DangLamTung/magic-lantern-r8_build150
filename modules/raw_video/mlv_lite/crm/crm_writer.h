@@ -8,8 +8,8 @@
  * From modules/crmraw of simoneluconi/magiclantern-eosr (EOS R6), itself a port of Lucian
  * Paraian's r6_crm_writer.h (GPL). Changed here: frames and sound can be anywhere in the file
  * (struct crm_tables), only the used part of the header region is built, 24.000p and 29.97p.
- * crm_util.h, crm_template.h and crm_preview.h are unchanged. Pure C, no camera calls:
- * tools/host_tests/test_crm.c compares it with the original. */
+ * crm_util.h is unchanged; the byte tables of crm_template.h and crm_preview.h are now files
+ * (crm_incbin.h). No camera calls. */
 #ifndef CRM_WRITER_H
 #define CRM_WRITER_H
 
