@@ -12,7 +12,7 @@
  * What was overwritten or not noted becomes the same amount of silence, because MLV
  * programs join the AUDF blocks and only look at the time of the first one.
  *
- * No camera calls in here, see tools/host_tests/test_r8_audio.c.
+ * No camera calls in here.
  */
 
 #include <stdint.h>
