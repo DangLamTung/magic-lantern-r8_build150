@@ -27,7 +27,7 @@ A Magic Lantern source tree (`digic-x-is-happening` base) **ported, extended and
 - **`fsgui`** — in-camera Film Shelf: 26 film recipes (PF3 → Canon User Def 1), ColorChecker, vector scope, canister labels, 12-wedge Colour Creator, WB Shift, grain/halation.
 - **`ogate`** — Open Gate 4K: 3:2 `3840×2560` and cinema aspect presets, 8-bit up to 50p, 10-bit 25/30p and **10-bit 50p HEVC 4:2:2 C-Log3 up to 102.72 s**. `ogqpmax` reduces the stripes in 10-bit clips.
 - **`gyro_probe`** — logs the camera's gyro and accelerometer while Canon records, for Gyroflow. Works together with Open Gate; at 25p it writes a file aligned to the video.
-- **`mlv_lite` + `craw_crx`** — RAW, **lossless CRX** (Canon's CR3 encoder, 14/12/10-bit in an `.MLV`) and lossy **`.CRM`** (Cinema RAW Light): 4K full width for 142 s and 6K 6016×3400 for 43 s.
+- **`mlv_lite` + `craw_crx`** — RAW video in three modes: **Lossless** (14-bit, uncompressed), **CRX** (Canon's CR3 encoder, lossless, 14/12/10-bit) and **CRM** (lossy, Cinema RAW Light), up to 6016×3400.
 - **`lvlut`** — realtime 3D LUT: replace Canon's C-Log 3 "Lucky" 25³ cube in RAM (no flash), with `.lut`/`.cube` conversion and a C-Log 3 → C-Log 2 transform; **CLog2 research** (the real 1D tone table) is tracked in [REALTIME_LUT_CLOG2.md](docs/REALTIME_LUT_CLOG2.md).
 
 > **No Canon firmware is distributed in this repository.** Magic Lantern is GPLv2; you need a `gang100.bin` dump of firmware `1.5.0` for the QEMU companion, and you supply your own film recipes / LUTs. See [Legal](#legal--credits).
@@ -45,18 +45,30 @@ The stock R8 records 4K UHD as H.264 or HEVC, and [its specifications](https://w
 
 *One frame of a 6K `.CRM` clip, brightened by 3 stops and denoised in post. The recording data comes from the file and its log.*
 
-| Recording mode | Resolution | Field of view | Format | Longest clip so far |
-|---|---|---|---|---|
-| **6K** | **6016×3400** (16:9) | full width | 12-bit lossy `.CRM` | **42.8 s**, 1,070 frames |
-| **6K CinemaScope** | **6016×2516** (2.39:1) | full width | 12-bit lossy `.CRM` | **84 s**, 2,100 frames |
-| **4K full width** | **4016×2256** (16:9) | full width, shrunk by the camera | 12-bit lossy `.CRM` | **142 s**, 3,542 frames |
-| 4K 3:2 | 3840×2560 | 1.57× crop | 12-bit lossy `.CRM` | 111 s, 2,777 frames |
-| 4K UHD | 3840×2160 | 1.57× crop | 12-bit lossy `.CRM` | 118 s, 2,944 frames |
-| 6K CinemaScope, lossless | 6016×2516 (2.39:1) | full width | 10-bit lossless `.MLV` | 16.7 s, 418 frames |
-| 1440p, lossless | 2560×1440 | 2.34× crop | 12-bit lossless `.MLV` | 62 s, 1,552 frames |
+There are three modes:
 
-All recorded on an EOS R8 at 25p, on a UHS-II card that writes 42 to 50 MiB/s in the camera. The 6K 16:9 and the lossless clips ended when the memory was full, the
-4K full-width and 4K UHD clips when REC was pressed. Experimental: no sound yet, and only [our MLV App fork](#opening-the-clips) opens the `.CRM` files.
+- **Lossless** (`.MLV`): 14 bits, no compression.
+- **CRX** (`.MLV`): Canon's encoder, 14, 12 or 10 bits. Smaller, and decoding gives back every value.
+- **CRM** (`.CRM`, Cinema RAW Light): the same encoder in its lossy mode, 12 bits.
+
+Data rate at 25p, and the SD card for a take that goes on:
+
+| Size | Field of view | Lossless | CRX, 12-bit | CRM |
+|---|---|---|---|---|
+| **6K 16:9** 6016×3400 | full width | 895 MB/s<br>over UHS-II | 325–412 MB/s<br>over UHS-II | 67–143 MB/s<br>V90 |
+| **6K 2.39:1** 6016×2516 | full width | 662 MB/s<br>over UHS-II | 240–305 MB/s<br>over V90 | 50 MB/s<br>V60 |
+| **4K full width** 4016×2256 | full width | — | 144–182 MB/s<br>over V90 | 24 MB/s<br>V30 |
+| **4K 3:2** 3840×2560 | 1.57× crop | 430 MB/s<br>over UHS-II | 156–198 MB/s<br>over V90 | 38 MB/s<br>V60 |
+| **4K UHD** 3840×2160 | 1.57× crop | 363 MB/s<br>over UHS-II | 132–167 MB/s<br>over V90 | 32 MB/s<br>V60 |
+| **1440p** 2560×1440 | 2.34× crop | 161 MB/s<br>over V90 | 59–74 MB/s<br>V90 | 10–26* MB/s<br>V30 |
+| **1080p** 1920×1080 | 3.13× crop | 91 MB/s<br>over V90 | 33–42 MB/s<br>V60 | 11 MB/s<br>V30 |
+
+- V30, V60 and V90 cards guarantee 30, 60 and 90 MB/s. *Over V90*: no speed class covers it, expect short takes. *Over UHS-II*: more than the [312 MB/s of the bus](https://www.sdcard.org/developers/sd-standard-overview/bus-speed-default-speed-high-speed-uhs-sd-express/).
+- CRM: average of real clips, one scene each, except * (calculated). A bright or noisy scene can double it; then take the next class.
+- CRX: calculated from 5.1 to 6.4 bits per pixel in real clips. 10-bit CRX needs about half.
+- Tested with one UHS-II card, which writes 44 to 52 MB/s in the camera. Faster cards are not tested yet.
+
+Experimental: no sound yet, and only [our MLV App fork](#opening-the-clips) opens the `.CRM` files. All clips and lengths: [docs/RAW_CRAW_CRX.md](docs/RAW_CRAW_CRX.md#3-what-has-been-recorded).
 
 ---
 
@@ -70,8 +82,8 @@ All recorded on an EOS R8 at 25p, on a UHS-II card that writes 42 to 50 MiB/s in
 | **Open Gate 4K** — 3:2 `3840×2560`, 4K50 10-bit HEVC, cinema aspect presets | `ogate` | ✅ 8-bit 50p, 10-bit 25p, 10-bit 50p (102.72 s) on R8; 1.90/2.00/2.39/2.70 presets. Known issue: autofocus is slower than stock and hunts | [§ Open Gate](#open-gate-4k--aspect-ratios) |
 | **Open Gate 10-bit stripe reduction** — narrower encoder QP range | `ogqpmax` | 🟡 range 12-20 at 25p: no visible stripes in the frames checked, not a full repair; 50p untested; OFF at every boot | [§ Open Gate](#open-gate-4k--aspect-ratios) |
 | **Gyro log for Gyroflow** — runs in parallel with REC, also with Open Gate | `gyro_probe` | 🟡 logging works on R8 (4K25 and Open Gate 25p); the aligned Open Gate file is checked on a computer with real clips, not yet written by the camera | [§ Gyro](#gyro-log-for-gyroflow) |
-| **RAW** — uncompressed 14-bit MLV, readout/aspect/resolution control | `mlv_lite` | ✅ | [§ RAW & CRX](#raw--c-raw--canon-crx-encoder) |
-| **CRX lossless** — Canon CR3 encoder, 14/12/10-bit, in an `.MLV` | `mlv_lite`, `craw_crx` | 🟡 1440p 12-bit 62 s and 6016×2516 10-bit 16.7 s, all frames decoded | [§ RAW & CRX](#raw--c-raw--canon-crx-encoder) |
+| **Lossless** — uncompressed 14-bit RAW in an `.MLV`, readout/aspect/resolution control | `mlv_lite` | ✅ | [§ RAW & CRX](#raw--c-raw--canon-crx-encoder) |
+| **CRX** — Canon CR3 encoder, lossless, 14/12/10-bit, in an `.MLV` | `mlv_lite`, `craw_crx` | 🟡 1440p 12-bit 62 s and 6016×2516 10-bit 16.7 s, all frames decoded | [§ RAW & CRX](#raw--c-raw--canon-crx-encoder) |
 | **CRM** — 12-bit lossy Cinema RAW Light, up to 6016×3400, 4K without a crop | `mlv_lite`, `craw_crx` | 🟡 25p: 4016×2256 full width 142 s, 6016×3400 42.8 s, none lost by the encoder; no sound yet; opens in our MLV App fork only | [§ RAW & CRX](#raw--c-raw--canon-crx-encoder) |
 | **Realtime 3D LUT** — replace Canon's C-Log 3 Lucky cube | `lvlut` | ✅ apply + verify + revert on R8; C-Log 3 video/LV only | [§ LUT/CLog2](#realtime-lut--clog2-research) |
 | **CLog 2** — CLog3→CLog2 transform / real 1D tone table | `lvlut`, `ogprobe` | 🧪 research: approximate via cube works; **native 1D tone table not yet** | [§ LUT/CLog2](#realtime-lut--clog2-research) |
@@ -227,29 +239,24 @@ Full details: **[docs/GYRO.md](docs/GYRO.md)**.
 
 ## RAW & C-RAW / Canon CRX encoder
 
-`raw_video/mlv_lite` records sensor data at 24, 25 or 30p: uncompressed RAW and **lossless CRX** in an `.MLV`, and **lossy CRX in a
-`.CRM`** (Cinema RAW Light). CRX is Canon's own encoder, the one behind `.CR3`.
+`raw_video/mlv_lite` records sensor data at 24, 25 or 30p, in three modes. CRX is Canon's own encoder, the one behind `.CR3`.
 
-Sizes and clip lengths: [6K and 4K RAW video](#6k-and-4k-raw-video-on-the-card). There are three more crops: `3520x1980`, `2560x1440` and `1920x1080`.
+Sizes, data rates and cards: [6K and 4K RAW video](#6k-and-4k-raw-video-on-the-card). There is one more crop: `3520x1980`.
 
-### Uncompressed, lossless or lossy
+### Lossless, CRX or CRM
 
-| | RAW | CRX lossless | CRX lossy |
+| | Lossless | CRX | CRM |
 |---|---|---|---|
 | **File** | `.MLV` | `.MLV` | `.CRM` (Cinema RAW Light) |
-| **Sensor data** | 14 bits | 14, 12 or 10 bits | 12 bits |
+| **Data format in the menu** | `14-bit` | `14-`, `12-` or `10-bit CRX lossless` | `12-bit CRM (lossy)` |
 | **What is lost** | nothing | nothing: decoding gives the same numbers | fine detail is rounded, coarse detail is kept exactly |
-| **How** | — | prediction and short codes | 3-level wavelet, then rounding |
+| **How** | no compression | prediction and short codes | 3-level wavelet, then rounding |
 | **Bits per pixel** | 14 | 5.0-7.1 at 14 bits, 5.1-6.4 at 12, 2.3-2.9 at 10 | 0.85-2.2 |
 | **One 4K UHD frame** | 14.5 MB | 5.3-6.7 MB at 12 bits | about 1.3 MB |
-| **4K UHD at 25p** | 363 MB/s | 130-170 MB/s at 12 bits | about 32 MB/s |
-| **6K 6016×3400 at 25p** | 895 MB/s | 330-410 MB/s at 12 bits | 67-143 MB/s |
 | **Good for** | tests | short takes, highest quality | long takes |
 
-- The lossy numbers for 4K and 6K are measured clips. The others are calculated from the bits per pixel of real clips in other sizes; the
-  scenes differ, so they show the order of size, not an exact comparison.
-- What Canon calls **C-RAW** in photos is the lossy kind. The `.MLV` clips are the lossless kind, like RAW `.CR3` photos.
-- Neither kind has a fixed bitrate: noise, fine detail and light make the files bigger.
+- What Canon calls **C-RAW** in photos is lossy like CRM. CRX is lossless, like RAW `.CR3` photos.
+- CRX and CRM have no fixed bitrate: noise, fine detail and light make the files bigger.
 - 12 and 10 bits drop the 2 or 4 lowest bits in the sensor DMA, before CRX.
 
 ### Good to know
@@ -409,7 +416,7 @@ All media and card logs are camera media and **not committed**; hashes and log e
 | Native XPan / multi-aspect stills 6000×2208 / 2512 / 2560 and stock 6000×3368 | `IMG_7315..7318` |
 | Film Sim: PF3/User Def 1 LiveView switching `VELVIA → TREX_BW → CCHROME/PORTRA4` | `FSGUI.LOG: ACTIVE: FJ_CLNEG rc=0`; Film Shelf screenshots `tools/shelf_art/screens/` |
 | Realtime LUT apply + verify + revert, 187,500 B, CLog2 `clog2.lut` | `LVLUT.LOG` (`apply … rc=0`, `verify full … ok [0]/[mid]/[last]`, `revert … failed=0`) |
-| CRX lossless, 7 clips, 14/12/10-bit, 1080p to 6016×2516, all frames decoded | `M23-1128..1136.MLV`, `M23-1409.MLV`, `M23-1443.MLV`, [table](docs/RAW_CRAW_CRX.md#crx-lossless) |
+| CRX, 7 clips, 14/12/10-bit, 1080p to 6016×2516, all frames decoded | `M23-1128..1136.MLV`, `M23-1409.MLV`, `M23-1443.MLV`, [table](docs/RAW_CRAW_CRX.md#crx) |
 | CRM, 4016×2256 full width 3,542 frames, 6016×3400 1,070 frames, and others | `M24-1623.CRM`, `M24-1723.CRM`, [table](docs/RAW_CRAW_CRX.md#crm) |
 
 ---

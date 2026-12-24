@@ -703,6 +703,9 @@ tbody td { color: var(--ink-soft); font-size: 0.92rem; }
 .state { font: 600 0.76rem var(--mono); color: var(--muted); }
 .state.ok { color: var(--sage); }
 
+.card-req { font: 600 0.74rem var(--mono); color: var(--sage); }
+.card-req.no { color: var(--muted); }
+
 .photo-card video { display: block; width: 100%; height: auto; background: #000; }
 
 .note-amber { margin-top: 20px; border-left-color: var(--amber); }

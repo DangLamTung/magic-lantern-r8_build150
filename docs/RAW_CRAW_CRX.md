@@ -4,8 +4,8 @@ The module **`raw_video/mlv_lite`** records sensor data in three ways, all at 24
 
 | | Compression | File |
 |---|---|---|
-| **RAW** | none, 14 bits (12 and 10 through the config file) | `.MLV` |
-| **CRX** | lossless, 14, 12 or 10 bits | `.MLV` |
+| **Lossless** | lossless, no compression, 14 bits (12 and 10 through the config file) | `.MLV` |
+| **CRX** | lossless, compressed, 14, 12 or 10 bits | `.MLV` |
 | **CRM** | lossy, 12 bits | `.CRM` (Cinema RAW Light) |
 
 CRX and CRM use Canon's own encoder, the one behind `.CR3`. How it works: [CRX_RESEARCH.md](CRX_RESEARCH.md).
@@ -103,7 +103,7 @@ There is no fixed bitrate, the scene decides: noise, fine detail and light make 
 
 One frame of `M24-1750.CRM` (6016×3400, 3.1 MB), brightened by 3 stops, denoised on a computer and scaled to 2400 pixels.
 
-### CRX lossless
+### CRX
 
 | Size | Bits | Clip | Frames | Bits/pixel | Lost | Torn |
 |---|---|---|---|---|---|---|
