@@ -23,7 +23,6 @@
         <a href="index.html">Overview</a>
         <a href="#build">Build</a>
         <a href="#card">SD card</a>
-        <a href="#boot-flags">Boot flags</a>
         <a href="#first-clip">First clip</a>
       </nav>
       <a class="gh-pill" href="https://github.com/DangLamTung/magic-lantern-r8_build150">GitHub →</a>
@@ -53,7 +52,7 @@
         <article class="highlight-card">
           <span class="pill-tag tag-coral">Camera</span>
           <h3>EOS R8, firmware 1.5.0</h3>
-          <p>Any other version will not work. The camera's own boot flag must be on. See <a class="link" href="#boot-flags">boot flags</a>.</p>
+          <p>Any other version will not work. The camera must already be set to start from the card (Canon's boot flag). This guide does not cover that step.</p>
         </article>
         <article class="highlight-card">
           <span class="pill-tag tag-amber">Card</span>
@@ -123,58 +122,10 @@ python3 tools/lint_modules.py modules</pre>
       </div>
     </section>
 
-    <section id="boot-flags">
-      <div class="section-head">
-        <div>
-          <p class="section-kicker">Step 3</p>
-          <h2>Set the boot flags</h2>
-        </div>
-        <p class="section-sub">
-          There are two, and the camera needs both. The one on the card is lost each time you format it; copying files does not set it.
-        </p>
-      </div>
-      <h3>The card, on a Mac</h3>
-      <pre class="code-block" style="margin-top:16px"># find the partition of the card, for example /dev/disk4s1
-diskutil list
-
-# look only, change nothing
-sudo python3 tools/card-flags/set_exfat_bootable.py /dev/disk4s1 --check
-
-# write the flags, read them back, eject
-sudo python3 tools/card-flags/set_exfat_bootable.py /dev/disk4s1 --eject</pre>
-      <p class="table-note">
-        For an exFAT card, which is what the camera makes of cards over 32 GB. The script writes <code>BOOTDISK</code> and
-        <code>EOS_DEVELOP</code> into both boot sectors and refuses disks that are not removable. Your files stay.
-      </p>
-      <h3 style="margin-top:32px">The card, on Linux</h3>
-      <pre class="code-block" style="margin-top:16px"># needs numpy; this one does not check which disk you give it
-lsblk
-sudo umount /dev/sdX1
-sudo python3 tools/card-flags/edit_card_flags.py /dev/sdX1 --eos-develop --bootdisk</pre>
-      <div class="two-col" style="margin-top:20px">
-        <article class="highlight-card">
-          <span class="pill-tag tag-amber">Camera, once</span>
-          <h3>The flag inside the R8</h3>
-          <p>
-            Canon's firmware has an <code>EnableBootDisk</code> command, and it stays set until it is turned off. We sent it over USB with
-            service software. There is no script for this step in the repository yet.
-          </p>
-        </article>
-        <article class="highlight-card">
-          <span class="pill-tag tag-coral">Careful</span>
-          <h3>Check the disk name twice</h3>
-          <p>
-            Writing to the wrong disk can destroy its data. Put <code>autoexec.bin</code> on the card before you use it: a card with
-            the flag but without that file can hang the camera at power-on. Then take the battery and the card out.
-          </p>
-        </article>
-      </div>
-    </section>
-
     <section id="first-clip">
       <div class="section-head">
         <div>
-          <p class="section-kicker">Step 4</p>
+          <p class="section-kicker">Step 3</p>
           <h2>Record a first clip</h2>
         </div>
       </div>
