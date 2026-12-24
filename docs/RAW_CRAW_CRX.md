@@ -124,7 +124,7 @@ The R8 exposes exactly four readouts to the RAW path; **there is no 2×2 binning
   and written ones, and the step of both tasks: `E` encoder, `C0`…`C82` copy of that piece, `R` release, `S` slot, and
   `WRITE` with size and time. If the picture freezes, a photo of them tells where. If no frame comes out for 2.5 s the
   clip is ended, with a header for the frames already in memory. The clip log has the write speed per 5 s.
-  `Debug > CRX status on LCD` turns the drawing off.
+  `RAW debug > CRX status on LCD` turns the drawing off.
 - **Autofocus stops during long clips (open, 2026-12-24)**: in two clips (`M24-1216`, 3840x2560, 111 s; `M24-1219`,
   3840x2160, 103 s) no frame was lost, but the focus did not move any more after 32-79 s and 18-67 s, and after the second
   one the camera did not respond. In `M24-1115` (3520x1980, 76 s) the focus still moved at the end. Cause not known.
