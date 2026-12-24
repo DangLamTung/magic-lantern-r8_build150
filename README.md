@@ -157,6 +157,10 @@ Full details: **[docs/FILM_SIMULATION.md](docs/FILM_SIMULATION.md)**.
 
 ## Open Gate 4K & aspect ratios
 
+![Open Gate 3:2 frame with its recording data](docs/img/og_4k50_3x2.jpg)
+
+*Frame from a 3840×2560 50p clip made with `Enable Open Gate 50/60p` (8-bit H.264, 13.16 s), scaled to 2400 px, colours as recorded. [6 s preview, 960×640](docs/img/og_4k50_preview.mp4).*
+
 `ogate` (`Movie ▸ Open Gate`) opens the sensor window to 3:2 at 2560 lines on the stock R8 mode tables: row 6 → slot 0, timing T2/T6, hivshd, aegrid 4000, post-dev 2560, MNAV, encoder size/level rows, ring 7 / CME 10, HEVC UHD rows. Presets:
 
 | Preset | Mode | Card result (real R8) |
@@ -181,7 +185,7 @@ Full details: **[docs/FILM_SIMULATION.md](docs/FILM_SIMULATION.md)**.
 
 The 3:2 preset is the verified one in `docs/EVIDENCE.md`; the cinema widescreen presets are one-click variants of the same encoder/playback path (not all individually hardware-verified — test per mode).
 
-Clip data (`ffprobe`, hashes) for stock 4K50 10-bit and Open Gate 10-bit 50p: [docs/EVIDENCE.md](docs/EVIDENCE.md).
+Clip data (`ffprobe`, hashes) for stock 4K50 10-bit, Open Gate 10-bit 50p and the 8-bit clip above: [docs/EVIDENCE.md](docs/EVIDENCE.md).
 
 ### Key points & limits
 
