@@ -64,6 +64,7 @@
 #include "crm_rec.h"
 #include "r8_audio.h"
 #include "crx_size.h"
+#include "crx_status.h"
 #include "raw.h"
 #include "zebra.h"
 #include "focus.h"
@@ -104,6 +105,8 @@ extern WEAK_FUNC(ret_0) int edmac_copy_rectangle_ibus(uint64_t dst, uint64_t src
                                                       int dst_width, int dst_x, int dst_y,
                                                       int w, int h);
 extern WEAK_FUNC(ret_0) const char * edmac_memcpy_dx_error();
+extern WEAK_FUNC(ret_0) uint32_t task_create_own_stack(const char *name, uint32_t prio, uint32_t stack_size,
+                                                       void *entry, void *arg, void **stack_mem);
 extern WEAK_FUNC(ret_0) int FIO_WriteFileIBus(FILE *stream, uint64_t ibus, size_t count);
 
 /* camera-specific tricks */
@@ -417,6 +420,8 @@ static GUARDED_BY(settings_sem) int res_y = 0;
 static GUARDED_BY(settings_sem) int max_res_x = 0;
 static GUARDED_BY(settings_sem) int max_res_y = 0;
 static GUARDED_BY(settings_sem) float squeeze_factor = 0;
+static volatile int crx_stuck = 0;      /* compress_task hangs: no more CRX clips until restart */
+static volatile int crx_no_frames = 0;  /* the clip ended because no more frames came in */
 static GUARDED_BY(settings_sem) int crx_size_fits = 0;      /* the readout is large enough for raw.crx_size */
 static GUARDED_BY(settings_sem) int max_frame_size = 0;
 static GUARDED_BY(settings_sem) int frame_size_uncompressed = 0;
@@ -1910,6 +1915,8 @@ void alloc_dram3()
 static REQUIRES(settings_sem)
 void free_buffers()
 {
+    if (crx_stuck) return;      /* the encoder or the DMA may still write to them */
+
     /* invalidate current buffers */
     configured_max_frame_size = 0;
     configured_fullres_buf_size = 0;
@@ -1948,6 +1955,7 @@ static REQUIRES(settings_sem)
 void realloc_buffers()
 {
     /* reallocate all memory from Canon */
+    if (crx_stuck) return;
     info_led_on();
     free_buffers();
 
@@ -2472,6 +2480,7 @@ void show_recording_status()
 }
 
 static void compress_task();
+static void crx_status_task(void * unused);
 
 /* Menu entries are looked up by priv instead of by index: inserting an entry (as
  * "Max area" did) silently shifted the hardcoded [2] onto "Aspect ratio". */
@@ -2538,6 +2547,9 @@ static void raw_rec_runtime_init()
     /* DIGIC X: 0x0F preempts Canon ISP tasks; 0x1C would wait for our writer task (0x19),
      * and frames have to be compressed before the next one arrives */
     ASSERT(((uint32_t)task_create("compress_task", get_digic_version() >= 10 ? 0x18 : 0x1C, 0x1000, compress_task, (void*)0) & 1) == 0);
+
+    static void * status_stack;
+    task_create_own_stack("crx_status", 0x1b, 0x2000, crx_status_task, 0, &status_stack);
     raw_rec_runtime_inited = 1;
 }
 
@@ -3250,6 +3262,22 @@ static int crx_clip_active = 0;     /* craw_crx_start was called for this clip *
 static const char * crx_error = "none";     /* last lost frame */
 static char crx_error_text[48];             /* for reasons with numbers */
 static char crx_copy_error[160];            /* first failed copy of the clip */
+static struct crx_status crx_status;
+static struct write_log write_log;
+static volatile int crx_done;               /* frames that left compress_task, good or bad */
+
+static void crx_step(int step)
+{
+    crx_status.step_ms = get_ms_clock();
+    crx_status.step = step;
+}
+
+static void rec_step(int step)
+{
+    crx_status.rec_ms = get_ms_clock();
+    crx_status.rec = step;
+}
+
 static uint32_t crx_cmp1[CRAW_CRX_MAX_CMP1 / 4];    /* main header of the last frame */
 static int crx_cmp1_size;
 
@@ -3416,6 +3444,7 @@ static int crm_store_frame(int slot_index, const struct craw_crx_frame *f, int l
     int offset = CRM_FRAME_CRX;
     for (int i = 0; ok && i < f->n; i++)
     {
+        crx_step(CRX_STEP_COPY + i);
         ok = crx_copy_checked(slot_index, offset, limit, f->chunk_ibus[i], f->chunk_size[i]);
         offset += f->chunk_size[i];
     }
@@ -3442,7 +3471,9 @@ static int crx_compress_frame(int slot_index, void * fullsize_buffer, int timeou
     }
     src += crop_y() * raw_info.pitch + crop_x() * BPP / 8;
 
+    crx_step(CRX_STEP_ENCODE);
     int rc = craw_crx_encode(src, &f, timeout_ms);
+    crx_step(CRX_STEP_RELEASE);
     if (rc != CRAW_CRX_OK)
     {
         crx_error = craw_crx_error();
@@ -3474,6 +3505,7 @@ static int crx_compress_frame(int slot_index, void * fullsize_buffer, int timeou
             ok = 0;
         }
         int size = ok ? crm_store_frame(slot_index, &f, limit) : CRAW_CRX_BAD_FRAME;
+        crx_step(CRX_STEP_RELEASE);
         craw_crx_release();
         if (size < 0)
         {
@@ -3524,6 +3556,7 @@ static int crx_compress_frame(int slot_index, void * fullsize_buffer, int timeou
     /* the bitstream with EDMAC */
     for (int i = 0; ok && i < f.n; i++)
     {
+        crx_step(CRX_STEP_COPY + i);
         ok = crx_copy_checked(slot_index, offset, limit, f.chunk_ibus[i], f.chunk_size[i]);
         offset += CRX_AL64(f.chunk_size[i]);
     }
@@ -3810,6 +3843,7 @@ static void crx_sync_check()
     else if (now - crx_sync_check_ms > 1000)
     {
         DBG_REASON(crx_sync_lost ? "RAW buffer changed by Canon" : "no more RAW frames");
+        crx_no_frames = 1;
         raw_recording_state = RAW_FINISHING;
     }
 }
@@ -3866,6 +3900,7 @@ static void crx_process_slot(int slot_index, int fullsize_index)
     int ms = ((uint32_t) get_us_clock() - crx_tail.vsync_us) / 1000;
     crx_stat.total_ms_max = MAX(crx_stat.total_ms_max, ms);
 
+    crx_step(CRX_STEP_STORE);
     if (size > 0)
     {
         shrink_slot(slot_index, size);
@@ -3892,6 +3927,46 @@ static void crx_process_slot(int slot_index, int fullsize_index)
         NotifyBox(5000, "CRX: %s", crx_error);
         DBG_REASON(crx_error);
         buffer_full = 1;
+    }
+}
+
+/* Shows the state of a CRX clip on the LCD, and ends it if compress_task hangs. Below the
+ * priority of both other tasks. It only reads their notes and never waits for them. */
+static void crx_status_task(void * unused)
+{
+    static char stopped[96];
+    struct crx_watch watch = { 0, 0 };
+    int last_clip = 0;
+
+    TASK_LOOP
+    {
+        msleep(200);
+        int now = get_ms_clock();
+        int clip = crx_clip_active && !RAW_IS_IDLE;
+        if (clip && !last_clip) stopped[0] = 0;
+        last_clip = clip;
+
+        char step[8];
+        int s = crx_status.step, r = crx_status.rec;
+        crx_step_text(s, step);
+        if (crx_watch_stuck(&watch, clip && RAW_IS_RECORDING && !buffer_full, crx_done, now))
+        {
+            snprintf(stopped, sizeof(stopped), "no frames for %d ms, step %s since %d ms, RAW DMA frame %d",
+                     now - watch.since, step, now - crx_status.step_ms, crx_sync.seq);
+            DBG_REASON(stopped);
+            crx_no_frames = 1;
+            crx_stuck = edmac_active;
+            raw_recording_state = RAW_FINISHING;
+        }
+        if (!clip || gui_menu_shown()) continue;
+
+        bmp_printf(FONT_MED, 30, 60, "%ds DMA %d enc %d written %d free %d late %d bad %d  ",
+                   (now - write_log.start_ms) / 1000, crx_sync.seq, crx_stat.frames, dbg_frames_written,
+                   count_free_slots(), crx_stat.late, crx_stat.bad);
+        bmp_printf(FONT_MED, 30, 80, "%s%s %d ms | %s %d KB %d ms | copy err %d  ",
+                   stopped[0] ? "STOPPED " : "", step, s ? now - crx_status.step_ms : 0,
+                   rec_step_name[r], crx_status.write_kb, r ? now - crx_status.rec_ms : 0,
+                   crx_stat.copy_failed[0] + crx_stat.copy_failed[1]);
     }
 }
 
@@ -3963,6 +4038,8 @@ static void compress_task()
             crx_process_slot(slot_index, fullsize_index);
             slots[slot_index].status = SLOT_FULL;
             edmac_active = 0;
+            crx_done++;
+            crx_step(CRX_STEP_IDLE);
             crx_sync.busy = -1;
             continue;
         }
@@ -4745,7 +4822,7 @@ int64_t crm_write(FILE **pf, void *ptr, int dram_ch, int size, int is_sound)
 
 /* Save the slots from writing_queue[first] up to, not including, writing_queue[end]. */
 static REQUIRES(RawRecTask)
-int write_slots(FILE **pf, int first, int end, int group_size, int num_frames, int card_index)
+int write_slots_now(FILE **pf, int first, int end, int group_size, int num_frames, int card_index)
 {
     int slot = writing_queue[first];
     if (!crm_clip)
@@ -4769,6 +4846,41 @@ int write_slots(FILE **pf, int first, int end, int group_size, int num_frames, i
     dbg_frames_written += num_frames;
     chunk_frame_count[0] += num_frames;
     return 1;
+}
+
+static REQUIRES(RawRecTask)
+int write_slots(FILE **pf, int first, int end, int group_size, int num_frames, int card_index)
+{
+    int before = crx_status.rec;
+    int dram3 = slots[writing_queue[first]].dram_ch;
+    crx_status.write_kb = group_size / 1024;
+    rec_step(REC_STEP_WRITE);
+    int t0 = get_ms_clock();
+    int ok = write_slots_now(pf, first, end, group_size, num_frames, card_index);
+    if (card_index == 0) write_log_add(&write_log, t0, get_ms_clock(), group_size / 1024, dram3);
+    rec_step(before);
+    return ok;
+}
+
+/* one line for the clip log */
+static REQUIRES(RawRecTask)
+int write_log_text(char * buf, int size)
+{
+    const struct write_log * w = &write_log;
+    int len = snprintf(buf, size, "write speed (0.1 MiB/s) per %d s:", WRITE_LOG_PERIOD_MS / 1000);
+    int last = WRITE_LOG_PERIODS - 1;
+    while (last > 0 && !w->ms[last]) last--;
+    for (int i = 0; i <= last && len < size - 1; i++)
+    {
+        len += snprintf(buf + len, size - len, " %d", write_log_speed(w->kb[i], w->ms[i]));
+    }
+    len = MIN(len, size - 1);
+    len += snprintf(buf + len, size - len,
+        "; from normal memory %d MB at %d, DRAM Ch3 %d MB at %d; slowest write %d KB in %d ms, %d ms after the start\n",
+        w->mem_kb[0] / 1024, write_log_speed(w->mem_kb[0], w->mem_ms[0]),
+        w->mem_kb[1] / 1024, write_log_speed(w->mem_kb[1], w->mem_ms[1]),
+        w->slowest_kb, w->slowest_ms, w->slowest_at);
+    return MIN(len, size - 1);
 }
 
 /* after REC: add to ML/LOGS/M23-1136.LOG, named after the clip. Append, as names repeat
@@ -4977,6 +5089,8 @@ int crx_clip_start()
 
     if (!crx_supported)
         return crx_refuse("camera not supported");
+    if (crx_stuck)
+        return crx_refuse("restart the camera");
     if (!crx_size_fits)
     {
         static char reason[40];
@@ -5052,9 +5166,13 @@ void crx_clip_stop()
     {
         msleep(100);
     }
+    crx_stuck = edmac_active;
     int synced = crx_sync_on;
     crx_sync_stop();
-    craw_crx_stop();
+    if (!crx_stuck)
+    {
+        craw_crx_stop();
+    }
 
     static char log[2048];
     int frames = MAX(crx_stat.frames, 1);
@@ -5160,6 +5278,11 @@ void raw_video_rec_task(uint32_t card_index)
         dbg_frames_queued = 0;
         dbg_frames_written = 0;
         dbg_writes = 0;
+        memset(&write_log, 0, sizeof(write_log));
+        write_log.start_ms = get_ms_clock();
+        crx_status.write_kb = 0;
+        crx_no_frames = 0;
+        rec_step(REC_STEP_WAIT);
         dbg_reason_set = 0;
         dbg_reason_txt = "none (loop ended normally)";
 
@@ -5322,6 +5445,7 @@ void raw_video_rec_task(uint32_t card_index)
         set_recording_custom(CUSTOM_RECORDING_RAW);
 
         /* this will enable the vsync CBR and the other task(s) */
+        write_log.start_ms = get_ms_clock();
         raw_recording_state = pre_record ? RAW_PRE_RECORDING : RAW_RECORDING;
     }
     else if (card_index == 1)
@@ -5625,9 +5749,10 @@ abort_and_check_early_stop:
                 audio_finish(&f);
             }
 
-            if (!RECORDING_H264 && card_index == 0)
+            if (!RECORDING_H264 && card_index == 0 && !crx_no_frames)
             {
                 /* faster writing speed that way */
+                rec_step(REC_STEP_PAUSE_LV);
                 PauseLiveView();
             }
 
@@ -5655,6 +5780,7 @@ abort_and_check_early_stop:
     
     /* done, this will stop the vsync CBR and the copying task */
     raw_recording_state = RAW_FINISHING;
+    if (card_index == 0) rec_step(REC_STEP_END);
     if (card_index == 0)
     {
         audio_finish(&f);
@@ -5669,9 +5795,12 @@ abort_and_check_early_stop:
 
     set_recording_custom(CUSTOM_RECORDING_NOT_RECORDING);
 
-    if (!RECORDING_H264 && card_index == 0)
+    /* not if the encoder or the RAW frames stopped: Canon may wait for the same thing, and
+     * the frames that are already in memory would never be saved */
+    if (!RECORDING_H264 && card_index == 0 && !crx_no_frames)
     {
         /* faster writing speed that way */
+        rec_step(REC_STEP_PAUSE_LV);
         PauseLiveView();
 
         /* PauseLiveView breaks UI locks - why? */
@@ -5710,6 +5839,7 @@ abort_and_check_early_stop:
         int flush_size = 0;
         int flush_frames = 0;
         int flush_head = writing_queue_head;
+        rec_step(REC_STEP_FLUSH);
         for (; writing_queue_head != writing_queue_tail; INC_MOD(writing_queue_head, COUNT(writing_queue)))
         {
             bmp_printf( FONT_MED, 30, 110, 
@@ -5724,6 +5854,12 @@ abort_and_check_early_stop:
             for (int i = 0; OUTPUT_CRX && slots[slot_index].status != SLOT_FULL && i < 150; i++)
             {
                 msleep(10);
+            }
+            if (OUTPUT_CRX && slots[slot_index].status != SLOT_FULL)
+            {
+                /* compress_task hangs: this frame is the last one, and has no data */
+                writing_queue_head = writing_queue_tail;
+                break;
             }
 
             if (slots[slot_index].status != SLOT_FULL)
@@ -5783,6 +5919,7 @@ abort_and_check_early_stop:
             int next = MOD(writing_queue_head + 1, COUNT(writing_queue));
             int next_slot = (next != writing_queue_tail) ? writing_queue[next] : -1;
             if (next_slot >= 0 && slots_contiguous(slot_index, next_slot) &&
+                (!OUTPUT_CRX || slots[next_slot].status == SLOT_FULL) &&
                 flush_size + slots[next_slot].size <= MAX_WRITE_SIZE)
             {
                 continue;
@@ -5822,6 +5959,7 @@ cleanup:
     {
         audio_finish(NULL);     /* only if the clip did not start */
     }
+    if (card_index == 0) rec_step(REC_STEP_HEADER);
     if (f && crm_clip)
         crm_close_file(&f);
     else if (f)
@@ -5839,7 +5977,7 @@ cleanup:
     {
         /* post-mortem, written only now that REC has stopped */
         {
-            char pm[512];
+            char pm[640];
             int speed = write_speed_mib_x100(written_total[0], writing_time[0]);
             int n = snprintf(pm, sizeof(pm),
                 "RAWREC: clip=%s reason=%s | fmt=%d fps=%d res=%dx%d vsync_calls=%d queued=%d "
@@ -5857,6 +5995,9 @@ cleanup:
             log_append("ML/LOGS/RAWREC.LOG", pm, n);        /* one line per clip */
             if (raw_movie_filename && raw_movie_filename[0]) clip_log_write(pm, n);
             static char al[1024];
+            rec_step(REC_STEP_LOG);
+            if (dbg_writes && raw_movie_filename && raw_movie_filename[0])
+                clip_log_write(al, write_log_text(al, sizeof(al)));
             n = audio_clip ? r8_audio_report(al, sizeof(al), audio_first_vidf) : 0;
             if (n && raw_movie_filename && raw_movie_filename[0]) clip_log_write(al, n);
             if (crm_clip && raw_movie_filename && raw_movie_filename[0])

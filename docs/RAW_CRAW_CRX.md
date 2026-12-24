@@ -10,9 +10,10 @@ It covers two different recording paths that share the same MLV container:
 
 > The encoder is Canon's: `craw_crx.c` calls the algsmgr functions of the ROM
 > (`ALGSMGR_StartEncode 0xE0A2D0EC`, `GetMainHeader 0xE0A2D656`, `GetRingList 0xE0A2D59C`,
-> `FreeEncBuffer 0xE0A2D6A2`). It writes two Canon words: the per-encoder "already initialised" flag
-> (`MEM(0x12938)+0x1A8+4*id`) and, when the clip ends, the fill level of the encoder workspace
-> (`MEM(0x2BEC4)+0x14`), see section 3. No flash or ROM patch.
+> `FreeEncBuffer 0xE0A2D6A2`). It writes these Canon words: the per-encoder "already initialised" flag
+> (`MEM(0x12938)+0x1A8+4*id`) and header size (`+0x2C4+8*id`), when the clip ends the fill level of the encoder
+> workspace (`MEM(0x2BEC4)+0x14`), and during a clip the address and callback of the RAW DMA (`0x16078+0x80`,
+> `+0x70`), see section 3. No flash or ROM patch.
 
 ## 1. Sensor readouts (which tap the RAW path can use)
 
@@ -115,7 +116,14 @@ The R8 exposes exactly four readouts to the RAW path; **there is no 2×2 binning
   interrupt at the end of each RAW frame (`0xE0366D24` calls the function at `0x16078 + 0x70`): it changes Canon's
   address, so Canon programs our buffers itself, and it hands over complete frames only (`crx_sync.h`). A third
   buffer comes from the unused rest of Canon's own RAW memory, if there is room. If the interrupt or the buffers do
-  not work at the start of a clip, the old method is used, and the log says why. **Not tested on the body yet.**
+  not work at the start of a clip, the old method is used, and the log says why. On the body (`M24-1115.CRM`, 3520×1980):
+  1906 frames in 76 s, none lost. Canon sets the address before the end of the previous frame, so a new address counts
+  one frame later; Canon's RAW memory (57.7 MB) has no room for a third 12-bit buffer, two were enough.
+- **Status on the LCD**: during a CRX or CRM clip two lines show, five times per second, the RAW frames, the encoded
+  and written ones, and the step of both tasks: `E` encoder, `C0`…`C82` copy of that piece, `R` release, `S` slot, and
+  `WRITE` with size and time. If the picture freezes, a photo of them tells where. If no frame comes out for 2.5 s the
+  clip is ended, with a header for the frames already in memory. The clip log has the write speed per 5 s.
+  **Not tested on the body yet.**
 - **Lossless means lossless**: in all 15 CRX clips recorded so far the headers say codec profile without wavelet
   (0 levels) and without rounding (0 bits in all four planes), at 14, 12 and 10 bits. The decoder then gives back exactly
   the numbers that went in. What 12 and 10 bits drop (2 and 4 low bits) is dropped by the sensor DMA, before CRX.
@@ -154,7 +162,7 @@ frames are 12-bit, compressed with codec 13.
   frame is its number (4 bytes, big-endian), 4 zero bytes, 34,836 bytes of Canon metadata (CTMD), and the CRX
   data at +34,848. The CMP1 main header is stored once, in the file header.
 - **The header is written when the clip ends.** Until then the region is empty: after a crash or a pulled
-  battery the file cannot be opened.
+  battery the file cannot be opened. `tools/crm_repair.c` writes the header afterwards, on a computer.
 - **Copying**: the encoder's chunks must follow each other without gaps, so EDMAC copies to addresses that are only
   multiples of 8 (all chunks of a 14-bit R8 clip were). That is tested with a full compare on one LiveView frame
   before each clip; if it fails, the CPU copies the frames and the log says so.
@@ -184,6 +192,8 @@ whether Premiere or Resolve accept the file.
 | **1920×1080 14-bit** (1:1) | **149 / 6 s** | **~1.37 MB** | ~5.3 | decoded |
 | **2560×1440 14-bit** (1:1) | **285 / 11.4 s** | **3.16 MB** | **6.85** | decoded 285/285 (`M16-0006.MLV`); stopped by DRAM3 buffer-full, not by encoder; drained ~55 s after stop |
 | **1920×1080 12-bit CRM** (1:1) | **134 / 11 s** | **427 KB** | **1.69** | decoded 134/134 (`M24-1048.CRM`), dark scene; every second frame lost, see section 3; encoder 3 ms/frame |
+| **3520×1980 12-bit CRM** (1:1) | **1906 / 76 s** | **1.31 MB** | **1.54** | none lost (`M24-1115.CRM`), 2 frames decoded; encoder 4 ms/frame; stopped by the card, which wrote only 23.8 MiB/s (47 in earlier clips) |
+| **6016×2516 12-bit CRM** (1:1) | **143 and 6**, then the clip stopped | **3.16 MB** | **1.71** | `M24-1118.CRM`, `M24-1119.CRM`; 5 frames decoded, header by `crm_repair`; needs 81 MB/s at 25p |
 | **6016×3400 14-bit** (1:1) | **11** | ~14.5–17.5 MB (model) | — | decoded 11/11; encoder 20–59 ms/frame |
 
 These clips were made with the old serial writer. Clips made with the new one, including 6016×2516, and what to
@@ -205,7 +215,10 @@ live (`CRASH01.LOG`, row 6 = 4K 50/60p family). Use 24/25/30p for RAW/C-RAW.
 
 ## 7. Open items
 
-- `.CRM` at 1920×1080 without lost frames, then 3520×1980 and 6016×3400, then with sound; Premiere and Resolve.
+- `.CRM` at 6016×2516: two clips stopped without header or log, after 0.3 to 10 s. The cause is not known.
+- In `M24-1115.CRM` 2 of about 80,000 EDMAC copies never started (repeated, no data lost), and the card was half as fast
+  as before. Cause of both not known.
+- `.CRM` at 1920×1080 without lost frames, 6016×3400, then with sound; Premiere and Resolve.
 - 1920×1080 10-bit, panning over vertical lines: torn before the sensor wait, not recorded since.
 - 1920×1080 12-bit for 3 minutes; 24p and 30p.
 - In the 14-bit clip, all values below about 3800 were multiples of 4: compare 14 and 12 bits on one scene.
@@ -223,6 +236,9 @@ live (`CRASH01.LOG`, row 6 = 4K 50/60p family). Use 24/25/30p for RAW/C-RAW.
   in `crm/` are from `modules/crmraw` of
   [simoneluconi/magiclantern-eosr](https://github.com/simoneluconi/magiclantern-eosr) (d0727d5), a port of Lucian
   Paraian's EOS R6 CRM recorder (GPL); only `crm_writer.h` is changed.
+- [`modules/raw_video/mlv_lite/crx_sync.h`](../modules/raw_video/mlv_lite/crx_sync.h) — RAW buffers from the DMA
+  interrupt; [`crx_status.h`](../modules/raw_video/mlv_lite/crx_status.h) — status, watchdog, write speed log.
+- [`tools/crm_repair.c`](../tools/crm_repair.c) — header for a `.CRM` without one.
 - [`modules/raw_video/mlv_lite/craw_crx.h`](../modules/raw_video/mlv_lite/craw_crx.h) — CRXV layout.
 - The encoder calls follow the EOS R port by riz
   ([magiclantern-eosr](https://github.com/rizmarino/magiclantern-eosr), `src/crxtest_r.c`); the R8
