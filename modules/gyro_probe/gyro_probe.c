@@ -1,20 +1,24 @@
 /** gyroprb: gyro and accelerometer log for Gyroflow, EOS R8 1.5.0. See docs/GYRO.md.
  *
- * Between "start" and "stop" an HPTimer interrupt reads the IMU block (0xD9005000) every
- * 500 us and keeps the samples that changed in RAM. A task writes them to the card. What is
- * needed to align them with the video comes from hooks on Canon's own functions:
+ * With "Auto log on REC" ON (default), gyroprb keeps its ring buffers armed in RAM
+ * while the camera is in Movie LiveView (ZERO FIO during standby and active REC).
+ * An HPTimer interrupt reads the IMU block (0xD9005000) every 500 us and keeps the
+ * samples that changed in a RAM ring (~90 s at 2 kHz). Hooks on Canon's own functions
+ * capture frame timing into RAM ring buffers:
  *
  *   SensorDriverState transitions (*0x16030)   (5,9) start and (5,10) end of the readout timer
  *   EISSyncTimer0/1, their caller 0xE0A3A1A4   once per frame, with Canon's frame counter
  *   MP4W_AppendTimeCode, MVR_TimeCodeCountCBR  timecode of each recorded frame
  *
- * After "stop", sync_compute_anchor() checks all of it. Only if every check passes (4K or Open
- * Gate at 25p, one REC, expected sensor timing, known exposure) MVI_xxxx.GCSV is written with
- * t = 0 at frame 0. In all other cases MVI_xxxx_RAW.GCSV is kept, and the reason goes to
- * ML/LOGS/MVI_xxxx.SYNC.
+ * After REC stops and Canon finalizes the MP4, sync_compute_anchor() checks all gates.
+ * If every check passes (4K or Open Gate at 25p, one REC, expected sensor timing, known
+ * exposure), MVI_xxxx.GCSV is written atomically next to the MP4 with t = 0 at frame 0.
+ * Otherwise MVI_xxxx_RAW.GCSV and ML/LOGS/MVI_xxxx.SYNC are written with the reason.
  *
- * Two clocks: SENS/EIS/IMU rows use sync_now_us(), VSYNC/REC rows get_us_clock().
- * Hooks and interrupts only read registers and write to RAM; files are written by tasks.
+ * Two clocks: SENS/EIS/CALLER/MP4TC/MVRTC/IMU rows use sync_now_us() (seqlock-protected
+ * IMU clock); VSYNC/REC rows use get_us_clock()-sync_t0.
+ * Hooks and interrupts only read registers and write to RAM; files are written by tasks
+ * after REC finishes.
  */
 
 #include <module.h>
@@ -30,6 +34,11 @@
 #include <property.h>
 #include <tasks.h>
 #include <patch.h>
+#include <fileprefix.h>
+#include "gyro_sync_math.h"
+
+/* Data memory barrier for ARMv5 module builds (no dmb mnemonic). */
+#define GP_DMB() __asm__ __volatile__ ("mcr p15, 0, %0, c7, c10, 5" :: "r" (0) : "memory")
 
 /* R8: CBR_VSYNC only ticks if ml_lv_tick_start() was called (raw_lv_enable or us).
  * Without raw LV (normal Canon MP4 recording) it does not run on its own. */
@@ -52,9 +61,13 @@ extern int mmu_reserve_pages_for_patches(const struct patch *patches, uint32_t c
 static CONFIG_INT("gyro_probe.sync_us", gp_sync_us, 500); /* HPTimer IMU sample period (us) */
 static CONFIG_INT("gyro_probe.sync_sensor", gp_sync_sensor, 1); /* 1 = SensorDriverState spy (true HW readout events); 0 = skip */
 static CONFIG_INT("gyro_probe.sync_eis", gp_sync_eis, 1);       /* 1 = capture EIS timer callbacks (EISSyncTimer0/1) */
-static CONFIG_INT("gyro_probe.auto_rec", gp_auto_rec, 0);
+static CONFIG_INT("gyro_probe.auto_rec", gp_auto_rec, 1);       /* 1 = always-armed in Movie LV, auto-save .GCSV after REC */
+static CONFIG_INT("gyro_probe.save_sync", gp_save_sync, 0);     /* 0 = write .SYNC only on RAW fallback; 1 = always */
 static CONFIG_INT("gyro_probe.anchor_shift", gp_anchor_shift, -1); /* frames added to MVRTC-derived vt0; -1 confirmed for Open Gate 25p */
 static CONFIG_INT("gyro_probe.exposure_us", gp_exposure_us, 0); /* 0 = MP4 EXIF; >0 = explicit exposure for tests (20000 = 1/50) */
+static CONFIG_INT("gyro_probe.bias_x", gyro_bias_x, 0);
+static CONFIG_INT("gyro_probe.bias_y", gyro_bias_y, 0);
+static CONFIG_INT("gyro_probe.bias_z", gyro_bias_z, 0);
 
 static int logf_append(const char *path, const char *text)
 {
@@ -114,10 +127,10 @@ static void read_imu(struct imu_sample *s)
 }
 
 /* =============================== sync mode =============================== */
-#define SYNC_IMU_MAX     120000u   /* change samples; 16 B each = 1.92 MB, 60 s at 500 us */
+#define SYNC_IMU_MAX     180000u   /* change samples; 16 B each = 2.88 MB, ~90 s at 500 us */
 #define SYNC_VSYNC_MAX   6000u     /* 2 min at 50 fps */
 #define SYNC_REC_MAX     4096u
-#define SYNC_SENS_MAX    32768u
+#define SYNC_SENS_MAX    16384u    /* power-of-2 ring buffer (256 KB) */
 
 /* R8 SensorDriverState: global at 0x16030 -> struct state_object (see
  * platform/R8.150/include/platform/state-object.h).  Every sensor frame was
@@ -150,7 +163,7 @@ static struct r8_state_object *sensor_obj;
 static r8_state_transition_fn sensor_orig;
 static volatile int sensor_installed;
 static struct sync_sens *sync_sens;
-static volatile uint32_t sync_sens_n;
+static volatile uint32_t sync_sens_head, sync_sens_total;
 
 /* EIS timer hook: EISSyncTimer0CBR 0xE0A0E2F6 / EISSyncTimer1CBR 0xE0A0E4B8.
  * Both prologues are 8 bytes: push.w {r1-r8,sb,lr}; mov r8,r1; mov r7,r0.
@@ -172,12 +185,12 @@ static volatile uint32_t sync_sens_n;
 #define EIS_CALLER_HOOK_W0_OLD 0x4C90B510u
 #define EIS_CALLER_HOOK_W1_OLD 0x2A0069E2u
 #define EIS_CALLER_HOOK_W0_NEW 0xF000F8DFu
-#define SYNC_CALLER_MAX 4096u
+#define SYNC_CALLER_MAX 8192u     /* power-of-2 ring buffer (96 KB) */
 #define MP4TC_HOOK_ADDR   0xE06CA5A8u /* MP4W_AppendTimeCode (0 mod 4) */
 #define MP4TC_HOOK_W0_OLD 0x43FEE92Du /* stmdb sp!, {r1-r9, lr} */
 #define MP4TC_HOOK_W1_OLD 0x0800F04Fu /* mov.w r8, #0 */
 #define MP4TC_HOOK_W0_NEW 0xF000F8DFu /* ldr.w pc, [pc, #0] */
-#define SYNC_MP4TC_MAX    4096u
+#define SYNC_MP4TC_MAX    8192u     /* ~5.4 min at 25p */
 #define MVRTC_HOOK_ADDR   0xE040A418u /* MVR_TimeCodeCountCBR (0 mod 4) */
 #define MVRTC_HOOK_W0_OLD 0x4615B570u /* push {r4,r5,r6,lr}; mov r5, r2 */
 #define MVRTC_HOOK_W1_OLD 0x460C680Bu /* ldr r3, [r1, #0]; mov r4, r1 */
@@ -187,7 +200,7 @@ static volatile uint32_t sync_sens_n;
 #define EIS_PHASE1_OFF  0x70u
 #define EIS_SLICE0_ADDR 0xD9005068u
 #define EIS_SLICE1_ADDR 0xD900506Au
-#define SYNC_EIS_MAX    32768u
+#define SYNC_EIS_MAX    16384u    /* power-of-2 ring buffer (~768 KB) */
 
 struct sync_caller {
     uint32_t t_us;
@@ -224,9 +237,9 @@ struct sync_eis {
 };
 
 static struct sync_eis *sync_eis;
-static volatile uint32_t sync_eis_n;
+static volatile uint32_t sync_eis_head, sync_eis_total;
 static struct sync_caller *sync_caller;
-static volatile uint32_t sync_caller_n;
+static volatile uint32_t sync_caller_head, sync_caller_total;
 static volatile uint32_t sync_eis_lost;
 static struct sync_mp4tc *sync_mp4tc;
 static volatile uint32_t sync_mp4tc_n;
@@ -235,12 +248,6 @@ static struct sync_mvrtc *sync_mvrtc;
 static volatile uint32_t sync_mvrtc_n;
 static volatile int eis_hook_rc = -99;    /* 1 installed, <0 failure, -99 not tried */
 static volatile int mp4tc_hook_rc = -99;  /* 1 installed, <0 failure, -99 not tried */
-
-struct sync_imu {
-    uint32_t t_us;
-    int16_t ax, ay, az;          /* processed accel (+0xAE/B0/B2), offset-binary decoded */
-    int16_t gp, gy, gr;
-};
 
 struct sync_rec {
     uint32_t t_us;
@@ -252,28 +259,18 @@ static struct sync_imu *sync_imu;
 static volatile uint32_t sync_imu_head;
 static volatile uint32_t sync_imu_lost;
 
-/* v1 GCSV streaming: written directly to SD while REC runs; renamed to the
- * latest MVI_*.GCSV at stop so Gyroflow auto-pairs it with the MP4. */
-static FILE *gcs_f;
-static char *gcs_buf;
-static size_t gcs_used;
-static volatile uint32_t gcs_written;
-static int gcs_ok;
+/* Clip pairing state (all SD writes happen after REC stops). */
 static char gcs_mp4_before[32];
 static char gcs_clip_base[32];
-static int gyro_bias_x, gyro_bias_y, gyro_bias_z;
 static int gyro_accel_pose_n;
 static struct sync_rec *sync_rec;
 static volatile uint32_t *sync_vsync;
 static volatile uint32_t sync_imu_n, sync_vsync_n, sync_rec_n, sync_imu_wrapped;
-static volatile int sync_active, sync_stop, sync_done, sync_auto;
+static volatile int sync_active, sync_stop, sync_done, sync_manual, cal_busy;
 static volatile uint64_t sync_t0;
 /* Single timebase: the IMU HPTimer ISR owns the 20-bit timer extension
- * (sync_imu_last_timer + sync_imu_us_acc).  EIS and sensor ISRs timestamp
- * from that same clock, so they cannot drift/wrap if their own timer pauses
- * for more than 1.048 s.  VSYNC and REC deliberately keep the independent
- * get_us_clock()-sync_t0 clock (frame/record timing must not depend on the
- * gyro HPTimer); only EIS/SENS/IMU share sync_now_us(). */
+ * (sync_imu_last_timer + sync_imu_us_acc), protected by sync_clock_seq so
+ * EIS/CALLER/SENS/MP4TC/MVRTC ISRs never observe a torn (last, acc) pair. */
 static volatile uint32_t sync_imu_t0;
 static volatile uint32_t sync_overruns;
 static void *sync_task_id;
@@ -281,11 +278,21 @@ static struct imu_sample sync_prev;
 static int sync_have_prev;
 static volatile uint32_t sync_imu_last_timer; /* GET_DIGIC_TIMER() 20-bit */
 static volatile uint32_t sync_imu_us_acc;     /* relative us, extended in ISR */
+static volatile uint32_t sync_clock_seq;      /* even = stable, odd = updating */
 
 static inline uint32_t sync_now_us(uint32_t tv)
 {
-    uint32_t last = sync_imu_last_timer;
-    uint32_t acc = sync_imu_us_acc;
+    uint32_t last = 0, acc = 0;
+    for (int tries = 0; tries < 4; tries++)
+    {
+        uint32_t s1 = sync_clock_seq;
+        if (s1 & 1u) continue;
+        GP_DMB();
+        last = sync_imu_last_timer;
+        acc = sync_imu_us_acc;
+        GP_DMB();
+        if (sync_clock_seq == s1) break;
+    }
     /* Mask first so a legitimate 20-bit timer wrap stays a small positive
      * delta.  If the ISR advanced `last` past our pre-read `tv`, the masked
      * delta is ~1.048 s (> half range) and is clamped to 0. */
@@ -303,9 +310,10 @@ eis_timer_capture_c(int id, uint32_t last_expiry, uint32_t arg, uint32_t lr)
     (void)arg;
     uint32_t tv = GET_DIGIC_TIMER();
     if (!sync_active || !sync_eis || !gp_sync_eis) return;
-    if (sync_eis_n >= SYNC_EIS_MAX) { sync_eis_lost++; return; }
-
-    struct sync_eis *r = &sync_eis[sync_eis_n++];
+    uint32_t h = sync_eis_head;
+    struct sync_eis *r = &sync_eis[h];
+    sync_eis_head = (h + 1u) & (SYNC_EIS_MAX - 1u);
+    sync_eis_total++;
     struct imu_sample s;
     read_imu(&s);
     r->t_us = sync_now_us(tv);
@@ -331,8 +339,10 @@ eis_timer_capture_c(int id, uint32_t last_expiry, uint32_t arg, uint32_t lr)
 static void __attribute__((used, noinline)) eis_sync_caller_c(uint32_t lr)
 {
     if (!sync_active || !sync_caller) return;
-    if (sync_caller_n >= SYNC_CALLER_MAX) return;
-    struct sync_caller *r = &sync_caller[sync_caller_n++];
+    uint32_t h = sync_caller_head;
+    struct sync_caller *r = &sync_caller[h];
+    sync_caller_head = (h + 1u) & (SYNC_CALLER_MAX - 1u);
+    sync_caller_total++;
     r->t_us = sync_now_us(GET_DIGIC_TIMER());
     r->lr = lr;
     r->frame = *(volatile uint32_t *)(uintptr_t)(0x92D0u + 0x14u);
@@ -625,17 +635,17 @@ static int FAST sensor_spy(void *self, void *x, uint32_t input, void *z, void *t
     if (sync_active && sensor_installed && self == (void *)sensor_obj && old == 5 &&
         (input == 9 || input == 10 || input == 13 || input == 14))
     {
-        if (sync_sens_n < SYNC_SENS_MAX)
-        {
-            struct sync_sens *r = &sync_sens[sync_sens_n++];
-            struct imu_sample s;
-            read_imu(&s);
-            r->t_us = sync_now_us(tv);
-            r->old_state = (uint16_t)old;
-            r->input = (uint16_t)input;
-            r->new_state = (uint16_t)*(volatile uint32_t *)((uint8_t *)sensor_obj + 0x1c);
-            r->gx = s.gp; r->gy = s.gy; r->gz = s.gr;
-        }
+        uint32_t h = sync_sens_head;
+        struct sync_sens *r = &sync_sens[h];
+        sync_sens_head = (h + 1u) & (SYNC_SENS_MAX - 1u);
+        sync_sens_total++;
+        struct imu_sample s;
+        read_imu(&s);
+        r->t_us = sync_now_us(tv);
+        r->old_state = (uint16_t)old;
+        r->input = (uint16_t)input;
+        r->new_state = (uint16_t)*(volatile uint32_t *)((uint8_t *)sensor_obj + 0x1c);
+        r->gx = s.gp; r->gy = s.gy; r->gz = s.gr;
     }
     return ret;
 }
@@ -655,11 +665,6 @@ static int sensor_install(void)
     sensor_orig = (r8_state_transition_fn)orig;
     sensor_installed = 1;
     *(void **)((uint8_t *)o + 0x0c) = (void *)sensor_spy;
-    gp_logf("SYNC sensor spy installed: obj=%08X orig=%08X state=%d inputs=%d states=%d\n",
-            (unsigned)p, (unsigned)(uintptr_t)orig,
-            (unsigned)*(volatile uint32_t *)((uint8_t *)o + 0x1c),
-            (unsigned)*(volatile uint32_t *)((uint8_t *)o + 0x14),
-            (unsigned)*(volatile uint32_t *)((uint8_t *)o + 0x18));
     return 1;
 }
 
@@ -670,11 +675,7 @@ static void sensor_restore(void)
      * active; only restore if our spy is still installed. */
     if (*(void **)((uint8_t *)sensor_obj + 0x0c) == (void *)sensor_spy)
         *(void **)((uint8_t *)sensor_obj + 0x0c) = (void *)sensor_orig;
-    else
-        gp_logf("SYNC sensor spy: transition ptr changed, not overwriting\n");
     sensor_installed = 0;
-    gp_logf("SYNC sensor spy restored: obj=%08X orig=%08X\n",
-            (unsigned)(uintptr_t)sensor_obj, (unsigned)(uintptr_t)sensor_orig);
 }
 
 /* CBR_VSYNC: timestamp each LiveView frame.  RAM only; no FIO/locks. */
@@ -713,11 +714,15 @@ static void FAST sync_imu_cbr(int last_expiry, void *unused)
 
     /* Do NOT call get_us_clock() here: it uses cli()/sti() (shoot.c:398-413)
      * and this is HPTimer interrupt context.  Extend the same 20-bit 1 us
-     * DIGIC timer (0xC0242014) manually instead. */
+     * DIGIC timer (0xC0242014) manually under a seqlock. */
     uint32_t tv = GET_DIGIC_TIMER();
     uint32_t delta = (tv - sync_imu_last_timer) & (DIGIC_TIMER_MAX - 1);
+    sync_clock_seq++;
+    GP_DMB();
     sync_imu_last_timer = tv;
     sync_imu_us_acc += delta;
+    GP_DMB();
+    sync_clock_seq++;
 
     struct imu_sample cur;
     read_imu(&cur);
@@ -725,20 +730,16 @@ static void FAST sync_imu_cbr(int last_expiry, void *unused)
         cur.ax != sync_prev.ax || cur.ay != sync_prev.ay || cur.az != sync_prev.az ||
         cur.gp != sync_prev.gp || cur.gy != sync_prev.gy || cur.gr != sync_prev.gr)
     {
-        {
-            uint32_t idx = sync_imu_head;
-            if (sync_imu_n >= SYNC_IMU_MAX && idx == gcs_written)
-                sync_imu_lost++;
-            struct sync_imu *p = &sync_imu[idx];
-            p->t_us = sync_imu_t0 + sync_imu_us_acc;
-            p->ax = cur.ax; p->ay = cur.ay; p->az = cur.az;
-            p->gp = cur.gp; p->gy = cur.gy; p->gr = cur.gr;
-            idx++;
-            if (idx >= SYNC_IMU_MAX) idx = 0;
-            sync_imu_head = idx;
-            if (sync_imu_n < SYNC_IMU_MAX) sync_imu_n++;
-            else sync_imu_wrapped++;
-        }
+        uint32_t idx = sync_imu_head;
+        struct sync_imu *p = &sync_imu[idx];
+        p->t_us = sync_imu_t0 + sync_imu_us_acc;
+        p->ax = cur.ax; p->ay = cur.ay; p->az = cur.az;
+        p->gp = cur.gp; p->gy = cur.gy; p->gr = cur.gr;
+        idx++;
+        if (idx >= SYNC_IMU_MAX) idx = 0;
+        sync_imu_head = idx;
+        if (sync_imu_n < SYNC_IMU_MAX) sync_imu_n++;
+        else sync_imu_wrapped++;
         sync_prev = cur;
         sync_have_prev = 1;
     }
@@ -752,15 +753,31 @@ static void FAST sync_imu_overrun(int last_expiry, void *unused)
         SetHPTimerAfterNow(sync_period_us(), sync_imu_cbr, sync_imu_overrun, 0);
 }
 
-/* REC-state poller.  Runs in a normal task (prop_read_int is a synchronous
- * PropMgr message and may block for ms); it does NOT sample IMU, so its
- * blocking never creates IMU gaps.  Every row is timestamped before the reads. */
+static void gyro_dcim_dir(char *out, size_t cap, int with_drive)
+{
+    struct card_info *card = get_shooting_card();
+    const char *suffix = get_dcim_dir_suffix();
+    if (card && card->drive_letter[0] && card->folder_number > 0 && suffix)
+    {
+        if (with_drive)
+            snprintf(out, cap, "%s:/DCIM/%03d%s", card->drive_letter, card->folder_number, suffix);
+        else
+            snprintf(out, cap, "DCIM/%03d%s", card->folder_number, suffix);
+    }
+    else
+    {
+        snprintf(out, cap, with_drive ? "B:/DCIM/100CANON" : "DCIM/100CANON");
+    }
+}
+
 static int gcs_find_latest_mp4(char *out, size_t cap)
 {
     struct fio_file *file = alloc_fio_file();
     char best[32] = "";
+    char dir[48];
     if (!file) return -1;
-    struct fio_dirent *dirent = FIO_FindFirstEx("B:/DCIM/100CANON", file);
+    gyro_dcim_dir(dir, sizeof(dir), 1);
+    struct fio_dirent *dirent = FIO_FindFirstEx(dir, file);
     if (!IS_ERROR(dirent))
     {
         do
@@ -791,18 +808,19 @@ static int gcs_find_latest_mp4(char *out, size_t cap)
     return 0;
 }
 
-static int gcs_open(void)
+static uint32_t gcs_write_raw(const char *base, char *buf)
 {
-    gcs_ok = 0;
-    gcs_clip_base[0] = 0;       /* never pair with the previous clip */
-    if (!gcs_buf) gcs_buf = malloc(65536);
-    if (!gcs_buf) return 0;
-    gcs_mp4_before[0] = 0;
-    (void)gcs_find_latest_mp4(gcs_mp4_before, sizeof(gcs_mp4_before));
-    gcs_f = FIO_CreateFile("ML/LOGS/GYRO_SYNC.GCSV");
-    if (!gcs_f) return 0;
-    gcs_used = 0;
-    gcs_written = 0;
+    static const char tmp[] = "ML/LOGS/GYRO_RAW.TMP";
+    if (!base[0] || !sync_imu || !buf) return 0;
+    uint32_t valid = sync_imu_wrapped ? SYNC_IMU_MAX : sync_imu_n;
+    if (!valid) return 0;
+
+    char dir[48], dst[96];
+    gyro_dcim_dir(dir, sizeof(dir), 0);
+    snprintf(dst, sizeof(dst), "%s/%s_RAW.GCSV", dir, base);
+    FILE *f = FIO_CreateFile(tmp);
+    if (!f) return 0;
+
     const char *hdr =
         "GYROFLOW IMU LOG\n"
         "version,1.3\n"
@@ -816,48 +834,45 @@ static int gcs_open(void)
         "gscale,0.000174532925\n"
         "ascale,0.00006103515625\n"
         "t,gx,gy,gz,ax,ay,az\n";
-    FIO_WriteFile(gcs_f, hdr, strlen(hdr));
-    return 1;
-}
-
-static void gcs_drain(void)
-{
-    if (!gcs_f || !gcs_buf) return;
-    while (gcs_written != sync_imu_head)
+    int hlen = (int)strlen(hdr);
+    int ok = FIO_WriteFile(f, hdr, hlen) == hlen;
+    size_t used = 0;
+    uint32_t idx = sync_imu_wrapped ? sync_imu_head : 0u;
+    uint32_t written = 0;
+    for (uint32_t k = 0; ok && k < valid; k++)
     {
-        struct sync_imu *p = &sync_imu[gcs_written];
-        gcs_written++;
-        if (gcs_written >= SYNC_IMU_MAX) gcs_written = 0;
-        char line[256];
-        int n = snprintf(line, sizeof(line),
-                         "%d,%d,%d,%d,%d,%d,%d\n",
-                         p->t_us,
+        const struct sync_imu *p = &sync_imu[idx];
+        char line[128];
+        int n = snprintf(line, sizeof(line), "%d,%d,%d,%d,%d,%d,%d\n",
+                         (int)p->t_us,
                          p->gp - gyro_bias_x, p->gy - gyro_bias_y, p->gr - gyro_bias_z,
                          p->ax, p->ay, p->az);
-        if (n <= 0 || n >= (int)sizeof(line)) continue;
-        if (gcs_used + (size_t)n > 65536)
+        if (n > 0 && n < (int)sizeof(line))
         {
-            FIO_WriteFile(gcs_f, gcs_buf, gcs_used);
-            gcs_used = 0;
+            if (used + (size_t)n > 65536u)
+            {
+                ok = FIO_WriteFile(f, buf, used) == (int)used;
+                used = 0;
+            }
+            memcpy(buf + used, line, (size_t)n);
+            used += (size_t)n;
+            written++;
         }
-        memcpy(gcs_buf + gcs_used, line, n);
-        gcs_used += n;
+        if (++idx >= SYNC_IMU_MAX) idx = 0u;
     }
-    if (gcs_used >= 32768)
+    if (ok && used) ok = FIO_WriteFile(f, buf, used) == (int)used;
+    FIO_CloseFile(f);
+    if (ok && written)
     {
-        FIO_WriteFile(gcs_f, gcs_buf, gcs_used);
-        gcs_used = 0;
+        FIO_RemoveFile(dst);
+        ok = FIO_RenameFile(tmp, dst) == 0;
     }
-}
-
-static void gcs_abort(void)
-{
-    if (!gcs_f) return;
-    if (gcs_used) FIO_WriteFile(gcs_f, gcs_buf, gcs_used);
-    gcs_used = 0;
-    FIO_CloseFile(gcs_f);
-    gcs_f = 0;
-    gcs_ok = 0;
+    if (!ok || !written)
+    {
+        FIO_RemoveFile(tmp);
+        return 0;
+    }
+    return written;
 }
 
 /* ==================== synced-GCSV gates (25p only) ====================
@@ -996,20 +1011,25 @@ static int eis_phase_offsets(uint32_t out[4], uint32_t caller0, uint32_t clip_en
                              uint32_t nframes)
 {
     memset(out, 0, 4 * sizeof(uint32_t));
-    if (!sync_eis || !sync_caller || !sync_caller_n || !nframes) return 0;
+    uint32_t eis_n = gyro_ring_count(sync_eis_total, SYNC_EIS_MAX);
+    uint32_t caller_n = gyro_ring_count(sync_caller_total, SYNC_CALLER_MAX);
+    if (!sync_eis || !sync_caller || !caller_n || !nframes) return 0;
     uint32_t cap = nframes + 4u;
     uint16_t *vals = malloc(4u * cap * sizeof(uint16_t));
     if (!vals) return 0;
     uint32_t cnt[4] = {0, 0, 0, 0};
     uint32_t ci = 0;
-    for (uint32_t i = 0; i < sync_eis_n; i++)
+    for (uint32_t i = 0; i < eis_n; i++)
     {
-        const struct sync_eis *e = &sync_eis[i];
+        const struct sync_eis *e = &sync_eis[gyro_ring_idx(sync_eis_head, sync_eis_total, SYNC_EIS_MAX, i)];
         if (e->phase >= 4u || e->id > 1u) continue;
         if (e->t_us < caller0 || e->t_us > clip_end) continue;
-        while (ci + 1u < sync_caller_n && sync_caller[ci + 1u].t_us <= e->t_us) ci++;
-        if (sync_caller[ci].t_us > e->t_us) continue;
-        uint32_t d = e->t_us - sync_caller[ci].t_us;
+        while (ci + 1u < caller_n &&
+               sync_caller[gyro_ring_idx(sync_caller_head, sync_caller_total, SYNC_CALLER_MAX, ci + 1u)].t_us <= e->t_us)
+            ci++;
+        uint32_t ct = sync_caller[gyro_ring_idx(sync_caller_head, sync_caller_total, SYNC_CALLER_MAX, ci)].t_us;
+        if (ct > e->t_us) continue;
+        uint32_t d = e->t_us - ct;
         if (d > 20000u) continue;                /* one frame period is 40 ms */
         if (cnt[e->phase] < cap) vals[e->phase * cap + cnt[e->phase]] = (uint16_t)d;
         cnt[e->phase]++;
@@ -1190,8 +1210,9 @@ static void mp4_probe(const char *base, struct mp4_info *mi)
     if (!base[0]) return;
     uint8_t *buf = fio_malloc(MP4_BUF_SIZE);    /* FIO_ReadFile asserts on >8K cached reads */
     if (!buf) return;
-    char path[64];
-    snprintf(path, sizeof(path), "DCIM/100CANON/%s.MP4", base);
+    char dir[48], path[96];
+    gyro_dcim_dir(dir, sizeof(dir), 0);
+    snprintf(path, sizeof(path), "%s/%s.MP4", dir, base);
     for (int attempt = 0; attempt < 5 && !mi->moov_ok; attempt++)
     {
         if (attempt) msleep(300);               /* Canon may still be finalizing */
@@ -1244,7 +1265,6 @@ static int raw_because(struct sync_anchor_info *out, const char *fmt, ...)
 
 static int gate_rec(struct sync_anchor_info *out)
 {
-    if (sync_auto) return raw_because(out, "auto_rec session");
     if (!sync_spy_ok) return raw_because(out, "no SENS spy");
     if (eis_hook_rc != 1 || mp4tc_hook_rc != 1)
         return raw_because(out, "hooks missing eis=%d mp4tc=%d", eis_hook_rc, mp4tc_hook_rc);
@@ -1326,20 +1346,29 @@ static int gate_timecode(struct sync_anchor_info *out, const struct mp4_info *mi
 static int gate_frames(struct sync_anchor_info *out, const struct mp4_info *mi)
 {
     uint32_t n = sync_mp4tc_n, c0 = 0;
+    uint32_t caller_n = gyro_ring_count(sync_caller_total, SYNC_CALLER_MAX);
+    uint32_t sens_n = gyro_ring_count(sync_sens_total, SYNC_SENS_MAX);
     int hits = 0;
-    for (uint32_t i = 0; i < sync_caller_n; i++)
-        if ((int32_t)sync_caller[i].frame == out->vt0 && hits++ == 0) c0 = i;
+    for (uint32_t i = 0; i < caller_n; i++)
+    {
+        const struct sync_caller *ci = &sync_caller[gyro_ring_idx(sync_caller_head, sync_caller_total, SYNC_CALLER_MAX, i)];
+        if ((int32_t)ci->frame == out->vt0 && hits++ == 0) c0 = i;
+    }
     if (hits != 1) return raw_because(out, "frame0 CALLER rows=%d, need 1", hits);
-    if (n < 2u || c0 + n > sync_caller_n) return raw_because(out, "CALLER does not cover the clip");
-    const struct sync_caller *c = &sync_caller[c0];
-    out->caller0_us = c[0].t_us;
+    if (n < 2u || c0 + n > caller_n) return raw_because(out, "CALLER does not cover the clip");
+    const struct sync_caller *first_c = &sync_caller[gyro_ring_idx(sync_caller_head, sync_caller_total, SYNC_CALLER_MAX, c0)];
+    out->caller0_us = first_c->t_us;
+    uint32_t prev_t = first_c->t_us;
+    uint32_t first_frame = first_c->frame;
     for (uint32_t i = 1; i < n; i++)
     {
-        uint32_t dt = c[i].t_us - c[i - 1].t_us;
-        if (c[i].frame != c[0].frame + i || dt < 39000u || dt > 41000u)
+        const struct sync_caller *ci = &sync_caller[gyro_ring_idx(sync_caller_head, sync_caller_total, SYNC_CALLER_MAX, c0 + i)];
+        uint32_t dt = ci->t_us - prev_t;
+        if (ci->frame != first_frame + i || dt < 39000u || dt > 41000u)
             return raw_because(out, "CALLER break at frame %d dt=%d", (int)i, (int)dt);
+        prev_t = ci->t_us;
     }
-    uint32_t period = (c[n - 1].t_us - c[0].t_us) / (n - 1u);
+    uint32_t period = (prev_t - out->caller0_us) / (n - 1u);
     if (period < GATE_PERIOD_US - 100u || period > GATE_PERIOD_US + 100u)
         return raw_because(out, "period %d us, need 40000", (int)period);
     out->frame_period_us = period;
@@ -1348,17 +1377,18 @@ static int gate_frames(struct sync_anchor_info *out, const struct mp4_info *mi)
     uint32_t ro_need = og ? OG_TIMER_US : 14000u;
     uint32_t k = 0, vd = 0, sum = 0;
     int have_vd = 0;
-    for (uint32_t i = 0; i < sync_sens_n && k < n; i++)
+    for (uint32_t i = 0; i < sens_n && k < n; i++)
     {
-        const struct sync_sens *s = &sync_sens[i];
-        if (s->t_us < c[0].t_us) continue;
+        const struct sync_sens *s = &sync_sens[gyro_ring_idx(sync_sens_head, sync_sens_total, SYNC_SENS_MAX, i)];
+        uint32_t ct = sync_caller[gyro_ring_idx(sync_caller_head, sync_caller_total, SYNC_CALLER_MAX, c0 + k)].t_us;
+        if (s->t_us < out->caller0_us) continue;
         if (s->input == 9)
         {
-            uint32_t lag = s->t_us - c[k].t_us;
+            uint32_t lag = s->t_us - ct;
             uint32_t exif = mi->exif_exposure_us;
             if (!exif) return raw_because(out, "no EXIF exposure for lag check");
             uint32_t expect = 3492u + exif / 2u;     /* T1 3.49 ms + exposure/2 */
-            if (have_vd || s->t_us < c[k].t_us || lag + 500u < expect || lag > expect + 500u)
+            if (have_vd || s->t_us < ct || lag + 500u < expect || lag > expect + 500u)
                 return raw_because(out, "no clean VD for frame %d lag=%d expect=%d", (int)k, (int)lag, (int)expect);
             vd = s->t_us;
             have_vd = 1;
@@ -1425,25 +1455,12 @@ static int gate_exposure(struct sync_anchor_info *out, const struct mp4_info *mi
     return 1;
 }
 
-/* RAM ring must hold a sample at/before t=0 and reach the clip end, no holes. */
+/* RAM ring must hold [anchor_us - 1000, clip_end_us + 500] with no holes. */
 static int gate_imu(struct sync_anchor_info *out)
 {
-    uint32_t valid = sync_imu_wrapped ? SYNC_IMU_MAX : sync_imu_n;
-    uint32_t idx = sync_imu_wrapped ? sync_imu_head : 0;
-    uint32_t prev = 0;
-    if (valid < 2u) return raw_because(out, "no IMU samples");
-    if (sync_imu[idx].t_us > out->anchor_us - 1000u)
-        return raw_because(out, "IMU ring no longer holds full t=0 window");
-    for (uint32_t k = 0; k < valid; k++)
-    {
-        uint32_t t = sync_imu[idx].t_us;
-        if (k && t > out->anchor_us && t - prev > IMU_MAX_GAP_US)
-            return raw_because(out, "IMU gap %d us at %d", (int)(t - prev), (int)prev);
-        if (t >= out->clip_end_us) return 1;
-        prev = t;
-        if (++idx >= SYNC_IMU_MAX) idx = 0;
-    }
-    return raw_because(out, "IMU ends before the clip");
+    return gyro_check_imu_ring(sync_imu, SYNC_IMU_MAX, sync_imu_head, sync_imu_n,
+                               sync_imu_wrapped, out->anchor_us, out->clip_end_us,
+                               IMU_MAX_GAP_US, out->reason, sizeof(out->reason));
 }
 
 /* EIS phase timing is informational metadata; EISX stays in SYNC only. */
@@ -1469,15 +1486,9 @@ static void sync_compute_anchor(struct sync_anchor_info *out, const struct mp4_i
     out->ok = 1;
 }
 
-static void gcs_finish_stream(void)
+static void gcs_wait_new_mp4(void)
 {
-    if (!gcs_f) return;
-    gcs_drain();
-    if (gcs_used) FIO_WriteFile(gcs_f, gcs_buf, gcs_used);
-    gcs_used = 0;
-    FIO_CloseFile(gcs_f);
-    gcs_f = 0;
-    gcs_ok = 1;
+    gcs_clip_base[0] = 0;
     /* Only pair with a NEW MP4 (not the previous clip).  Give Canon up to 2 s
      * to finalize MVI_xxxx.DAT -> MVI_xxxx.MP4 after REC stop. */
     char mp4[32] = "";
@@ -1493,7 +1504,7 @@ static void gcs_finish_stream(void)
     }
     if (!found)
     {
-        gp_logf("GCSV: no new MP4; left ML/LOGS/GYRO_SYNC.GCSV\n");
+        gp_logf("GCSV: no new MP4 after REC stop\n");
         return;
     }
     size_t len = strlen(mp4);
@@ -1506,11 +1517,6 @@ static void gcs_finish_stream(void)
     }
 }
 
-static int div_round(int64_t s, int64_t d)
-{
-    return (int)((s >= 0 ? s + d / 2 : s - d / 2) / d);
-}
-
 /* Returns rows written, 0 on any failure.  The file is built under ML/LOGS and
  * only renamed next to the MP4 when complete, so a failed write can never leave
  * a truncated MVI_xxxx.GCSV for Gyroflow to auto-load. */
@@ -1519,8 +1525,9 @@ static uint32_t gcs_write_synced(const char *base, const struct sync_anchor_info
     static const char tmp[] = "ML/LOGS/GYRO_SYN.TMP";
     if (!base[0] || !ai->ok || !sync_imu) return 0;
 
-    char dst[64];
-    snprintf(dst, sizeof(dst), "DCIM/100CANON/%s.GCSV", base);
+    char dir[48], dst[96];
+    gyro_dcim_dir(dir, sizeof(dir), 0);
+    snprintf(dst, sizeof(dst), "%s/%s.GCSV", dir, base);
     FILE *f = FIO_CreateFile(tmp);
     if (!f) return 0;
 
@@ -1577,81 +1584,31 @@ static uint32_t gcs_write_synced(const char *base, const struct sync_anchor_info
     int ok = FIO_WriteFile(f, line, hlen) == hlen;
 
     /* 1 kHz GCSV: evenly spaced rows, each the time-weighted average of the
-     * ring over (t-500, t+500].  t=0 is the frame-0 anchor; frame = (t - anchor) / 40000.  Gyroflow ignores the extra frame
-     * column (8 columns; <10). */
+     * ring over (t-500, t+500].  t=0 is the frame-0 anchor; frame = (t - anchor) / period.
+     * Gyroflow ignores the extra frame column (8 columns; <10). */
     uint32_t written = 0;
     uint32_t valid = sync_imu_wrapped ? SYNC_IMU_MAX : sync_imu_n;
-    uint32_t start_idx = sync_imu_wrapped ? sync_imu_head : 0;
     if (!sync_imu || valid < 2u) { ok = 0; goto done; }
-    /* Cursor between windows: prev is the last sample <= window start; scan is
-     * the next sample.  Advance scan only when a segment ends before win_end. */
-    uint32_t scan = start_idx;
-    struct sync_imu prev = sync_imu[scan];
+    struct gyro_cursor cursor;
+    gyro_cursor_init(&cursor, sync_imu, SYNC_IMU_MAX, sync_imu_head, sync_imu_wrapped);
     for (uint32_t out_t = ai->anchor_us; ok; out_t += 1000u)
     {
         if (out_t > ai->clip_end_us) break;
-        int64_t win_start = (int64_t)out_t - 500;
-        int64_t win_end = (int64_t)out_t + 500;
-        int64_t s_gx = 0, s_gy = 0, s_gz = 0, s_ax = 0, s_ay = 0, s_az = 0;
-        int64_t total = 0;
-        /* Advance prev/scan to the last sample at or before win_start. */
-        for (uint32_t k = 0; k < valid; k++)
+        struct sync_imu avg;
+        if (!gyro_resample_window(sync_imu, SYNC_IMU_MAX, sync_imu_head, valid,
+                                  sync_imu_wrapped, &cursor, out_t, &avg))
         {
-            struct sync_imu cur = sync_imu[scan];
-            if ((int64_t)cur.t_us > win_start) break;
-            prev = cur;
-            scan = (scan + 1u >= SYNC_IMU_MAX) ? 0u : scan + 1u;
+            ok = 0;
+            break;
         }
-        struct sync_imu cur_prev = prev;
-        uint32_t s = scan;
-        for (uint32_t k = 0; k < valid; k++)
-        {
-            struct sync_imu cur = sync_imu[s];
-            if ((int64_t)cur.t_us > win_end) break;
-            int64_t seg0 = cur_prev.t_us, seg1 = cur.t_us;
-            int64_t a = seg0 > win_start ? seg0 : win_start;
-            int64_t b = seg1 < win_end ? seg1 : win_end;
-            if (b > a)
-            {
-                int64_t dt = b - a;
-                s_gx += (int64_t)cur_prev.gp * dt;
-                s_gy += (int64_t)cur_prev.gy * dt;
-                s_gz += (int64_t)cur_prev.gr * dt;
-                s_ax += (int64_t)cur_prev.ax * dt;
-                s_ay += (int64_t)cur_prev.ay * dt;
-                s_az += (int64_t)cur_prev.az * dt;
-                total += dt;
-            }
-            cur_prev = cur;
-            s = (s + 1u >= SYNC_IMU_MAX) ? 0u : s + 1u;
-            if ((int64_t)cur.t_us >= win_end) break;
-        }
-        if (cur_prev.t_us < win_end)
-        {
-            int64_t a = cur_prev.t_us > win_start ? cur_prev.t_us : win_start;
-            int64_t dt = win_end - a;
-            if (dt > 0)
-            {
-                s_gx += (int64_t)cur_prev.gp * dt;
-                s_gy += (int64_t)cur_prev.gy * dt;
-                s_gz += (int64_t)cur_prev.gr * dt;
-                s_ax += (int64_t)cur_prev.ax * dt;
-                s_ay += (int64_t)cur_prev.ay * dt;
-                s_az += (int64_t)cur_prev.az * dt;
-                total += dt;
-            }
-        }
-        prev = cur_prev;
-        scan = s;
-        if (total <= 0) { ok = 0; break; }
         int n = snprintf(line, sizeof(line), "%d,%d,%d,%d,%d,%d,%d,%d\n",
                          (int)(out_t - ai->anchor_us),
-                         div_round(s_gx, total) - gyro_bias_x,
-                         div_round(s_gy, total) - gyro_bias_y,
-                         div_round(s_gz, total) - gyro_bias_z,
-                         div_round(s_ax, total),
-                         div_round(s_ay, total),
-                         div_round(s_az, total),
+                         (int)avg.gp - gyro_bias_x,
+                         (int)avg.gy - gyro_bias_y,
+                         (int)avg.gr - gyro_bias_z,
+                         (int)avg.ax,
+                         (int)avg.ay,
+                         (int)avg.az,
                          (int)((out_t - ai->anchor_us) / ai->frame_period_us));
         if (n <= 0 || n >= (int)sizeof(line)) { ok = 0; break; }
         if (used + (size_t)n > 65536u)
@@ -1718,8 +1675,7 @@ static void sync_rec_task(void *arg)
             last_state = state;
             if (r.ok33 && v33) gate_track_clip();
         }
-        gcs_drain();
-        msleep(5);
+        msleep(40);
     }
     sync_done = 1;
 }
@@ -1738,20 +1694,23 @@ static int sync_alloc(void)
            (!gp_sync_sensor || sync_sens) && (!gp_sync_eis || (sync_eis && sync_caller));
 }
 
-static void gyro_sync_start(void *priv, int delta)
+/* Arm RAM ring buffers and HPTimer sampler. ZERO FIO. */
+static int gyro_arm(int is_auto)
 {
-    (void)priv; (void)delta;
-    if (!lv) { if (!sync_auto) NotifyBox(2500, "Go to LiveView first"); return; }
-    if (sync_active) { if (!sync_auto) NotifyBox(2500, "Sync already active"); return; }
-    if (!sync_alloc()) { if (!sync_auto) NotifyBox(3000, "gyroprb: sync alloc failed"); return; }
+    if (sync_active) return 0;
+    if (!sync_alloc())
+    {
+        if (!is_auto) NotifyBox(3000, "gyroprb: sync alloc failed");
+        return 0;
+    }
 
     sync_imu_n = sync_vsync_n = sync_rec_n = sync_imu_wrapped = sync_overruns = 0;
     sync_imu_head = 0;
     sync_imu_lost = 0;
-    sync_sens_n = 0;
-    sync_eis_n = 0;
+    sync_sens_head = sync_sens_total = 0;
+    sync_eis_head = sync_eis_total = 0;
     sync_eis_lost = 0;
-    sync_caller_n = 0;
+    sync_caller_head = sync_caller_total = 0;
     sync_mp4tc_n = 0;
     sync_mp4tc_lost = 0;
     sync_mvrtc_n = 0;
@@ -1760,40 +1719,36 @@ static void gyro_sync_start(void *priv, int delta)
     sync_stop = 0;
     sync_done = 0;
     sync_t0 = get_us_clock();
-    /* Start the single IMU-owned clock before enabling any ISR.  EIS/SENS use
-     * sync_now_us() on this clock; IMU itself extends it. */
     sync_imu_last_timer = GET_DIGIC_TIMER();
     sync_imu_us_acc = 0;
+    sync_clock_seq = 0;
     sync_imu_t0 = (uint32_t)(get_us_clock() - sync_t0);
+    GP_DMB();
     sync_active = 1;
-    gcs_open();
-    if (!sync_auto)
-        gp_logf("SYNC start: EIS hook rc=%d, MP4TC hook rc=%d, sensor=%d, eis=%d, sync_us=%d\n",
-                (int)eis_hook_rc, (int)mp4tc_hook_rc, (int)gp_sync_sensor, (int)gp_sync_eis, (int)gp_sync_us);
+
     int spi = sensor_install();     /* true hardware (5,9)/(5,10) events if possible */
     sync_spy_ok = spi;
-    if (!spi && !sync_auto)
-        ml_lv_tick_start();         /* fallback: R8 software CBR_VSYNC tick; skip in auto (no-sync) mode */
+    if (!spi && !is_auto)
+        ml_lv_tick_start();         /* fallback: R8 software CBR_VSYNC tick */
     int tid = SetHPTimerAfterNow(sync_period_us(), sync_imu_cbr, sync_imu_overrun, 0);
     if (tid & 1)
     {
         sync_active = 0;
         sensor_restore();
-        if (!sync_auto) NotifyBox(3000, "gyroprb: HPTimer failed");
-        gcs_abort();
-        return;
+        if (!is_auto) NotifyBox(3000, "gyroprb: HPTimer failed");
+        return 0;
     }
-    sync_task_id = (void *)(uintptr_t)task_create("gyrosync", 0x1e, 0x2000,
-                                                   (void *)sync_rec_task, (void *)0);
-    if (!sync_task_id)
-    {
-        sync_active = 0;
-        sensor_restore();
-        if (!sync_auto) NotifyBox(3000, "gyroprb: task_create failed");
-        gcs_abort();
-        return;
-    }
-    if (!sync_auto) NotifyBox(5000, "Sync ON: close menu, press REC, record,\nthen Gyro -> Gyro log: stop");
+    return 1;
+}
+
+/* Stop sampling and restore SensorDriverState pointer. ZERO FIO. */
+static void gyro_disarm(void)
+{
+    if (!sync_active) return;
+    sync_active = 0;
+    GP_DMB();
+    sensor_restore();
+    msleep(10);                     /* let any in-flight HPTimer tick finish */
 }
 
 static void sync_write_line(FILE *f, char *buf, size_t *used, size_t cap, const char *line)
@@ -1811,26 +1766,27 @@ static void sync_write_line(FILE *f, char *buf, size_t *used, size_t cap, const 
     }
 }
 
-static void gyro_sync_stop(void *priv, int delta)
+/* Wait for Canon MP4 finalization, run gates, and write GCSV (plus .SYNC on failure
+ * or when gp_save_sync is enabled). Runs strictly AFTER REC stops. */
+static void gyro_save_clip(int is_auto)
 {
-    (void)priv; (void)delta;
-    if (!sync_active) { if (!sync_auto) NotifyBox(2500, "Sync not active"); return; }
-    sync_active = 0;                 /* HPTimer callback stops rearming */
-    sensor_restore();                /* put Canon's transition pointer back */
-    sync_stop = 1;                   /* REC task exits */
-    for (int i = 0; i < 300 && !sync_done; i++) msleep(10);
-    msleep(20);
-    gcs_finish_stream();
+    (void)is_auto;
+    gcs_wait_new_mp4();
 
     char line[256];
     char *buf = malloc(65536);
-    if (!buf) { if (!sync_auto) NotifyBox(3000, "gyroprb: dump alloc failed"); sync_auto = 0; return; }
+    if (!buf)
+    {
+        NotifyBox(3000, "gyroprb: dump alloc failed");
+        return;
+    }
 
     struct sync_anchor_info ai;
     struct mp4_info mi;
     mp4_probe(gcs_clip_base, &mi);
     sync_compute_anchor(&ai, &mi);
     uint32_t synced_n = 0;
+    uint32_t raw_n = 0;
     if (gcs_clip_base[0])
     {
         if (ai.ok)
@@ -1840,236 +1796,353 @@ static void gyro_sync_stop(void *priv, int delta)
         }
         if (!synced_n)
         {
-            char dst[64];
-            snprintf(dst, sizeof(dst), "DCIM/100CANON/%s_RAW.GCSV", gcs_clip_base);
-            if (FIO_RenameFile("ML/LOGS/GYRO_SYNC.GCSV", dst) != 0)
-                gp_logf("GCSV raw rename failed: %s -> %s\n", "GYRO_SYNC.GCSV", dst);
-            else
-                gp_logf("GCSV saved (raw stream, not synced): %s\n", dst);
+            raw_n = gcs_write_raw(gcs_clip_base, buf);
+            gp_logf("GCSV RAW (%s, %d rows): %s\n", gcs_clip_base, (int)raw_n, ai.reason);
         }
     }
-
-    if (!synced_n) gp_logf("GCSV RAW, reason: %s\n", ai.reason);
-
-    /* Legacy CSV only if GCSV streaming failed. */
-    FILE *f = gcs_ok ? NULL : FIO_CreateFile("ML/LOGS/GYRO_SYNC.CSV");
-    if (f)
+    else
     {
-        size_t used = 0;
-        sync_write_line(f, buf, &used, 65536, "us,gx,gy,gz,ax,ay,az\n");
-        for (uint32_t i = 0; i < sync_imu_n; i++)
-        {
-            struct sync_imu *p = &sync_imu[i];
-            snprintf(line, sizeof(line), "%d,%d,%d,%d,%d,%d,%d\n",
-                     (unsigned)p->t_us, p->gp, p->gy, p->gr, p->ax, p->ay, p->az);
-            sync_write_line(f, buf, &used, 65536, line);
-        }
-        if (used) FIO_WriteFile(f, buf, used);
-        FIO_CloseFile(f);
+        gp_logf("GCSV RAW (no new MP4): %s\n", ai.reason);
     }
 
-    /* Per-clip SYNC log (never overwrites previous clips when paired with an MP4). */
+    uint32_t sens_n = gyro_ring_count(sync_sens_total, SYNC_SENS_MAX);
+    uint32_t eis_n = gyro_ring_count(sync_eis_total, SYNC_EIS_MAX);
+    uint32_t caller_n = gyro_ring_count(sync_caller_total, SYNC_CALLER_MAX);
     char sync_path[64];
     if (gcs_clip_base[0])
         snprintf(sync_path, sizeof(sync_path), "ML/LOGS/%s.SYNC", gcs_clip_base);
     else
         strcpy(sync_path, "ML/LOGS/SYNC.LOG");
-    FILE *s = FIO_CreateFile(sync_path);
-    if (s)
+
+    if (!synced_n || gp_save_sync)
     {
-        size_t used = 0;
-        sync_write_line(s, buf, &used, 65536,
-                        "# gyroprb sync log v1\n"
-                        "# SENS/EIS t_us = sync_now_us (IMU clock); VSYNC/REC t_us = get_us_clock()-sync_t0\n"
-                        "# VSYNC,<t_us>  (software CBR tick fallback; may be absent when sensor spy works)\n"
-                        "# SENS,<t_us>,<old>,<input>,<new>,gx,gy,gz  (old=5 events: 9=LV vdrive/start, 13, 14, 10=readout done; gyro snapshot at event)\n"
-                        "# EIS,<t_us>,<timer>,<phase>,<slice>,<last_expiry>,gx,gy,gz  (EISSyncTimer0/1 hooks)\n"
-                        "# EISX,<t_us>,<timer>,<phase>,<slice>,<last_expiry>,gx,gy,gz,hx,hy,hz,ox,oy,oz,ax,ay,az,axr,ayr,azr\n"
-                        "# CALLER,<t_us>,<lr>,<frame>  (hook at 0xE0A3A1A4)\n"
-                        "# MP4TC,<t_us>,<tmcd_be>,<tmcd_raw_hex>,<vtimer_frame>,<handle_hex>  (hook at 0xE06CA5A8)\n"
-                        "# MVRTC,<t_us>,<count_hex>,<arg_hex>,<vtimer_frame>  (hook at 0xE040A418)\n"
-                        "# REC,<t_us>,<ok33>,<v33>,<ok05>,<v05>,<ok02>,<v02>,<st>\n");
-        snprintf(line, sizeof(line), "# STATE,gate=%d,5199=%d,5280=%d,5284=%d,506C=%d,51DC=%d,527C=%d\n",
-                 (int)*(volatile uint32_t *)(uintptr_t)0x51D8,
-                 (int)*(volatile uint8_t *)(uintptr_t)0x5199,
-                 (int)*(volatile uint32_t *)(uintptr_t)0x5280,
-                 (int)*(volatile uint32_t *)(uintptr_t)0x5284,
-                 (int)*(volatile uint32_t *)(uintptr_t)(EIS_STATE_ADDR + 0x40),
-                 (int)*(volatile uint32_t *)(uintptr_t)0x51DC,
-                 (int)*(volatile uint32_t *)(uintptr_t)0x527C);
-        sync_write_line(s, buf, &used, 65536, line);
-        snprintf(line, sizeof(line), "# ANCHOR,synced=%d,vd0_us=%d,anchor_us=%d,readout_us=%d,exposure_us=%d,period_us=%d,vt0=%d,tmcd0=%d,shift=%d,caller0_us=%d,eis_valid=%d,eis=%d;%d;%d;%d\n",
-                 (int)synced_n, (int)ai.vd0_us, (int)ai.anchor_us, (int)ai.readout_us,
-                 (int)ai.exposure_us, (int)ai.frame_period_us, (int)ai.vt0, (int)ai.tmcd0,
-                 gp_anchor_shift, (int)(ai.caller0_us - ai.anchor_us), ai.eis_valid,
-                 (int)ai.eis_phases_us[0], (int)ai.eis_phases_us[1],
-                 (int)ai.eis_phases_us[2], (int)ai.eis_phases_us[3]);
-        sync_write_line(s, buf, &used, 65536, line);
-        snprintf(line, sizeof(line), "# RAWREASON,%s\n", synced_n ? "none" : ai.reason);
-        sync_write_line(s, buf, &used, 65536, line);
-        snprintf(line, sizeof(line), "# GATE,rec=%d/%d/%d/%d,bad=%d,tcobj=%d,ptr=%08X,rate=%d,flag=%d,chg=%d,shut=%d..%d,n=%d,bad=%d,shauto=%d..%d,n=%d,bad=%d,mode=%d..%d,n=%d,bad=%d,is=%d/%d,cfg_exp=%d\n",
-                 rec_first, rec_starts, rec_stops, rec_last, rec_bad,
-                 tc_obj_n, (unsigned)tc_obj_ptr, (int)tc_obj_rate, (int)tc_obj_flag, tc_obj_changed,
-                 shut_min, shut_max, shut_n, shut_bad,
-                 shauto_min, shauto_max, shauto_n, shauto_bad,
-                 mode_min, mode_max, mode_n, mode_bad, is_on, is_n, gp_exposure_us);
-        sync_write_line(s, buf, &used, 65536, line);
-        snprintf(line, sizeof(line), "# MP4,ok=%d,codec=%08X,size=%dx%d,frames=%d,timescale=%d,cfr25=%d,exif_exp_us=%d,mp4tc=%d\n",
-                 mi.moov_ok, (unsigned)mi.codec, (int)mi.width, (int)mi.height, (int)mi.frames,
-                 (int)mi.timescale, mi.cfr25, (int)mi.exif_exposure_us, (int)sync_mp4tc_n);
-        sync_write_line(s, buf, &used, 65536, line);
-        for (uint32_t i = 0; i < sync_vsync_n; i++)
+        FILE *s = FIO_CreateFile(sync_path);
+        if (s)
         {
-            snprintf(line, sizeof(line), "VSYNC,%d\n", (unsigned)sync_vsync[i]);
+            size_t used = 0;
+            sync_write_line(s, buf, &used, 65536,
+                            "# gyroprb sync log v2\n"
+                            "# SENS/EIS/CALLER/MP4TC/MVRTC t_us = sync_now_us (seqlock IMU clock); VSYNC/REC t_us = get_us_clock()-sync_t0\n"
+                            "# VSYNC,<t_us>\n"
+                            "# SENS,<t_us>,<old>,<input>,<new>,gx,gy,gz\n"
+                            "# EIS,<t_us>,<timer>,<phase>,<slice>,<last_expiry>,gx,gy,gz\n"
+                            "# EISX,<t_us>,<timer>,<phase>,<slice>,<last_expiry>,gx,gy,gz,hx,hy,hz,ox,oy,oz,ax,ay,az,axr,ayr,azr\n"
+                            "# CALLER,<t_us>,<lr>,<frame>\n"
+                            "# MP4TC,<t_us>,<tmcd_be>,<tmcd_raw_hex>,<vtimer_frame>,<handle_hex>\n"
+                            "# MVRTC,<t_us>,<count_hex>,<arg_hex>,<vtimer_frame>\n"
+                            "# REC,<t_us>,<ok33>,<v33>,<ok05>,<v05>,<ok02>,<v02>,<st>\n");
+            snprintf(line, sizeof(line), "# STATE,gate=%d,5199=%d,5280=%d,5284=%d,506C=%d,51DC=%d,527C=%d\n",
+                     (int)*(volatile uint32_t *)(uintptr_t)0x51D8,
+                     (int)*(volatile uint8_t *)(uintptr_t)0x5199,
+                     (int)*(volatile uint32_t *)(uintptr_t)0x5280,
+                     (int)*(volatile uint32_t *)(uintptr_t)0x5284,
+                     (int)*(volatile uint32_t *)(uintptr_t)(EIS_STATE_ADDR + 0x40),
+                     (int)*(volatile uint32_t *)(uintptr_t)0x51DC,
+                     (int)*(volatile uint32_t *)(uintptr_t)0x527C);
             sync_write_line(s, buf, &used, 65536, line);
-        }
-        for (uint32_t i = 0; i < sync_eis_n; i++)
-        {
-            struct sync_eis *r = &sync_eis[i];
-            snprintf(line, sizeof(line), "EIS,%d,%d,%d,%d,%d,%d,%d,%d\n",
-                     (unsigned)r->t_us, (unsigned)r->id, (unsigned)r->phase,
-                     (unsigned)r->slice, (unsigned)r->last_expiry,
-                     r->gx, r->gy, r->gz);
+            snprintf(line, sizeof(line), "# ANCHOR,synced=%d,vd0_us=%d,anchor_us=%d,readout_us=%d,exposure_us=%d,period_us=%d,vt0=%d,tmcd0=%d,shift=%d,caller0_us=%d,eis_valid=%d,eis=%d;%d;%d;%d\n",
+                     (int)synced_n, (int)ai.vd0_us, (int)ai.anchor_us, (int)ai.readout_us,
+                     (int)ai.exposure_us, (int)ai.frame_period_us, (int)ai.vt0, (int)ai.tmcd0,
+                     gp_anchor_shift, (int)(ai.caller0_us - ai.anchor_us), ai.eis_valid,
+                     (int)ai.eis_phases_us[0], (int)ai.eis_phases_us[1],
+                     (int)ai.eis_phases_us[2], (int)ai.eis_phases_us[3]);
             sync_write_line(s, buf, &used, 65536, line);
-        }
-        for (uint32_t i = 0; i < sync_eis_n; i++)
-        {
-            struct sync_eis *r = &sync_eis[i];
-            snprintf(line, sizeof(line), "EISX,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d\n",
-                     (unsigned)r->t_us, (unsigned)r->id, (unsigned)r->phase,
-                     (unsigned)r->slice, (unsigned)r->last_expiry,
-                     r->gx, r->gy, r->gz, (int)r->hx, (int)r->hy, (int)r->hz,
-                     r->ox, r->oy, r->oz, r->ax, r->ay, r->az,
-                     r->axr, r->ayr, r->azr);
+            snprintf(line, sizeof(line), "# RAWREASON,%s\n", synced_n ? "none" : ai.reason);
             sync_write_line(s, buf, &used, 65536, line);
-        }
-        for (uint32_t i = 0; i < sync_caller_n; i++)
-        {
-            struct sync_caller *r = &sync_caller[i];
-            snprintf(line, sizeof(line), "CALLER,%d,%08X,%d\n",
-                     (unsigned)r->t_us, (unsigned)r->lr, (int)r->frame);
+            snprintf(line, sizeof(line), "# GATE,rec=%d/%d/%d/%d,bad=%d,tcobj=%d,ptr=%08X,rate=%d,flag=%d,chg=%d,shut=%d..%d,n=%d,bad=%d,shauto=%d..%d,n=%d,bad=%d,mode=%d..%d,n=%d,bad=%d,is=%d/%d,cfg_exp=%d\n",
+                     rec_first, rec_starts, rec_stops, rec_last, rec_bad,
+                     tc_obj_n, (unsigned)tc_obj_ptr, (int)tc_obj_rate, (int)tc_obj_flag, tc_obj_changed,
+                     shut_min, shut_max, shut_n, shut_bad,
+                     shauto_min, shauto_max, shauto_n, shauto_bad,
+                     mode_min, mode_max, mode_n, mode_bad, is_on, is_n, gp_exposure_us);
             sync_write_line(s, buf, &used, 65536, line);
-        }
-        for (uint32_t i = 0; i < sync_mp4tc_n; i++)
-        {
-            struct sync_mp4tc *r = &sync_mp4tc[i];
-            uint32_t w = r->tc_raw;
-            uint32_t be = ((w >> 24) & 0xFFu) | ((w >> 8) & 0xFF00u) |
-                          ((w << 8) & 0xFF0000u) | ((w << 24) & 0xFF000000u);
-            snprintf(line, sizeof(line), "MP4TC,%d,%d,%08X,%d,%08X\n",
-                     (unsigned)r->t_us, (unsigned)be, (unsigned)w,
-                     (int)r->vtimer, (unsigned)r->handle);
+            snprintf(line, sizeof(line), "# MP4,ok=%d,codec=%08X,size=%dx%d,frames=%d,timescale=%d,cfr25=%d,exif_exp_us=%d,mp4tc=%d\n",
+                     mi.moov_ok, (unsigned)mi.codec, (int)mi.width, (int)mi.height, (int)mi.frames,
+                     (int)mi.timescale, mi.cfr25, (int)mi.exif_exposure_us, (int)sync_mp4tc_n);
             sync_write_line(s, buf, &used, 65536, line);
+            for (uint32_t i = 0; i < sync_vsync_n; i++)
+            {
+                snprintf(line, sizeof(line), "VSYNC,%d\n", (unsigned)sync_vsync[i]);
+                sync_write_line(s, buf, &used, 65536, line);
+            }
+            for (uint32_t i = 0; i < eis_n; i++)
+            {
+                const struct sync_eis *r = &sync_eis[gyro_ring_idx(sync_eis_head, sync_eis_total, SYNC_EIS_MAX, i)];
+                snprintf(line, sizeof(line), "EIS,%d,%d,%d,%d,%d,%d,%d,%d\n",
+                         (unsigned)r->t_us, (unsigned)r->id, (unsigned)r->phase,
+                         (unsigned)r->slice, (unsigned)r->last_expiry,
+                         r->gx, r->gy, r->gz);
+                sync_write_line(s, buf, &used, 65536, line);
+            }
+            for (uint32_t i = 0; i < eis_n; i++)
+            {
+                const struct sync_eis *r = &sync_eis[gyro_ring_idx(sync_eis_head, sync_eis_total, SYNC_EIS_MAX, i)];
+                snprintf(line, sizeof(line), "EISX,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d\n",
+                         (unsigned)r->t_us, (unsigned)r->id, (unsigned)r->phase,
+                         (unsigned)r->slice, (unsigned)r->last_expiry,
+                         r->gx, r->gy, r->gz, (int)r->hx, (int)r->hy, (int)r->hz,
+                         r->ox, r->oy, r->oz, r->ax, r->ay, r->az,
+                         r->axr, r->ayr, r->azr);
+                sync_write_line(s, buf, &used, 65536, line);
+            }
+            for (uint32_t i = 0; i < caller_n; i++)
+            {
+                const struct sync_caller *r = &sync_caller[gyro_ring_idx(sync_caller_head, sync_caller_total, SYNC_CALLER_MAX, i)];
+                snprintf(line, sizeof(line), "CALLER,%d,%08X,%d\n",
+                         (unsigned)r->t_us, (unsigned)r->lr, (int)r->frame);
+                sync_write_line(s, buf, &used, 65536, line);
+            }
+            for (uint32_t i = 0; i < sync_mp4tc_n; i++)
+            {
+                struct sync_mp4tc *r = &sync_mp4tc[i];
+                uint32_t w = r->tc_raw;
+                uint32_t be = ((w >> 24) & 0xFFu) | ((w >> 8) & 0xFF00u) |
+                              ((w << 8) & 0xFF0000u) | ((w << 24) & 0xFF000000u);
+                snprintf(line, sizeof(line), "MP4TC,%d,%d,%08X,%d,%08X\n",
+                         (unsigned)r->t_us, (unsigned)be, (unsigned)w,
+                         (int)r->vtimer, (unsigned)r->handle);
+                sync_write_line(s, buf, &used, 65536, line);
+            }
+            for (uint32_t i = 0; i < sync_mvrtc_n; i++)
+            {
+                struct sync_mvrtc *r = &sync_mvrtc[i];
+                snprintf(line, sizeof(line), "MVRTC,%d,%08X,%08X,%d\n",
+                         (unsigned)r->t_us, (unsigned)r->count, (unsigned)r->arg,
+                         (int)r->vtimer);
+                sync_write_line(s, buf, &used, 65536, line);
+            }
+            for (uint32_t i = 0; i < sens_n; i++)
+            {
+                const struct sync_sens *r = &sync_sens[gyro_ring_idx(sync_sens_head, sync_sens_total, SYNC_SENS_MAX, i)];
+                snprintf(line, sizeof(line), "SENS,%d,%d,%d,%d,%d,%d,%d\n",
+                         (unsigned)r->t_us, (unsigned)r->old_state,
+                         (unsigned)r->input, (unsigned)r->new_state,
+                         r->gx, r->gy, r->gz);
+                sync_write_line(s, buf, &used, 65536, line);
+            }
+            for (uint32_t i = 0; i < sync_rec_n; i++)
+            {
+                struct sync_rec *r = &sync_rec[i];
+                snprintf(line, sizeof(line), "REC,%d,%d,%d,%d,%d,%d,%d,%d\n",
+                         (unsigned)r->t_us, (unsigned)r->ok33, (int)r->v33,
+                         (unsigned)r->ok05, (int)r->v05,
+                         (unsigned)r->ok02, (int)r->v02, (int)r->st);
+                sync_write_line(s, buf, &used, 65536, line);
+            }
+            if (used) FIO_WriteFile(s, buf, used);
+            FIO_CloseFile(s);
         }
-        for (uint32_t i = 0; i < sync_mvrtc_n; i++)
-        {
-            struct sync_mvrtc *r = &sync_mvrtc[i];
-            snprintf(line, sizeof(line), "MVRTC,%d,%08X,%08X,%d\n",
-                     (unsigned)r->t_us, (unsigned)r->count, (unsigned)r->arg,
-                     (int)r->vtimer);
-            sync_write_line(s, buf, &used, 65536, line);
-        }
-        for (uint32_t i = 0; i < sync_sens_n; i++)
-        {
-            struct sync_sens *r = &sync_sens[i];
-            snprintf(line, sizeof(line), "SENS,%d,%d,%d,%d,%d,%d,%d\n",
-                     (unsigned)r->t_us, (unsigned)r->old_state,
-                     (unsigned)r->input, (unsigned)r->new_state,
-                     r->gx, r->gy, r->gz);
-            sync_write_line(s, buf, &used, 65536, line);
-        }
-        for (uint32_t i = 0; i < sync_rec_n; i++)
-        {
-            struct sync_rec *r = &sync_rec[i];
-            snprintf(line, sizeof(line), "REC,%d,%d,%d,%d,%d,%d,%d,%d\n",
-                     (unsigned)r->t_us, (unsigned)r->ok33, (int)r->v33,
-                     (unsigned)r->ok05, (int)r->v05,
-                     (unsigned)r->ok02, (int)r->v02, (int)r->st);
-            sync_write_line(s, buf, &used, 65536, line);
-        }
-        if (used) FIO_WriteFile(s, buf, used);
-        FIO_CloseFile(s);
+        gp_logf("SYNC saved: %s\n", sync_path);
     }
     free(buf);
 
-    gp_logf("SYNC saved: %s\n", sync_path);
-    gp_logf("SYNC dump: imu=%d wrapped=%d lost=%d overruns=%d vsync=%d sens=%d eis=%d eis_lost=%d caller=%d mp4tc=%d mp4tc_lost=%d mvrtc=%d rec=%d sync_us=%d sensor=%d eis_hook=%d mp4tc_hook=%d\n",
-            (unsigned)sync_imu_n, (unsigned)sync_imu_wrapped, (unsigned)sync_imu_lost, (unsigned)sync_overruns,
-            (unsigned)sync_vsync_n, (unsigned)sync_sens_n, (unsigned)sync_eis_n, (unsigned)sync_eis_lost,
-            (unsigned)sync_caller_n, (unsigned)sync_mp4tc_n, (unsigned)sync_mp4tc_lost, (unsigned)sync_mvrtc_n,
-            (unsigned)sync_rec_n, (int)gp_sync_us, (int)gp_sync_sensor, (int)eis_hook_rc, (int)mp4tc_hook_rc);
-    if (!sync_auto)
+    gp_logf("SYNC dump: clip=%s synced=%d raw=%d imu=%d wrapped=%d overruns=%d sens=%d eis=%d caller=%d mp4tc=%d mp4tc_lost=%d mvrtc=%d rec=%d sync_us=%d eis_hook=%d mp4tc_hook=%d\n",
+            gcs_clip_base[0] ? gcs_clip_base : "none",
+            (int)synced_n, (int)raw_n, (int)sync_imu_n, (int)sync_imu_wrapped, (int)sync_overruns,
+            (int)sens_n, (int)eis_n, (int)caller_n, (int)sync_mp4tc_n, (int)sync_mp4tc_lost, (int)sync_mvrtc_n,
+            (int)sync_rec_n, (int)gp_sync_us, (int)eis_hook_rc, (int)mp4tc_hook_rc);
+
+    if (synced_n)
     {
-        if (synced_n)
-            NotifyBox(4500, "Gyro GCSV written (sync unproven): %s.GCSV\n%d samples, readout %d.%02dms",
-                      gcs_clip_base, (int)synced_n,
-                      (int)(ai.readout_us / 1000u), (int)((ai.readout_us % 1000u) / 10u));
-        else
-            NotifyBox(6000, "Gyro RAW, not synced:\n%s", ai.reason);
+        const char *mode = ai.readout_us == OG_READOUT_US ? "OG25p" : "4K25";
+        NotifyBox(3500, "Gyro %s: %s.GCSV\n%d samples, ro %d.%02dms",
+                  mode, gcs_clip_base, (int)synced_n,
+                  (int)(ai.readout_us / 1000u), (int)((ai.readout_us % 1000u) / 10u));
+    }
+    else if (gcs_clip_base[0])
+    {
+        NotifyBox(5000, "Gyro RAW (%s):\n%s", gcs_clip_base, ai.reason);
+    }
+    else
+    {
+        NotifyBox(5000, "Gyro RAW:\n%s", ai.reason);
     }
 
-    sync_task_id = 0;
-    sync_auto = 0;
+    /* Update baseline for the next clip. */
+    (void)gcs_find_latest_mp4(gcs_mp4_before, sizeof(gcs_mp4_before));
 }
 
-/* Auto REC logger: no manual Sync start/stop needed.  The CBR below creates
- * this task once; it polls the same REC properties as sync_rec_task and calls
- * gyro_sync_start()/gyro_sync_stop() so a GYRO_SYNC.CSV is produced for every
- * MP4 clip.  It does not install EIS timers or the SensorDriverState spy. */
+static void gyro_sync_start(void *priv, int delta)
+{
+    (void)priv; (void)delta;
+    if (!lv) { NotifyBox(2500, "Go to LiveView first"); return; }
+    if (sync_manual && sync_active) { NotifyBox(2500, "Sync already active"); return; }
+    if (sync_active) gyro_disarm(); /* take over from auto-armed standby */
+    sync_manual = 1;
+    gcs_mp4_before[0] = 0;
+    (void)gcs_find_latest_mp4(gcs_mp4_before, sizeof(gcs_mp4_before));
+    if (!gyro_arm(0))
+    {
+        sync_manual = 0;
+        return;
+    }
+    sync_task_id = (void *)(uintptr_t)task_create("gyrosync", 0x1e, 0x2000,
+                                                   (void *)sync_rec_task, (void *)0);
+    if (!sync_task_id)
+    {
+        gyro_disarm();
+        sync_manual = 0;
+        NotifyBox(3000, "gyroprb: task_create failed");
+        return;
+    }
+    NotifyBox(5000, "Sync ON: close menu, press REC, record,\nthen Gyro -> Gyro log: stop");
+}
+
+static void gyro_sync_stop(void *priv, int delta)
+{
+    (void)priv; (void)delta;
+    if (!sync_manual || !sync_active) { NotifyBox(2500, "Sync not active"); return; }
+    gyro_disarm();
+    sync_stop = 1;
+    for (int i = 0; i < 300 && !sync_done; i++) msleep(10);
+    msleep(20);
+    sync_task_id = 0;
+    gyro_save_clip(0);
+    sync_manual = 0;
+}
+
+/* Always-armed Auto-REC task: arms RAM ring buffers in Movie LiveView BEFORE REC
+ * (zero FIO during standby and active REC), tracks REC start/stop via PROP_MVR_REC_START,
+ * disarms ~250 ms after stop to keep the readout tail, saves MVI_xxxx.GCSV after Canon
+ * finalizes the MP4, and immediately re-arms for the next clip. */
 static void *auto_task_id;
 
 static void auto_rec_task(void *arg)
 {
     (void)arg;
-    int idle = 0;
-    uint32_t last_try = 0;
-    /* Pre-allocate while still in LiveView / before REC, not on the REC path. */
+    int lv_stable = 0;
+    int auto_in_rec = 0;
+    int rec_idle_ticks = 0;
+    int last_state = -1;
+    uint32_t last_rec_t = 0;
+
     while (!sync_alloc()) msleep(1000);
     while (1)
     {
-        if (!gp_auto_rec)
+        if (sync_manual || cal_busy)
         {
-            if (sync_active && sync_auto) gyro_sync_stop(NULL, 0);
-            idle = 0;
+            lv_stable = 0;
+            auto_in_rec = 0;
+            rec_idle_ticks = 0;
             msleep(100);
             continue;
         }
-        int v33 = 0, v05 = 0, v02 = 0, st = 0;
+
+        if (!auto_in_rec)
+        {
+            if (!gp_auto_rec || !lv || !is_movie_mode())
+            {
+                if (sync_active) gyro_disarm();
+                lv_stable = 0;
+                msleep(100);
+                continue;
+            }
+
+            if (!sync_active)
+            {
+                if (++lv_stable < 20)   /* ~1.0 s stable Movie LV before arming */
+                {
+                    msleep(50);
+                    continue;
+                }
+                int v33 = 0;
+                int ok33 = prop_read_int(PROP_MVR_REC_START, &v33);
+                if (!ok33 || v33 != 0)
+                {
+                    msleep(50);
+                    continue;
+                }
+                if (!gcs_mp4_before[0])
+                    (void)gcs_find_latest_mp4(gcs_mp4_before, sizeof(gcs_mp4_before));
+                last_state = -1;
+                last_rec_t = 0;
+                (void)gyro_arm(1);
+                msleep(50);
+                continue;
+            }
+
+            /* Armed & idle: poll single property every 50 ms, ZERO FIO. */
+            int v33 = 0;
+            int ok33 = prop_read_int(PROP_MVR_REC_START, &v33);
+            if (ok33 && v33 != 0)
+            {
+                uint32_t t = (uint32_t)(get_us_clock() - sync_t0);
+                gate_track_rec(1, 0);   /* confirm idle baseline right before REC */
+                gate_track_rec(1, v33);
+                if (sync_rec_n < SYNC_REC_MAX)
+                {
+                    struct sync_rec r = { t, 1, 0, 0, v33, 0, 0, 0 };
+                    sync_rec[sync_rec_n++] = r;
+                }
+                last_state = v33 >= 2 ? 2 : 1;
+                last_rec_t = t;
+                auto_in_rec = 1;
+                rec_idle_ticks = 0;
+                gate_track_clip();
+            }
+            else if (sync_imu_us_acc > 1800000000u)
+            {
+                /* Re-arm after 30 min idle so 32-bit t_us never wraps. */
+                gyro_disarm();
+                lv_stable = 20;
+            }
+            else if (ok33 && v33 == 0 && sync_mvrtc_n > SYNC_MVRTC_MAX / 2u && sync_mp4tc_n == 0)
+            {
+                /* Prevent Free-Run MVRTC from filling before REC starts. */
+                sync_mvrtc_n = 0;
+            }
+            msleep(50);
+            continue;
+        }
+
+        /* Active recording (auto_in_rec == 1). */
+        if (!lv || !is_movie_mode())
+        {
+            if (sync_active) gyro_disarm();
+            gyro_save_clip(1);
+            auto_in_rec = 0;
+            rec_idle_ticks = 0;
+            lv_stable = 0;
+            msleep(100);
+            continue;
+        }
+
+        int v33 = 0;
         int ok33 = prop_read_int(PROP_MVR_REC_START, &v33);
-        int ok05 = prop_read_int(PROP_REC_TIME, &v05);
-        int ok02 = prop_read_int(PROP_MVR_REC, &v02);
-        prop_read_int(PROP_SHOOTING_TYPE, &st);
-
-        int state = -1;
-        if (ok33) state = (v33 >= 2) ? 2 : (v33 == 1 ? 1 : 0);
-        else if (ok05) state = (v05 > 0) ? 2 : 0;
-        else if (ok02) state = (v02 != 0) ? 2 : 0;
-
-        if (state == 2 && !sync_active)
+        uint32_t t = (uint32_t)(get_us_clock() - sync_t0);
+        if (sync_active)
+            gate_track_rec(ok33, v33);
+        int state = ok33 ? (v33 >= 2 ? 2 : (v33 == 1 ? 1 : 0)) : last_state;
+        if (sync_active && (t - last_rec_t >= 100000u || state != last_state) && sync_rec_n < SYNC_REC_MAX)
         {
-            uint32_t now = (uint32_t)get_us_clock();
-            if ((uint32_t)(now - last_try) >= 1000000u)
-            {
-                last_try = now;
-                sync_auto = 1;
-                gyro_sync_start(NULL, 0);
-                if (!sync_active) sync_auto = 0;
-            }
-            idle = 0;
+            struct sync_rec r = { t, (uint8_t)ok33, 0, 0, v33, 0, 0, 0 };
+            sync_rec[sync_rec_n++] = r;
+            last_rec_t = t;
+            last_state = state;
         }
-        else if (sync_active && sync_auto && state == 0)   /* never end a manual log */
+
+        if (ok33 && v33 != 0)
         {
-            if (++idle >= 30)          /* ~1.5 s after REC stops: let Canon finalize MP4 */
-            {
-                sync_auto = 1;
-                gyro_sync_stop(NULL, 0);
-                sync_auto = 0;
-                idle = 0;
-            }
+            rec_idle_ticks = 0;
+            gate_track_clip();
         }
-        else
+        else if (ok33 && v33 == 0)
         {
-            idle = 0;
+            rec_idle_ticks++;
+            if (rec_idle_ticks == 5 && sync_active)
+            {
+                /* ~250 ms after stop: keeps full clip_end_us + 500 us readout tail. */
+                gyro_disarm();
+            }
+            if (rec_idle_ticks >= 25)
+            {
+                /* ~1.25 s after stop: MP4 is finalizing, safe to save & re-arm. */
+                if (sync_active) gyro_disarm();
+                gyro_save_clip(1);
+                auto_in_rec = 0;
+                rec_idle_ticks = 0;
+                lv_stable = 20;
+            }
         }
         msleep(50);
     }
@@ -2078,19 +2151,21 @@ static void auto_rec_task(void *arg)
 static unsigned int auto_rec_cbr(unsigned int ctx)
 {
     (void)ctx;
-    if (gp_auto_rec && !auto_task_id)
+    if (gp_auto_rec && lv && is_movie_mode() && !auto_task_id)
         auto_task_id = (void *)(uintptr_t)task_create("gyroauto", 0x1e, 0x4000,
                                                        (void *)auto_rec_task, (void *)0);
     return 0;
 }
 
-/* Calibration helpers (v1).  Gyro bias is captured for 10 s still and applied
- * immediately to the GCSV stream; accel pose capture appends one 2 s mean to
+/* Calibration helpers. Gyro bias is persisted via CONFIG_INT (and mirrored to
+ * ML/LOGS/GYRO_CAL.CFG). Accel pose capture appends one 2 s mean to
  * GYRO_ACCEL_CAL.CSV for the host 6-face fit. */
 static void gyro_cal_bias(void *priv, int delta)
 {
     (void)priv; (void)delta;
-    if (sync_active) { NotifyBox(2500, "Stop Gyro log first"); return; }
+    if (sync_manual && sync_active) { NotifyBox(2500, "Stop Gyro log first"); return; }
+    cal_busy = 1;
+    if (sync_active) gyro_disarm();
     NotifyBox(3000, "Keep camera still 10 s...");
     int32_t sx = 0, sy = 0, sz = 0;
     const int n = 2000;
@@ -2113,14 +2188,17 @@ static void gyro_cal_bias(void *priv, int delta)
         FIO_WriteFile(f, b, l);
         FIO_CloseFile(f);
     }
-    NotifyBox(4000, "Gyro bias: %d,%d,%d counts\nsaved GYRO_CAL.CFG",
+    cal_busy = 0;
+    NotifyBox(4000, "Gyro bias: %d,%d,%d counts\nsaved (persisted)",
               gyro_bias_x, gyro_bias_y, gyro_bias_z);
 }
 
 static void gyro_cal_accel_pose(void *priv, int delta)
 {
     (void)priv; (void)delta;
-    if (sync_active) { NotifyBox(2500, "Stop Gyro log first"); return; }
+    if (sync_manual && sync_active) { NotifyBox(2500, "Stop Gyro log first"); return; }
+    cal_busy = 1;
+    if (sync_active) gyro_disarm();
     const int n = 400;          /* 2 s at 5 ms */
     int32_t sx = 0, sy = 0, sz = 0;
     for (int i = 0; i < n; i++)
@@ -2141,6 +2219,7 @@ static void gyro_cal_accel_pose(void *priv, int delta)
         FIO_WriteFile(f, b, l);
         FIO_CloseFile(f);
     }
+    cal_busy = 0;
     NotifyBox(3500, "Accel pose %d saved: %d,%d,%d", pose, sx/n, sy/n, sz/n);
 }
 
@@ -2148,19 +2227,33 @@ static void gyro_cal_accel_pose(void *priv, int delta)
 
 static struct menu_entry gyro_menu[] = {
     {
+        .name = "Auto log on REC",
+        .priv = &gp_auto_rec,
+        .max = 1,
+        .choices = CHOICES("OFF", "ON"),
+        .help = "Arm gyro ring in Movie LV (0 FIO while REC) and auto-save .GCSV after stop.",
+    },
+    {
+        .name = "Save .SYNC debug log",
+        .priv = &gp_save_sync,
+        .max = 1,
+        .choices = CHOICES("On fail only", "Always"),
+        .help = "Save ML/LOGS/MVI_xxxx.SYNC diagnostics. Always saved if a clip falls back to RAW.",
+    },
+    {
         .name = "Gyro log: start (GCSV)",
         .select = gyro_sync_start,
-        .help = "Start synced IMU log (Gyroflow GCSV). Press REC, stop REC, then Gyro log: stop.",
+        .help = "Manual synced IMU log (overrides Auto log for this clip).",
     },
     {
         .name = "Gyro log: stop (save GCSV)",
         .select = gyro_sync_stop,
-        .help = "4K/Open Gate 25p, fixed shutter, one REC per log: MVI_xxxx.GCSV. Anything else: MVI_xxxx_RAW.GCSV + reason.",
+        .help = "4K/Open Gate 25p, fixed shutter, one REC per log: MVI_xxxx.GCSV. Else _RAW.GCSV + .SYNC.",
     },
     {
         .name = "Calibrate: gyro bias (still 10s)",
         .select = gyro_cal_bias,
-        .help = "Keep the camera still for 10 s; saves and applies gyro bias in counts.",
+        .help = "Keep the camera still for 10 s; saves and persists gyro bias in counts.",
     },
     {
         .name = "Calibrate: accel pose (2s)",
@@ -2177,7 +2270,7 @@ static unsigned int gyro_init(void)
     mp4tc_hook_install();   /* patch MP4W_AppendTimeCode + MVR_TimeCodeCountCBR once */
     /* No FIO in MODULE_INIT: the R8 sensor-driver boot race (SensorDriverState.c:2858)
      * is triggered even by a file-size probe.  Log files are written only from
-     * explicit menu actions. */
+     * explicit menu actions or after REC stops. */
     return 0;
 }
 
@@ -2196,8 +2289,12 @@ MODULE_CONFIGS_START()
     MODULE_CONFIG(gp_sync_sensor)
     MODULE_CONFIG(gp_sync_eis)
     MODULE_CONFIG(gp_auto_rec)
+    MODULE_CONFIG(gp_save_sync)
     MODULE_CONFIG(gp_anchor_shift)
     MODULE_CONFIG(gp_exposure_us)
+    MODULE_CONFIG(gyro_bias_x)
+    MODULE_CONFIG(gyro_bias_y)
+    MODULE_CONFIG(gyro_bias_z)
 MODULE_CONFIGS_END()
 
 MODULE_CBRS_START()

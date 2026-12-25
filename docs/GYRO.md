@@ -13,8 +13,9 @@ Labels: **[V]** verified on the camera, in clips or in the ROM; **[I]** inferred
 | 4K 25p, 3840x2160, all conditions below met | `MVI_xxxx.GCSV`, 1 kHz | Written as aligned, but the accuracy is **not proven** |
 | 24/30/50/60p, or any condition not met | `MVI_xxxx_RAW.GCSV`, up to 2 kHz | **No**; Gyroflow cannot use it as it is, because its rows are not evenly spaced |
 
-Every clip also gets `ML/LOGS/MVI_xxxx.SYNC`. When a clip stays RAW, the reason is on its `# RAWREASON`
-line.
+Every RAW fallback clip also gets `ML/LOGS/MVI_xxxx.SYNC` explaining why on its `# RAWREASON`
+line. Synced clips skip `.SYNC` by default for faster saving; set *Save .SYNC debug log* to
+*Always* to keep diagnostics for synced clips too.
 
 Verified on the camera:
 
@@ -31,26 +32,30 @@ Not verified: an aligned Open Gate file written by the camera itself.
 
 ## How to record
 
-1. Set *Movie Digital IS* to OFF. Use M and a fixed shutter; 25p if you want the aligned file.
-2. *Gyro > Gyro log: start (GCSV)*.
-3. REC, then stop. One clip per log, and keep it short: the buffer holds about 60 s, including the
-   time until you stop the log.
-4. *Gyro > Gyro log: stop (save GCSV)*.
+With **Auto log on REC: ON** (default):
 
-*Calibrate: gyro bias (still 10s)* measures the bias with the camera on a table. It is lost at power-off,
-so repeat it in each session. *Calibrate: accel pose (2s)* saves data for a fit on the computer.
+1. Set *Movie Digital IS* to OFF. Use M (or Tv) and a fixed shutter; 25p if you want the aligned file.
+2. Stay in Movie LiveView for ~1 s so the RAM ring buffers arm (zero SD card writes in standby or REC).
+3. Press REC, film (buffer holds ~90 s at 2 kHz / 500 us), then stop REC.
+4. About 1.5 s after stop, `MVI_xxxx.GCSV` is written next to the MP4 in the active `DCIM/xxxCANON/` folder.
 
-`gyro_probe.auto_rec = 1` in `ML/SETTINGS/gyroprb.cfg` starts and stops the log with REC. It can miss
-frame 0, so its files are always RAW.
+*Calibrate: gyro bias (still 10s)* measures the bias with the camera on a table and persists it in
+`ML/SETTINGS/gyroprb.cfg` (mirrored to `ML/LOGS/GYRO_CAL.CFG`). *Calibrate: accel pose (2s)* saves
+data for a fit on the computer.
+
+*Gyro log: start (GCSV)* / *stop (save GCSV)* still work as a manual override for one clip.
 
 Do not load `eislog.mo` together with `gyroprb.mo`: both hook the same Canon timers.
+
+*Note:* The always-armed Auto-REC lifecycle, 90 s RAM ring buffers, seqlock clock read and active
+DCIM folder lookup are verified with host unit tests (ASan/UBSan) and ARM build, not yet run on the camera.
 
 ## Conditions for the aligned file
 
 25.000 fps with a non-drop-frame timecode, 3840x2160 or 3840x2560, Digital IS OFF, fixed shutter, one manual
 REC, consecutive timecodes, the expected sensor events and gyro samples over the whole clip.
 
-Limits: clips must be in `DCIM/100CANON`; repeated REC in one log is not split.
+Limits: repeated REC in one manual log is not split (Auto log handles consecutive clips automatically).
 
 ## How the alignment works
 
