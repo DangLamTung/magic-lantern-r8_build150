@@ -103,21 +103,21 @@ static uint32_t lut_chunk_addr[LUT_MAX_CHUNKS];
 static uint32_t lut_chunk_size[LUT_MAX_CHUNKS];
 static int      lut_chunk_count;
 
+#include "../r8_common/r8_mem.h"
+#include "../r8_common/r8_strbuf.h"
+#include "../r8_common/r8_fio.h"
+
 /* ML's vsnprintf does not understand %u, and reopening the same FIO file twice
  * in a row fails, so messages are accumulated and flushed once per action. */
 static char lut_logbuf[1024];
+static struct r8_strbuf lut_sb = { lut_logbuf, (int)sizeof(lut_logbuf), 0, 0 };
 
 static void lut_log(const char *fmt, ...)
 {
     va_list ap;
-    int used, room;
-
     if (!lut_log_on) return;
-    used = (int)strlen(lut_logbuf);
-    room = (int)sizeof(lut_logbuf) - used - 1;
-    if (room <= 0) return;
     va_start(ap, fmt);
-    vsnprintf(lut_logbuf + used, room, fmt, ap);
+    r8_sb_vprintf(&lut_sb, fmt, ap);
     va_end(ap);
 }
 
@@ -125,9 +125,15 @@ static void lut_log_flush(void)
 {
     FILE *f;
     if (!lut_log_on) return;
-    if (!lut_logbuf[0]) return;
-    f = FIO_OpenFile(LUT_LOG, O_WRONLY | O_APPEND | O_CREAT);
-    if (!f) f = FIO_CreateFile(LUT_LOG);
+    if (lut_sb.len <= 0) return;
+    f = FIO_CreateFileOrAppend(LUT_LOG);
+    if (f)
+    {
+        FIO_WriteFile(f, lut_sb.buf, lut_sb.len);
+        FIO_CloseFile(f);
+    }
+    r8_sb_init(&lut_sb, lut_logbuf, (int)sizeof(lut_logbuf));
+}
     if (f)
     {
         FIO_WriteFile(f, lut_logbuf, (uint32_t)strlen(lut_logbuf));
@@ -303,7 +309,7 @@ static int lut_load_file(const lut_file_t *fi)
         lut_log("lvlut: short read on header\n");
         return -1;
     }
-    if (FIO_ReadFile(f, lut_new, (int)fi->payload) != (int)fi->payload)
+    if (r8_fio_read_chunked(f, lut_new, fi->payload) != (int)fi->payload)
     {
         FIO_CloseFile(f);
         lut_log("lvlut: short read on payload\n");
@@ -659,7 +665,7 @@ static void lut_convert_priv(void *priv, int delta)
         return;
     }
     f = FIO_CreateFile(LUT_FILE_CVT);
-    ok = f && FIO_WriteFile(f, lut_new, payload) == (int)payload;
+    ok = f && r8_fio_write_chunked(f, lut_new, payload) == (int)payload;
     if (f) FIO_CloseFile(f);
     free(lut_new); free(lut_old);
     lut_new = lut_old = NULL;
@@ -908,10 +914,12 @@ static void lut_tone_revert_priv(void *priv, int delta)
         tone_backup = NULL;
         lut_log("lvlut: tone revert: memory no longer ours at 0x%08X, skipped\n",
                 (unsigned)tone_addr_live);
+        lut_log_flush();
         NotifyBox(4000, "Tone curve was replaced by the camera - not reverted");
         return;
     }
     memcpy((void *)(uintptr_t)tone_addr_live, tone_backup, TONE_BYTES);
+    dcache_clean_multicore(tone_addr_live, TONE_BYTES);
     free(tone_backup);
     tone_backup = NULL;
     lut_log("lvlut: tone curve reverted at 0x%08X\n", (unsigned)tone_addr_live);
@@ -1079,11 +1087,7 @@ static unsigned int lut_init(void)
     lut_boot_work_pending = 1;
     lut_boot_ticks = 0;
 
-    /* QEMU regression hook. The deferred path above runs from CBR_SECONDS_CLOCK,
-     * which does not tick in the headless harness, so scripts/test_lvlut.sh could
-     * never see any work done. When a .RUN test flag is present, do the same job
-     * right here: those files are never shipped on a real card, they exist only
-     * in the regression staging directory. */
+#ifdef LVLUT_QEMU_TEST
     if (FIO_GetFileSize("ML/SETTINGS/LVLUT_CUBE.RUN", &sz) == 0)
     {
         lut_apply_cube_priv(0, 0);
@@ -1094,6 +1098,9 @@ static unsigned int lut_init(void)
         lut_apply_priv(0, 0);
         lut_boot_work_pending = 0;
     }
+#else
+    (void)sz;
+#endif
     return 0;
 }
 
@@ -1101,7 +1108,13 @@ static void lut_tone_revert_priv(void *priv, int delta);
 
 static unsigned int lut_deinit(void)
 {
-    if (lut_applied) lut_revert_priv(0, 0);
+    if (!RECORDING)
+    {
+        if (lut_applied) lut_revert_priv(0, 0);
+        if (tone_backup) lut_tone_revert_priv(0, 0);
+    }
+    if (lut_new) { free(lut_new); lut_new = NULL; }
+    if (lut_old) { free(lut_old); lut_old = NULL; }
     return 0;
 }
 

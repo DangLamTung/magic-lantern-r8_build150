@@ -197,9 +197,9 @@ void fsg_draw_wb(const fs_wb_t *w)
 
         fsg_text(ix, y, FSG_T_SMALL, FSG_AMBER, FSG_PANEL, "FUJI RECIPE OFFSET");
         y += 20;
-        snprintf(buf, sizeof buf, "R %+d", w->r);
+        snprintf(buf, sizeof buf, (w->r > 0) ? "R +%d" : "R %d", w->r);
         fsg_text(ix, y, FSG_T_LARGE, FSG_AMBER, FSG_PANEL, "%s", buf);
-        snprintf(buf, sizeof buf, "B %+d", w->b);
+        snprintf(buf, sizeof buf, (w->b > 0) ? "B +%d" : "B %d", w->b);
         fsg_text(ix + 116, y, FSG_T_LARGE, FSG_AMBER, FSG_PANEL, "%s", buf);
         y += 38;
 
@@ -208,9 +208,9 @@ void fsg_draw_wb(const fs_wb_t *w)
 
         fsg_text(ix, y, FSG_T_SMALL, FSG_GREY, FSG_PANEL, "STOCK BASE (B/A, G/M)");
         y += 20;
-        snprintf(buf, sizeof buf, "B/A %+d", w->stock_ba);
+        snprintf(buf, sizeof buf, (w->stock_ba > 0) ? "B/A +%d" : "B/A %d", w->stock_ba);
         fsg_text(ix, y, FSG_T_MED, FSG_GREY, FSG_PANEL, "%s", buf);
-        snprintf(buf, sizeof buf, "G/M %+d", w->stock_gm);
+        snprintf(buf, sizeof buf, (w->stock_gm > 0) ? "G/M +%d" : "G/M %d", w->stock_gm);
         fsg_text(ix + 116, y, FSG_T_MED, FSG_GREY, FSG_PANEL, "%s", buf);
         y += 32;
 
@@ -219,14 +219,14 @@ void fsg_draw_wb(const fs_wb_t *w)
 
         fsg_text(ix, y, FSG_T_SMALL, FSG_WHITE, FSG_PANEL, "CAMERA TOTAL (PROP_WBS)");
         y += 20;
-        snprintf(buf, sizeof buf, "B/A %+d", abs_ba);
+        snprintf(buf, sizeof buf, (abs_ba > 0) ? "B/A +%d" : "B/A %d", abs_ba);
         fsg_text(ix, y, FSG_T_MED, FSG_WHITE, FSG_PANEL, "%s", buf);
-        snprintf(buf, sizeof buf, "G/M %+d", abs_gm);
+        snprintf(buf, sizeof buf, (abs_gm > 0) ? "G/M +%d" : "G/M %d", abs_gm);
         fsg_text(ix + 116, y, FSG_T_MED, FSG_WHITE, FSG_PANEL, "%s", buf);
         y += 28;
 
         fsg_text(ix, y, FSG_T_SMALL, FSG_GREY_DIM, FSG_PANEL, "THERMAL SHIFT");
-        snprintf(buf, sizeof buf, "%+d MIRED", abs_ba * 5);
+        snprintf(buf, sizeof buf, (abs_ba > 0) ? "+%d MIRED" : "%d MIRED", abs_ba * 5);
         fsg_text(ix + iw - (int)strlen(buf) * 8, y, FSG_T_SMALL,
                  FSG_GREY, FSG_PANEL, "%s", buf);
         y += 32;

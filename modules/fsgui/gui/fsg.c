@@ -856,7 +856,9 @@ void fsg_draw_shelf(const fsg_shelf_t *s)
     fsg_text(mx + 8, y + 26, FSG_T_SMALL, FSG_WHITE, FSG_BG_DEEP, "WB   %dK",
              s->stock.kelvin);
     fsg_text(mx + 8, y + 44, FSG_T_SMALL, FSG_WHITE, FSG_BG_DEEP,
-             "G/M  %+d   SAT %+d", s->stock.wbs_gm, s->stock.saturation);
+             "G/M  %s%d   SAT %s%d",
+             s->stock.wbs_gm > 0 ? "+" : "", s->stock.wbs_gm,
+             s->stock.saturation > 0 ? "+" : "", s->stock.saturation);
     fsg_text(mx + 8, y + 64, FSG_T_SMALL, FSG_GREY, FSG_BG_DEEP, "%s",
              s->stock.soup ? s->stock.soup : "Standard C-41");
     y += 98;

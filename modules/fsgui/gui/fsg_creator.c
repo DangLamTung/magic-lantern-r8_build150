@@ -474,7 +474,7 @@ void fsg_draw_creator_wheel(const fs_creator_t *c, int offset_q16)
         int v = (c->field == 0) ? c->sat[c->sel]
               : (c->field == 1) ? c->rot[c->sel] : c->lum[c->sel];
         int vw;
-        snprintf(num, sizeof num, (c->field == 1) ? "%+d" : "%d", v);
+        snprintf(num, sizeof num, (c->field == 1 && v > 0) ? "+%d" : "%d", v);
         vw = (int)strlen(num) * 16;
         fsg_text(cx - vw / 2, cy + 4, FSG_T_LARGE, FSG_AMBER, FSG_BG_DEEP, "%s", num);
     }
@@ -663,7 +663,7 @@ void fsg_draw_creator(const fs_creator_t *c)
 
             fsg_text(ix, y, FSG_T_SMALL, on ? FSG_AMBER : FSG_GREY,
                      FSG_PANEL, "%s", label[t]);
-            snprintf(value, sizeof value, (fld == 1) ? "%+d DEG" : "%d%%", v);
+            snprintf(value, sizeof value, (fld == 1) ? ((v > 0) ? "+%d DEG" : "%d DEG") : "%d%%", v);
             fsg_text(ix + iw - (int)strlen(value) * 8, y, FSG_T_SMALL,
                      on ? FSG_WHITE : FSG_GREY, FSG_PANEL, "%s", value);
 
@@ -821,7 +821,7 @@ void fsg_draw_tone(const fs_creator_t *c)
         /* Shadow block */
         fsg_text(ix, y, FSG_T_SMALL, c->field == 0 ? FSG_AMBER : FSG_GREY,
                  FSG_PANEL, "SHADOW (TOE)");
-        snprintf(value, sizeof value, "%+d", c->shadow);
+        snprintf(value, sizeof value, (c->shadow > 0) ? "+%d" : "%d", c->shadow);
         fsg_text(ix, y + 18, FSG_T_LARGE,
                  c->field == 0 ? FSG_AMBER : FSG_GREY_DIM, FSG_PANEL, "%s", value);
         bar_bipolar(ix, y + 50, iw, 16, c->shadow, -60, 60, 0,
@@ -831,7 +831,7 @@ void fsg_draw_tone(const fs_creator_t *c)
         /* Highlight block */
         fsg_text(ix, y, FSG_T_SMALL, c->field == 1 ? FSG_AMBER : FSG_GREY,
                  FSG_PANEL, "HIGHLIGHT (SHOULDER)");
-        snprintf(value, sizeof value, "%+d", c->highlight);
+        snprintf(value, sizeof value, (c->highlight > 0) ? "+%d" : "%d", c->highlight);
         fsg_text(ix, y + 18, FSG_T_LARGE,
                  c->field == 1 ? FSG_AMBER : FSG_GREY_DIM, FSG_PANEL, "%s", value);
         bar_bipolar(ix, y + 50, iw, 16, c->highlight, -60, 60, 0,

@@ -26,8 +26,6 @@ static CONFIG_INT("batt_v.enabled", batt_v_enabled, 1);
 static CONFIG_INT("batt_v.pos", batt_v_pos, 0);       /* 0=TR 1=TL 2=BR 3=BL */
 static CONFIG_INT("batt_v.raw", batt_v_show_raw, 0);
 
-static volatile int batt_logged = 0;
-
 static int batt_pct(void)
 {
     if (r8_batt_rpt_len >= 8)
@@ -38,32 +36,10 @@ static int batt_pct(void)
     return -1;
 }
 
-static int batt_health(void)
-{
-    if (r8_batt_rpt_len >= 8)
-        return (int)((r8_batt_rpt[1] >> 8) & 0xFFu);
-    return -1;
-}
-
-static void batt_v_dump_log(void)
-{
-    char b[256];
-    int n = snprintf(b, sizeof(b),
-        "pct=%d health=%d bars=%d chk=0x%x rpt_len=%d\nrpt=%x %x %x %x %x %x %x %x\n",
-        batt_pct(), batt_health(), (int)battery_level_bars,
-        (unsigned)r8_batt_check, (int)r8_batt_rpt_len,
-        (unsigned)r8_batt_rpt[0], (unsigned)r8_batt_rpt[1], (unsigned)r8_batt_rpt[2], (unsigned)r8_batt_rpt[3],
-        (unsigned)r8_batt_rpt[4], (unsigned)r8_batt_rpt[5], (unsigned)r8_batt_rpt[6], (unsigned)r8_batt_rpt[7]);
-    FILE *f = FIO_CreateFile("ML/BATT_V.LOG");
-    if (f) { FIO_WriteFile(f, b, n); FIO_CloseFile(f); }
-}
-
 static unsigned int batt_v_draw_cbr(unsigned int ctx)
 {
     (void)ctx;
-    /* Do not write ML/BATT_V.LOG from LiveView draw CBR: synchronous FAT32
-     * writes while lv==1 (50 fps) starve Prima::SensorDriverState INT-10h. */
-    if (!batt_v_enabled || gui_menu_shown())
+    if (!batt_v_enabled || !DISPLAY_IS_ON || gui_menu_shown())
         return 0;
 
     int pct = batt_pct();
@@ -87,16 +63,17 @@ static unsigned int batt_v_draw_cbr(unsigned int ctx)
 
     if (batt_v_show_raw)
     {
-        bmp_printf(fnt, x - 110, y, "%d%% B:%d R1:%x",
+        int rx = (batt_v_pos == 1 || batt_v_pos == 3) ? x : MAX(x - 110, 4);
+        bmp_printf(fnt, rx, y, "%d%% B:%d R1:%x  ",
                    pct, bars, (unsigned)r8_batt_rpt[1]);
     }
     else if (pct >= 0)
     {
-        bmp_printf(fnt, x, y, " %d%% ", pct);
+        bmp_printf(fnt, x, y, " %d%%  ", pct);
     }
     else
     {
-        bmp_printf(fnt, x, y, " B:%d ", bars);
+        bmp_printf(fnt, x, y, " B:%d  ", bars);
     }
     return 0;
 }

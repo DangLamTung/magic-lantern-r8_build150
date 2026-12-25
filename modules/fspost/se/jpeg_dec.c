@@ -626,6 +626,12 @@ static se_err jd_run(const uint8_t *d, size_t len,
     rc = jd_parse(d, len, s, &scan, 0);
     if (rc != SE_OK) return rc;
     if (!s->w || !s->h) return SE_E_CORRUPT;
+    if (s->ncomp < 1 || s->c[0].hs != s->hmax || s->c[0].vs != s->vmax)
+        return SE_E_UNSUPPORTED;
+    for (i = 0; i < s->ncomp; i++) {
+        if (!s->dc[s->c[i].td].present || !s->ac[s->c[i].ta].present)
+            return SE_E_CORRUPT;
+    }
 
     /*
      * The MCU grid is a property of the coded stream, so it is counted in
@@ -663,6 +669,7 @@ static se_err jd_run(const uint8_t *d, size_t len,
         bits.read      = rd;
         bits.rctx      = rctx;
         bits.next_off  = (uint32_t)scan;
+        if (total < (uint32_t)scan) return SE_E_CORRUPT;
         bits.remaining = total - (uint32_t)scan;
         bits.p   = bits.win;
         bits.len = bits.pos = 0;

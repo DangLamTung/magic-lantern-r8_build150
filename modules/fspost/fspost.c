@@ -21,6 +21,9 @@
 #include "jpeg_dec.h"
 #include "jpeg_enc.h"
 #include "look.h"
+#include "../r8_common/r8_mem.h"
+#include "../r8_common/r8_strbuf.h"
+#include "../r8_common/r8_fio.h"
 
 /* Aspect presets:
  * 0=3:2 (full), 1=65:24 XPan, 2=2.39:1 Cine, 3=2.00:1 Univ,
@@ -410,85 +413,33 @@ done:
 
 static const char *fp_dcim_dir(void)
 {
-    static const char *cands[] = { "B:/DCIM/100CANON", "A:/DCIM/100CANON" };
-    struct fio_file *file = alloc_fio_file();
-    int i;
-    if (!file) return cands[0];
-    for (i = 0; i < 2; i++)
-    {
-        struct fio_dirent *d = FIO_FindFirstEx(cands[i], file);
-        if (!IS_ERROR(d))
-        {
-            FIO_FindClose(d);
-            free(file);
-            return cands[i];
-        }
-    }
-    free(file);
-    return cands[0];
+    static char cached_dir[64];
+    r8_dcim_latest_dir(cached_dir, (int)sizeof(cached_dir));
+    return cached_dir;
 }
 
-/* Find lexicographically newest IMG_*.JPG inside DCIM/100CANON */
+/* Find newest JPG inside dir (handles 101CANON+, _MG_*, custom prefixes, rollover). */
 static int fp_find_latest_jpg(const char *dir, char *out_name, size_t cap)
 {
-    struct fio_file *file = alloc_fio_file();
-    char best[32] = "";
-
-    if (!file) return -1;
-    struct fio_dirent *dirent = FIO_FindFirstEx(dir, file);
-    if (!IS_ERROR(dirent))
-    {
-        do
-        {
-            struct file_info fi = convert_fio_file_info(file);
-            if (fi.mode & ATTR_DIRECTORY) continue;
-            const char *n = fi.name;
-            size_t len = strlen(n);
-            if (len >= 8 && len < sizeof(best) &&
-                (n[0] == 'I' || n[0] == 'i') &&
-                (n[1] == 'M' || n[1] == 'm') &&
-                (n[2] == 'G' || n[2] == 'g') &&
-                (n[len - 4] == '.') &&
-                (n[len - 3] == 'J' || n[len - 3] == 'j') &&
-                (n[len - 2] == 'P' || n[len - 2] == 'p') &&
-                (n[len - 1] == 'G' || n[len - 1] == 'g'))
-            {
-                if (strcmp(n, best) > 0)
-                {
-                    strncpy(best, n, sizeof(best) - 1);
-                    best[sizeof(best) - 1] = '\0';
-                }
-            }
-        }
-        while (FIO_FindNextEx(dirent, file) == 0);
-        FIO_FindClose(dirent);
-    }
-    free(file);
-
-    if (!best[0]) return -2;
-    strncpy(out_name, best, cap - 1);
-    out_name[cap - 1] = '\0';
+    if (!r8_find_latest_dcim_file(dir, ".JPG", out_name, (int)cap))
+        return -2;
     return 0;
 }
 
 static char fp_logbuf[1024];
+static struct r8_strbuf fp_sb = { fp_logbuf, (int)sizeof(fp_logbuf), 0, 0 };
 
 static void fp_log_line(const char *msg)
 {
-    size_t used = strlen(fp_logbuf);
-    size_t need = strlen(msg) + 2;
     FILE *f;
-
-    if (used + need < sizeof(fp_logbuf))
-    {
-        memcpy(fp_logbuf + used, msg, strlen(msg));
-        used += strlen(msg);
-        fp_logbuf[used++] = '\n';
-        fp_logbuf[used] = '\0';
-    }
+    uint32_t fl = cli();
+    r8_sb_printf(&fp_sb, "%s\n", msg ? msg : "");
+    sei(fl);
+    /* Never write to SD during active REC or LiveView. */
+    if (RECORDING || (lv && !fp_lvrun)) return;
     f = FIO_CreateFile("ML/LOGS/FSPOST.LOG");
     if (!f) return;
-    FIO_WriteFile(f, fp_logbuf, (int)strlen(fp_logbuf));
+    FIO_WriteFile(f, fp_sb.buf, fp_sb.len);
     FIO_CloseFile(f);
 }
 
@@ -552,14 +503,23 @@ static void fp_sel_run(void *priv, int delta)
      * LiveView streaming the background task is starved by Canon's real-time
      * tasks (measured: minutes instead of seconds) and the SD I/O also risks the
      * INT-10h assert, so refuse and say how to proceed. */
-    if (lv)
+    if (RECORDING)
     {
-        fp_log_line("select refused: LiveView is streaming - turn LV off first");
-        NotifyBox(3500, "Tat LiveView roi chay lai\n\nLV chiem CPU -> cham nhieu lan\nva de INT-10h");
+        NotifyBox(2500, "Stop recording before running Post-Shot");
         return;
     }
-    fp_busy = 1;                 /* claim before the task exists */
-    void *t = (void *)(uintptr_t)task_create("fspost_run", 0x1e, 0x2000, fp_worker_task, (void *)0);
+    if (lv)
+    {
+        NotifyBox(3500, "Exit LiveView first\n(avoids CPU contention and INT-10h)");
+        return;
+    }
+    {
+        uint32_t fl = cli();
+        if (fp_busy) { sei(fl); NotifyBox(2000, "Post-Shot: already busy"); return; }
+        fp_busy = 1;
+        sei(fl);
+    }
+    void *t = (void *)(uintptr_t)task_create("fspost_run", 0x1e, 0x4000, fp_worker_task, (void *)0);
     if (!t)
     {
         /* Fallback: run in the menu callback. The menu is already closing, so
@@ -640,28 +600,15 @@ static unsigned int fp_shoot_cbr(unsigned int ctx)
      * recording always defers, and LV above 30 fps defers unless explicitly
      * allowed. The pending flag stays set, so the job still runs at the next
      * safe moment instead of being lost. */
+    /* No shot since the last pass -> nothing to look for, ZERO SD access. */
+    if (!fp_shot_pending) return 0;
     if (RECORDING || (lv && !fp_lvrun))
     {
-        /* The 5 s wait for the JPG below must start when the job may run, not at
-         * the shutter press, or every deferred shot times out unprocessed. */
+        /* Keep pending set and reset timeout window until safe. */
         fp_shot_ms = now;
-    }
-    if (RECORDING)
-    {
-        if (!fp_logged_defer) { fp_log_line("auto shot deferred: RECORDING"); fp_logged_defer = 1; }
+        fp_logged_defer = 1;
         return 0;
     }
-    if (lv && !fp_lvrun)
-    {
-        if (!fp_logged_defer)
-        {
-            fp_log_line("auto shot deferred: LiveView is streaming (file job, no LV work)");
-            fp_logged_defer = 1;
-        }
-        return 0;                       /* pending stays set; retried when LV stops */
-    }
-    /* No shot since the last pass -> nothing to look for, no SD access at all. */
-    if (!fp_shot_pending) return 0;
     if (now - last_poll_ms < 400u) return 0;
     last_poll_ms = now;
     /* Do NOT clear the flag yet: the JPG may not be on the card when the shutter
@@ -766,22 +713,16 @@ static uint32_t fp_cpuid_midr(void)
 
 static unsigned int fspost_init(void)
 {
+    /* ZERO task_create() and ZERO FIO in MODULE_INIT.
+     * Buffer MIDR in RAM only; baseline DCIM scan runs on first safe idle tick. */
+    r8_sb_init(&fp_sb, fp_logbuf, (int)sizeof(fp_logbuf));
     {
         uint32_t m = fp_cpuid_midr();
-        char b[96];
-        snprintf(b, sizeof(b), "cpuid midr=%08X imp=%02X var=%X part=%03X rev=%X",
-                 (unsigned)m, (unsigned)((m >> 24) & 0xFFu), (unsigned)((m >> 20) & 0xFu),
-                 (unsigned)((m >> 4) & 0xFFFu), (unsigned)(m & 0xFu));
-        fp_log_line(b);
+        r8_sb_printf(&fp_sb, "cpuid midr=%08X imp=%02X var=%X part=%03X rev=%X\n",
+                     (unsigned)m, (unsigned)((m >> 24) & 0xFFu), (unsigned)((m >> 20) & 0xFu),
+                     (unsigned)((m >> 4) & 0xFFFu), (unsigned)(m & 0xFu));
     }
-    /* ZERO task_create() in MODULE_INIT; never touch SD when LV is already up! */
-    if (!lv)
-    {
-        const char *dir = fp_dcim_dir();
-        if (fp_find_latest_jpg(dir, fp_last_seen, sizeof(fp_last_seen)) == 0)
-            fp_seen_init = 1;      /* baseline: old shots are not reprocessed (N10) */
-        fp_selftest();
-    }
+    fp_seen_init = 0;
     menu_add("Film", fspost_menu, COUNT(fspost_menu));
     return 0;
 }

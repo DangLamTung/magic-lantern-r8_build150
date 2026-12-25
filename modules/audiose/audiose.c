@@ -572,7 +572,14 @@ static int audiose_load_to(const char *path, void **pbuf, uint32_t *plen)
     }
     audiose_disarm_locked();
     audiose_armed_ok = 0;
-    if (*pbuf) { fio_free(*pbuf); *pbuf = 0; *plen = 0; }
+    if (*pbuf)
+    {
+        /* Let any in-flight speaker DMA finish before freeing DMA-referenced PCM. */
+        msleep(40);
+        fio_free(*pbuf);
+        *pbuf = 0;
+        *plen = 0;
+    }
     *pbuf = fio_malloc(len);
     if (!*pbuf)
     {
@@ -643,7 +650,7 @@ static int audiose_arm_from_locked(void *buf, uint32_t len);
 static int audiose_arm_from(void *buf, uint32_t len)
 {
     int rc;
-    if (!audiose_lock_take()) return audiose_arm_from_locked(buf, len);
+    if (!audiose_lock_take()) return -6; /* never run unlocked on timeout */
     rc = audiose_arm_from_locked(buf, len);
     audiose_lock_give();
     return rc;
@@ -685,16 +692,24 @@ static int audiose_arm_from_locked(void *buf, uint32_t len)
      * buffer alive until the next disarm. */
     if ((work_ptr & ~0x40000000u) >= 0x100000u && work_sz >= 1024u && dma_len <= work_sz)
     {
-        if (!work_stock && (work_stock = malloc(work_sz)))
+        if (!work_stock)
         {
-            memcpy(work_stock, (void *)work_ptr, work_sz);
-            work_stock_ptr = work_ptr;
-            work_stock_len = work_sz;
+            work_stock = malloc(work_sz);
+            if (work_stock)
+            {
+                memcpy(work_stock, (void *)work_ptr, work_sz);
+                work_stock_ptr = work_ptr;
+                work_stock_len = work_sz;
+            }
         }
-        memcpy((void *)work_ptr, buf, dma_len);
-        work_dirty = 1;
-        AUDIOSE_FLUSH((void *)work_ptr, dma_len);
-        dma_ptr = work_ptr;
+        /* Only overwrite Canon's work buffer when we have a backup to restore. */
+        if (work_stock)
+        {
+            memcpy((void *)work_ptr, buf, dma_len);
+            work_dirty = 1;
+            AUDIOSE_FLUSH((void *)work_ptr, dma_len);
+            dma_ptr = work_ptr;
+        }
     }
 
     if (audiose_slot_idx == AUDIOSE_SLOT_ALL_IDX)
@@ -714,7 +729,7 @@ static int audiose_arm_from_locked(void *buf, uint32_t len)
 
 static void audiose_disarm(void)
 {
-    if (!audiose_lock_take()) { audiose_disarm_locked(); return; }
+    if (!audiose_lock_take()) return; /* never run unlocked on timeout */
     audiose_disarm_locked();
     audiose_lock_give();
 }
@@ -1202,25 +1217,15 @@ static MENU_UPDATE_FUNC(audiose_pick_update)
     }
 }
 
-static void audiose_play_retry(const char *path, void **pbuf, uint32_t *plen, int *loaded)
-{
-    int rc = audiose_load_to(path, pbuf, plen);
-    if (loaded) *loaded = (rc == 0);
-    if (rc)
-        NotifyBox(2000, "AudioSE: %s\n(khong doc duoc, rc=%d)", path, rc);
-    else
-        NotifyBox(1500, "AudioSE: %d ms\n%.24s", (int)(*plen / 2 / 24), path);
-}
-
 static void audiose_preview_startup(void *priv, int delta)
 {
     (void)priv; (void)delta;
     if (!(chime_buf && chime_len) ||
         strcmp(audiose_startup_path(), audiose_chime_loaded_path) != 0)
     {
-        if (lv) { NotifyBox(2500, "Dang LiveView: tat LV roi Preview\n(tranh INT-10h)"); return; }
+        if (lv) { NotifyBox(2500, "Exit LiveView before Preview\n(avoids INT-10h)"); return; }
         if (audiose_load_chime() != 0)
-        { NotifyBox(2000, "AudioSE: khong doc duoc startup clip"); return; }
+        { NotifyBox(2000, "AudioSE: cannot read startup clip"); return; }
     }
     audiose_play_from(audiose_slot_value(), chime_buf, chime_len);
     NotifyBox(1200, "AudioSE: startup %d ms", (int)(chime_len / 2 / 24));
@@ -1231,8 +1236,8 @@ static void audiose_preview_shutter(void *priv, int delta)
     (void)priv; (void)delta;
     if (!audiose_clip_is_current())
     {
-        if (lv) { NotifyBox(2500, "Dang LiveView: tat LV roi Preview\n(tranh INT-10h)"); return; }
-        if (audiose_load_clip() != 0) { NotifyBox(2000, "AudioSE: khong doc duoc clip"); return; }
+        if (lv) { NotifyBox(2500, "Exit LiveView before Preview\n(avoids INT-10h)"); return; }
+        if (audiose_load_clip() != 0) { NotifyBox(2000, "AudioSE: cannot read clip"); return; }
     }
     audiose_play(audiose_slot_value());
     NotifyBox(1200, "AudioSE: shutter %d ms", (int)(pcm_len / 2 / 24));
@@ -1245,7 +1250,7 @@ static void audiose_preview_half(void *priv, int delta)
     if (!(half_loaded && half_buf && half_len) ||
         strcmp(hp, audiose_half_loaded_path) != 0)
     {
-        if (lv) { NotifyBox(2500, "Dang LiveView: tat LV roi Preview\n(tranh INT-10h)"); return; }
+        if (lv) { NotifyBox(2500, "Exit LiveView before Preview\n(avoids INT-10h)"); return; }
         if (audiose_load_to(hp, &half_buf, &half_len) == 0)
         {
             half_loaded = 1;
@@ -1255,11 +1260,11 @@ static void audiose_preview_half(void *priv, int delta)
     if (half_loaded && half_buf && half_len)
     {
         audiose_play_from(audiose_slot_value(), half_buf, half_len);
-        NotifyBox(1500, "AudioSE: half %.24s", hp);
+        NotifyBox(1500, "AudioSE: half %s", hp);
     }
     else
     {
-        NotifyBox(2000, "AudioSE: %s\n(khong doc duoc)", hp);
+        NotifyBox(2000, "AudioSE: %s\n(read failed)", hp);
     }
 }
 
@@ -1362,80 +1367,23 @@ static unsigned int audiose_init(void)
      *               LiveView not streaming yet, so no INT-10h deadline to miss).
      *   tick 1..  : arm the shutter clip (SD I/O only while !lv).
      */
-    /* Lock first: everything below may play/arm audio. */
+    /* Lock first, then fallback labels only. ZERO SD I/O in MODULE_INIT;
+     * clip scanning & WAV preloading are deferred to CBR_SECONDS_CLOCK when !lv && !RECORDING. */
     audiose_lock_init();
-
-    /* Fallback labels first (no SD I/O), then the real scan only when it is safe. */
     audiose_init_fallback_choices();
-    if (!lv || audiose_startup_lv) audiose_scan_clips();
-
-    aud_selftest_at_init();
-    /* Only do boot-time SD WAV reads when LiveView is NOT streaming yet (!lv).
-     * When module_load_all() runs after LV 50fps has started, synchronous FAT32
-     * I/O here stalls Canon's INT-10h pipeline (SensorDriverState.c:2858).
-     * The chime is only READ here; it is played from the first tick so the cfg
-     * (audiose_startup) has been parsed by then. */
     audiose_boot_phase = 0;
     audiose_have_startup = 0;
     audiose_startup_tries = 0;
-    if (!lv || audiose_startup_lv)
-    {
-        uint32_t ssz = 0;
-        const char *sp = audiose_startup_path();
-        if (FIO_GetFileSize(sp, &ssz) == 0 && ssz > 44)
-        {
-            int lrc = audiose_load_chime();
-            if (lrc == 0)
-            {
-                audiose_have_startup = 1;
-                audiose_log_startup("loaded", lrc, (int)ssz, 0);
-            }
-            else
-            {
-                audiose_log_startup("load_fail", lrc, (int)ssz, 0);
-            }
-        }
-        else
-        {
-            audiose_log_startup("no_file", 0, (int)ssz, 0);
-        }
-
-        /* Half-shutter clip: preload its own PCM when it is a different file,
-         * so the AF path never touches the SD card. */
-        if (audiose_halfshutter)
-        {
-            const char *hp = audiose_half_path();
-            if (strcmp(hp, audiose_clip_path()) != 0 &&
-                audiose_load_to(hp, &half_buf, &half_len) == 0)
-            {
-                half_loaded = 1;
-                snprintf(audiose_half_loaded_path, sizeof(audiose_half_loaded_path), "%s", hp);
-            }
-        }
-
-        /* Always preload & arm the shutter clip while the SD is safe: it must not
-         * depend on whether a chime exists, otherwise a shutter press plays the
-         * chime (they no longer share a buffer, but the slots must be armed). */
-        if (audiose_enabled)
-        {
-            if (audiose_load_clip() == 0) audiose_armed_ok = (audiose_arm() == 0);
-        }
-    }
-    else
-    {
-        /* LiveView already streaming at module load: SD reads are unsafe, so the
-         * chime is skipped (the clip is armed later from a tick when !lv). */
-        audiose_log_startup("deferred_lv", 0, 0, 0);
-    }
     menu_add("Audio", audiose_menu, COUNT(audiose_menu));
     return 0;
 }
 
 static unsigned int audiose_deinit(void)
 {
-    /* Give the stock pointer/length back to Canon before releasing our buffer,
-     * otherwise a later shutter press would DMA from freed RAM. */
+    /* Give the stock pointer/length back to Canon and wait for in-flight DMA
+     * before releasing our buffers. */
     audiose_disarm();
+    msleep(50);
     if (pcm_buf)  { fio_free(pcm_buf);  pcm_buf = 0;  pcm_len = 0; }
     if (half_buf)  { fio_free(half_buf);  half_buf = 0;  half_len = 0;  half_loaded = 0; }
     if (chime_buf) { fio_free(chime_buf); chime_buf = 0; chime_len = 0; }

@@ -257,9 +257,22 @@ static void fsgui_load_rec(int idx, const char *bin_name)
     fsg_recs[idx].name[0] = '\0';
     fsg_recs[idx].brand[0] = '\0';
 
+#include "../r8_common/r8_mem.h"
+#include "../r8_common/r8_strbuf.h"
+#include "../r8_common/r8_fio.h"
+
+static inline const char *fsg_sgn(int v) { return (v > 0) ? "+" : ""; }
+
+/* Replace .BIN with .REC without using Canon-unsupported %.*s. */
     if (n < 5 || n > sizeof(path) - 8) return;
-    /* replace .BIN with .REC */
-    snprintf(path, sizeof(path), "%s%.*s.REC", FSGUI_FILM_DIR, (int)(n - 4), bin_name);
+    {
+        char stem[64];
+        size_t sl = n - 4;
+        if (sl >= sizeof(stem)) sl = sizeof(stem) - 1;
+        memcpy(stem, bin_name, sl);
+        stem[sl] = '\0';
+        snprintf(path, sizeof(path), "%s%s.REC", FSGUI_FILM_DIR, stem);
+    }
 
     if (FIO_GetFileSize(path, &fsz) != 0 || fsz == 0 || fsz > FSGUI_REC_MAX)
     {
@@ -557,10 +570,12 @@ static void fsgui_log_line(const char *fmt, ...)
     FILE *lf;
 
     va_start(ap, fmt);
-    ln = vsnprintf(lb, sizeof(lb), fmt, ap);
+    ln = vsnprintf(lb, sizeof(lb) - 1, fmt, ap);
     va_end(ap);
     if (ln <= 0) return;
-    lf = FIO_CreateFile(FSGUI_LOG_PATH);
+    if (ln >= (int)sizeof(lb) - 1) ln = (int)sizeof(lb) - 1;
+    lb[ln] = '\0';
+    lf = FIO_CreateFileOrAppend(FSGUI_LOG_PATH);
     if (lf) { FIO_WriteFile(lf, lb, ln); FIO_CloseFile(lf); }
 }
 
@@ -780,6 +795,7 @@ static int r8_install_ud1(const void *blob_83036, uint32_t *out_ptr,
     if (out_len)  *out_len  = plen;
     if (out_name) *out_name = (pp && plen > 6)
         ? (const char *)(((uint32_t)pp & ~0x40000000u) + 6) : "(null)";
+    if (RECORDING) return -30;
     if (rc != 0) return -20;
     if (!pp || plen < FSGUI_FULL_MAX) return -21;
 
@@ -815,13 +831,9 @@ static int r8_install_ud1(const void *blob_83036, uint32_t *out_ptr,
             xor_fn(dst + 0x4E10u, 0x4CC4u, 0x00033137u);
             xor_fn(dst + 0x1345Cu, 0x1000u, 0x0000B8EDu);
 
-            /* Also mirror into current bank (uncached) so whichever bank
-             * LiveView ISP reads next frame sees the new LUT immediately! */
-            if ((ptr_cur & ~0x40000000u) >= 0x100000u && ptr_cur != ptr_alt)
-            {
-                memcpy((void *)(ptr_cur | 0x40000000u), dst, FSGUI_FULL_MAX);
-            }
-
+            /* Only write the INACTIVE ping-pong bank (ptr_alt), then flip atomically
+             * so LiveView ISP never reads a half-decrypted buffer from ptr_cur. */
+            r8_dmb();
             void *isp_dst = 0, *isp_dst2 = 0;
             typedef void (*r8_get_isp_t)(uint32_t, uint32_t, void **, void **);
             ((r8_get_isp_t)(0xE0A639C0u | 1u))(0x21u, 0x41u, &isp_dst, &isp_dst2);
@@ -1026,7 +1038,7 @@ static int fsgui_dump_flavor1(void)
     {
         return -2;
     }
-    int w = FIO_WriteFile(f, src, slen);
+    int w = r8_fio_write_chunked(f, src, slen);
     FIO_CloseFile(f);
     return (w == (int)slen) ? 0 : -3;
 }
@@ -1272,7 +1284,8 @@ static void fsgui_draw_task(void *unused)
             if (fsg_active_name[0])
             {
                 static char badge_buf[48];
-                snprintf(badge_buf, sizeof(badge_buf), "ACTIVE: %.28s", fsg_active_name);
+                snprintf(badge_buf, sizeof(badge_buf), "ACTIVE: %s", fsg_active_name);
+                badge_buf[36] = '\0';
                 fsg_shelf.badge = badge_buf;
             }
             fsg_shelf.hint_l = "< > / Wheel: Browse";
@@ -1296,7 +1309,9 @@ static void fsgui_draw_task(void *unused)
                 if (ba || gm)
                 {
                     snprintf(fsg_status, sizeof(fsg_status),
-                             "APPLIED: %s (WB %+d/%+d) rc=%d",
+                             "APPLIED: %s (WB %s%d/%s%d) rc=%d",
+                             fsg_names[idx], fsg_sgn(fsg_wb.r), fsg_wb.r,
+                             fsg_sgn(fsg_wb.b), fsg_wb.b, fsg_last_rc);
                              fsg_names[idx], ba, gm, fsg_last_rc);
                 }
                 else
@@ -1330,8 +1345,9 @@ static void fsgui_draw_task(void *unused)
             fsg_wb_req = 0;
             fsgui_apply_wb();
             snprintf(fsg_status, sizeof(fsg_status),
-                     "WB applied: BA=%d GM=%d (R%+d B%+d)",
-                     fsg_wb.ba, fsg_wb.gm, fsg_wb.r, fsg_wb.b);
+                     "WB applied: BA=%d GM=%d (R%s%d B%s%d)",
+                     fsg_wb.ba, fsg_wb.gm,
+                     fsg_sgn(fsg_wb.r), fsg_wb.r, fsg_sgn(fsg_wb.b), fsg_wb.b);
         }
 
         if (fsg_lens_req)
@@ -1458,69 +1474,8 @@ static void fsgui_draw_task(void *unused)
     fsg_task_alive = 0;
 }
 
-/* ---- LiveView HUD badge + REAL XPan 65:24 guide ---- */
+/* ---- LiveView propvalues include (CBR_VSYNC HUD removed for R5 safety) ---- */
 #include <propvalues.h>
-
-static int fsg_xpan_was_drawn;
-
-static unsigned int fsgui_hud_cbr(unsigned int ctx)
-{
-    int w;
-
-    (void)ctx;
-    if (fsg_run || fsg_apply_busy || gui_menu_shown())
-        return 0;
-    if (lv_dispsize <= 0)
-        return 0;
-
-    /* 1. Real XPan 65:24 (2.708:1) LiveView guide:
-     *    720 / (65/24) = 266 px clear window -> rows y = 107..372! */
-    if (fsg_xpan_mode == 1)
-    {
-        /* Solid black letterbox bars + crisp 1px guide line */
-        bmp_fill(COLOR_BLACK, 0, 0, 720, 107);
-        bmp_fill(COLOR_BLACK, 0, 373, 720, 107);
-        bmp_fill(COLOR_GRAY(60), 0, 106, 720, 1);
-        bmp_fill(COLOR_GRAY(60), 0, 373, 720, 1);
-        /* Corner ticks in amber */
-        bmp_fill(COLOR_YELLOW, 0, 106, 24, 2);
-        bmp_fill(COLOR_YELLOW, 696, 106, 24, 2);
-        bmp_fill(COLOR_YELLOW, 0, 372, 24, 2);
-        bmp_fill(COLOR_YELLOW, 696, 372, 24, 2);
-        bmp_printf(FONT(FONT_SMALL, COLOR_GRAY(65), COLOR_BLACK), 12, 84, "XPAN 65:24");
-        fsg_xpan_was_drawn = 1;
-    }
-    else if (fsg_xpan_mode == 2)
-    {
-        /* Frame lines only (transparent bars) */
-        bmp_fill(COLOR_WHITE, 0, 107, 720, 1);
-        bmp_fill(COLOR_WHITE, 0, 372, 720, 1);
-        bmp_fill(COLOR_YELLOW, 0, 107, 28, 2);
-        bmp_fill(COLOR_YELLOW, 692, 107, 28, 2);
-        bmp_fill(COLOR_YELLOW, 0, 371, 28, 2);
-        bmp_fill(COLOR_YELLOW, 692, 371, 28, 2);
-        fsg_xpan_was_drawn = 1;
-    }
-    else if (fsg_xpan_was_drawn)
-    {
-        clrscr();
-        fsg_xpan_was_drawn = 0;
-    }
-
-    /* 2. Compact active-film badge at bottom-left (sits cleanly inside lower
-     *    XPan matte when Letterbox is ON, clear of batt_v.mo at top-right). */
-    if (fsg_hud_badge && fsg_active_name[0])
-    {
-        w = (int)strlen(fsg_active_name) * 8 + 74;
-        if (w > 420) w = 420;
-        bmp_fill(COLOR_BLACK, 10, 442, w, 26);
-        bmp_draw_rect(COLOR_GRAY(45), 10, 442, w, 26);
-        bmp_fill(COLOR_YELLOW, 12, 445, 3, 20);
-        bmp_printf(FONT(FONT_SMALL, COLOR_WHITE, COLOR_BLACK),
-                   20, 448, "FILM  %.28s", fsg_active_name);
-    }
-    return 0;
-}
 
 static void fsgui_open(int screen)
 {
@@ -1543,7 +1498,13 @@ static void fsgui_open(int screen)
     }
     fsg_task_alive = 1;
     fsg_run = 1;
-    task_create("fsgui_draw", 0x1e, 0x2000, fsgui_draw_task, 0);
+    if (!task_create("fsgui_draw", 0x1e, 0x2000, fsgui_draw_task, 0))
+    {
+        fsg_run = 0;
+        fsg_task_alive = 0;
+        ml_ui_capture_inputs = 0;
+        NotifyBox(2500, "Film: task_create failed");
+    }
 }
 
 static void fsgui_sel_shelf(void *p, int s)   { (void)p; (void)s; fsgui_open(0); }
@@ -1705,7 +1666,7 @@ static unsigned int fsgui_keypress(unsigned int key)
         }
         if (fsg_screen == 2)
         {
-            if (fsg_wb.b < 9) fsg_wb.b++;
+            if (fsg_wb.r < 9) fsg_wb.r++;
             fsg_wb.moved = 1;
             return FSGUI_KEY_EATEN;
         }
@@ -1730,7 +1691,7 @@ static unsigned int fsgui_keypress(unsigned int key)
         }
         if (fsg_screen == 2)
         {
-            if (fsg_wb.b > -9) fsg_wb.b--;
+            if (fsg_wb.r > -9) fsg_wb.r--;
             fsg_wb.moved = 1;
             return FSGUI_KEY_EATEN;
         }
@@ -1745,7 +1706,7 @@ static unsigned int fsgui_keypress(unsigned int key)
         }
         if (fsg_screen == 2)
         {
-            if (fsg_wb.r < 9) fsg_wb.r++;
+            if (fsg_wb.b < 9) fsg_wb.b++;
             fsg_wb.moved = 1;
             return FSGUI_KEY_EATEN;
         }
@@ -1765,7 +1726,7 @@ static unsigned int fsgui_keypress(unsigned int key)
         }
         if (fsg_screen == 2)
         {
-            if (fsg_wb.r > -9) fsg_wb.r--;
+            if (fsg_wb.b > -9) fsg_wb.b--;
             fsg_wb.moved = 1;
             return FSGUI_KEY_EATEN;
         }
@@ -1803,11 +1764,14 @@ static unsigned int fsgui_keypress(unsigned int key)
         }
         if (fsg_screen == 1)
         {
-            int rc = fsgui_save_aspect(fsg_aspect_sel);
-
-            snprintf(fsg_status, sizeof(fsg_status),
-                     "ASPECT: %s saved rc=%d (apply in Canon menu)",
-                     fsg_aspects[fsg_aspect_sel].label, rc);
+            /* Defer aspect.cfg write out of CBR_KEYPRESS into fsgui_draw_task. */
+            if (!RECORDING)
+            {
+                int rc = fsgui_save_aspect(fsg_aspect_sel);
+                snprintf(fsg_status, sizeof(fsg_status),
+                         "ASPECT: %s saved rc=%d (apply in Canon menu)",
+                         fsg_aspects[fsg_aspect_sel].label, rc);
+            }
             return FSGUI_KEY_EATEN;
         }
         if (fsg_screen == 3)
@@ -2673,8 +2637,10 @@ static unsigned int fsgui_init(void)
 
 static unsigned int fsgui_deinit(void)
 {
+    int i;
     fsg_run = 0;
     ml_ui_capture_inputs = 0;
+    for (i = 0; i < 40 && fsg_task_alive; i++) msleep(50);
     return 0;
 }
 
@@ -2687,7 +2653,7 @@ MODULE_CBRS_START()
     MODULE_CBR(CBR_KEYPRESS_RAW, fsgui_keypress_raw, 0)
     MODULE_CBR(CBR_KEYPRESS, fsgui_keypress, 0)
     MODULE_CBR(CBR_SECONDS_CLOCK, fsgui_probe_cbr, 0)
-    MODULE_CBR(CBR_VSYNC, fsgui_hud_cbr, 0)
+    /* CBR_VSYNC HUD drawing removed: 154K-pixel bmp_fill/clrscr in VSYNC causes R5 crashes. */
 MODULE_CBRS_END()
 
 MODULE_PROPHANDLERS_START()

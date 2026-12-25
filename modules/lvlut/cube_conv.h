@@ -465,6 +465,8 @@ static void cc_sample(const cc_t *c, const int32_t in[3], int32_t out[3])
             a = cc_widen(c->v[i0 * 3 + k]);
             b = cc_widen(c->v[i1 * 3 + k]);
             out[k] = a + (int32_t)(((int64_t)(b - a) * t) >> 16);
+            if (out[k] < 0) out[k] = 0;
+            else if (out[k] > 65536) out[k] = 65536;
         }
         return;
     }

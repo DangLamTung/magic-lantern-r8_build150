@@ -536,6 +536,8 @@ void se_look_bake_yuv(const se_look *lk, se_yuvtbl *t)
     int raw_gain[256];
     int mid_gain = 64;
 
+    fade_init();
+    tables_init();
     memset(t, 0, sizeof *t);
     t->strength = clamp8(lk->strength * 255 / 100) * 100 / 255;
     if (t->strength > 100) t->strength = 100;
@@ -680,6 +682,8 @@ void se_look_bake_yuv3(const se_look *lk, se_yuv3 *t)
     const int NY = SE_YUV3_NY, NC = SE_YUV3_NC;
     int iy, iu, iv, y;
 
+    fade_init();
+    tables_init();
     for (y = 0; y < 256; y++) {
         int o[3];
         bake_px(lk, y, y, y, o);
@@ -930,17 +934,16 @@ static void grade_row(const se_look *lk, uint8_t *row, int w)
           amt = (lk->chrome * w) >> 8;
         }
 
-        /* FX Blue is the same statement on blue hues only: the 12-sector
-         * wheel puts blue at 8, so weight by distance from it. */
+        /* FX Blue is the same statement on blue hues only: 240 deg = 2/3 of wheel.
+         * Use angle/sector scaled by SE_HUE_SECTORS (64 on 96-sector wheel, not 8!). */
         if (lk->fx_blue) {
+          int blue_sec = (SE_HUE_SECTORS * 2) / 3;
+          int span = SE_HUE_SECTORS / 6;  /* +/- 30 deg equivalent to original +/-2 of 12 */
           int sec = h / (1536 / SE_HUE_SECTORS);
-          int d = sec > 8 ? sec - 8 : 8 - sec;
+          int d = sec > blue_sec ? sec - blue_sec : blue_sec - sec;
           if (d > SE_HUE_SECTORS / 2) d = SE_HUE_SECTORS - d;
-          /* full at blue, zero two sectors away */
-          if (d < 2) {
-            int bw = d == 0 ? 256 : 128;
-            /* the same chroma weight as Color Chrome: a pale sky should not
-             * be pushed as hard as a saturated one */
+          if (d < span) {
+            int bw = ((span - d) * 256) / span;
             int w = chroma > 96 ? 256 : (chroma * 256) / 96;
             amt += (((lk->fx_blue * bw) >> 8) * w) >> 8;
           }

@@ -565,6 +565,7 @@ static void encode_block(se_jpeg *j, int32_t *blk, int qtbl, int comp,
     dcdiff = q[0] - j->dcpred[comp];
     j->dcpred[comp] = q[0];
     m = magnitude(dcdiff);
+    if (m > 11) m = 11;
     c = dc[m];
     jo_bits(j, c & 0xffff, (int)(c >> 16));
     if (m)
@@ -581,6 +582,7 @@ static void encode_block(se_jpeg *j, int32_t *blk, int qtbl, int comp,
             run -= 16;
         }
         m = magnitude(v);
+        if (m > 10) m = 10;
         se_je_n_coef++;
         c = ac[(run << 4) | m];
         jo_bits(j, c & 0xffff, (int)(c >> 16));

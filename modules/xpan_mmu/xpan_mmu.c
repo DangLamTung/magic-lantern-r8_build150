@@ -274,9 +274,21 @@ static int lv_write_row(const struct lv_row *r, uint32_t h_l, char *err, int err
         if (rd32(addr) != stock)
         {
             snprintf(err, err_len, "row 0x%08X w%d: is %d, expected %d - refused",
-                     r->addr, (int)words[i].off, (int)rd32(addr), (int)stock);
+                     r->addr, (int)(words[i].off / 4u), (int)rd32(addr), (int)stock);
             return 0;
         }
+    }
+    /* All words verified against stock; now apply atomically under cli()/sei(). */
+    uint32_t fl = cli();
+    for (i = 0; i < (int)(sizeof(words) / sizeof(words[0])); i++)
+    {
+        uint32_t addr  = r->addr + words[i].off;
+        uint32_t stock = (words[i].off == LV_W5)  ? r->w5  :
+                         (words[i].off == LV_W7)  ? r->w7  :
+                         (words[i].off == LV_W9)  ? r->w9  : r->w11;
+        uint32_t val   = (words[i].off == LV_W5)  ? win_h :
+                         (words[i].off == LV_W7)  ? win_h :
+                         (words[i].off == LV_W9)  ? (uint32_t)y_area : y_vram;
         if (lv_backup_n < LV_RESTORE_MAX)
         {
             lv_backup_addr[lv_backup_n] = addr;
@@ -285,6 +297,7 @@ static int lv_write_row(const struct lv_row *r, uint32_t h_l, char *err, int err
         }
         *(volatile uint32_t *)addr = val;
     }
+    sei(fl);
     return 1;
 }
 
@@ -463,9 +476,12 @@ static void xpan_lv_select(void *priv, int delta)
     }
     menu_numeric_toggle(&xpan_lv_mode, delta, 0, 2);
     xpan_lv_apply();
-    NotifyBox(2000, "LiveView: %s",
-              xpan_lv_mode == 2 ? "Alt rows (4/14/24)" :
-              xpan_lv_mode == 1 ? "Main rows (1/6/11/16/21/26)" : "off");
+    if (xpan_lv_mode == 0 || lv_backup_n > 0)
+    {
+        NotifyBox(2000, "LiveView: %s",
+                  xpan_lv_mode == 2 ? "Alt rows (4/14/24)" :
+                  xpan_lv_mode == 1 ? "Main rows (1/6/11/16/21/26)" : "off");
+    }
 }
 
 
@@ -479,6 +495,11 @@ static void xpan_crop_write(int sel)
     static const char *labels[] = { "3:2  Full Frame", "XPan 2.71:1", "16:9 Cinema",
                                     "4:3  Medium", "1:1  Square" };
     FILE *f;
+    if (RECORDING)
+    {
+        NotifyBox(2000, "Stills crop: stop recording first");
+        return;
+    }
     if (sel < 0 || sel >= (int)(sizeof labels / sizeof labels[0])) return;
     f = FIO_CreateFile("ML/SETTINGS/aspect.cfg");
     if (f)
@@ -577,7 +598,10 @@ static unsigned int xpan_init(void)
         return 0;
     }
 
+    /* ZERO FIO in MODULE_INIT by default. */
+#ifdef XPAN_QEMU_TEST
     xpan_selftest();
+#endif
     /* xpan_mmu patches the LiveView window and the JPEG path, i.e. it is a STILLS
      * feature: it belongs in the Film menu next to Film Sim. Video aspect is a
      * different mechanism and is not this module. */
@@ -587,7 +611,8 @@ static unsigned int xpan_init(void)
 
 static unsigned int xpan_deinit(void)
 {
-    xpan_restore();
+    if (!RECORDING)
+        xpan_restore();
     return 0;
 }
 

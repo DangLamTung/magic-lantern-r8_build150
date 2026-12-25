@@ -81,13 +81,16 @@ static uint32_t pack_node(int y, int cb, int cr)
            ((uint32_t)(y & 0x3FF) << 20);
 }
 
-/* value/2 rounded half-to-even (np.rint), for the half-scale tail table */
+/* value/2 rounded half-to-even (np.rint), for the half-scale tail table.
+ * Handles negative odd values symmetrically (-3 -> -2, -1 -> 0, -5 -> -4, +3 -> +4). */
 static int r8_tail_round(int v)
 {
-    int q = v / 2;
-    int r = v - q * 2;                 /* 0 or 1, works for negatives too */
-    if (r == 0) return q;
-    return (q & 1) ? q + 1 : q;        /* 0.5 case: to the even neighbour */
+    int neg = (v < 0);
+    int av = neg ? -v : v;
+    int q = av / 2;
+    int r = av & 1;
+    if (r != 0 && (q & 1)) q++;
+    return neg ? -q : q;
 }
 
 /* Half-scale, eight-octant 5^3 table derived from the full node table. */
