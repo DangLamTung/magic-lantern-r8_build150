@@ -153,32 +153,40 @@ void raw_set_geometry(int width, int height, int skip_left, int skip_right, int 
 
 int main(int argc, char** argv)
 {
+    if (argc < 2) { fprintf(stderr, "usage: %s <file.dng>\n", argv[0]); return 1; }
     FILE* fi = fopen(argv[1], "rb");
-    if (!fi) perror(argv[1]);
+    if (!fi) { perror(argv[1]); return 1; }
     fseek(fi, 0, SEEK_END);
-    int size = ftell(fi);
+    long size = ftell(fi);
+    if (size <= 8) { fclose(fi); fprintf(stderr, "invalid file size\n"); return 1; }
     fseek(fi, 0, SEEK_SET);
-    char* buf = malloc(size);
-    printf("reading %s (size=%d)\n", argv[1], size);
-    int br = fread(buf, 1, size, fi);
-    printf("read %d\n", br);
-    if (!buf) perror("malloc");
+    char* buf = malloc((size_t)size);
+    if (!buf) { perror("malloc"); fclose(fi); return 1; }
+    printf("reading %s (size=%ld)\n", argv[1], size);
+    size_t br = fread(buf, 1, (size_t)size, fi);
+    fclose(fi);
+    printf("read %zu\n", br);
+    if (br != (size_t)size) { free(buf); fprintf(stderr, "short read\n"); return 1; }
 
-    //~ short* buf16 = (short*) buf;
     int* buf32 = (int*) buf;
-    
-    if (buf32[0] != 0x002A4949 && buf32[1] != 0x00000008)
-        perror("not a chdk dng");
-    
+    if (buf32[0] != 0x002A4949 || buf32[1] != 0x00000008)
+    {
+        free(buf);
+        fprintf(stderr, "not a chdk dng\n");
+        return 1;
+    }
+
     int off = 8;
     int ifd;
     for (ifd = 0; off; ifd++)
     {
         off = parse_ifd(ifd, buf, off);
     }
-    
-    raw_set_geometry(raw_info.width, raw_info.height, raw_info.active_area.x1, raw_info.active_area.y1, raw_info.width - raw_info.active_area.x2, raw_info.height - raw_info.active_area.y2);
-    
+
+    raw_set_geometry(raw_info.width, raw_info.height,
+                     raw_info.active_area.x1, raw_info.width - raw_info.active_area.x2,
+                     raw_info.active_area.y1, raw_info.height - raw_info.active_area.y2);
+
     raw_info.api_version = 1;
     strncpy((char*)lv_rec_footer.magic, "RAWM", 4);
     lv_rec_footer.raw_info = raw_info;
@@ -187,18 +195,21 @@ int main(int argc, char** argv)
     lv_rec_footer.frameSize = raw_info.frame_size;
     lv_rec_footer.frameCount = 1;
 
-    int len = strlen(argv[1]);
+    int len = (int)strlen(argv[1]);
+    if (len < 4) { free(buf); fprintf(stderr, "filename too short\n"); return 1; }
     argv[1][len-3] = 'R';
     argv[1][len-2] = 'A';
     argv[1][len-1] = 'W';
-    
+
     reverse_bytes_order(raw_info.buffer, raw_info.frame_size);
-    
+
     printf("writing %s\n", argv[1]);
     FILE* fo = fopen(argv[1], "wb");
+    if (!fo) { perror(argv[1]); free(buf); return 1; }
     fwrite(raw_info.buffer, 1, raw_info.frame_size, fo);
     fwrite(&lv_rec_footer, 1, sizeof(lv_rec_footer), fo);
     fclose(fo);
+    free(buf);
     return 0;
 }
 

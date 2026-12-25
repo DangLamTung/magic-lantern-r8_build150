@@ -1,6 +1,9 @@
 /** 4K RAW frames of the full sensor width, see f4k.h. ROM addresses: EOS R8 1.5.0. */
 
 #include "f4k.h"
+#include "r8_addrs.h"
+#include "../../r8_common/r8_mem.h"
+#include "../../r8_common/r8_strbuf.h"
 #include "f4k_sync.h"
 
 #include <dryos.h>
@@ -39,6 +42,7 @@ static uint32_t config(uint32_t offset) { return RD32(RAWPRO_CONFIG + offset); }
 
 int f4k_ready(void)
 {
+    if (!lv || !is_movie_mode()) return 0;
     return f4k_patched() && config(FIRST_OUTPUT) == 1 && config(SECOND_OUTPUT) == 2 &&
            RD32(DMA_CH3 + DMA_LINE) == F4K_WIDTH * 3 / 2 && RD32(DMA_CH3 + DMA_LINES) == F4K_HEIGHT - 1;
 }
@@ -52,21 +56,22 @@ int f4k_right_mode(void)
 
 static void job_address_hook(void *job, uint32_t *out);
 
+/* Single atomic 8-byte patch for 0xE0CA4044..0xE0CA404B (ldr.w pc,[pc,#0] + &job_address_hook)
+ * so CPU1 can never execute half-patched bytes or a raw pointer as Thumb instructions. */
+static uint32_t hook_old8[2] = { 0x460CB530u, 0xF6CFB085u };
+static uint32_t hook_new8[2] = { 0xF000F8DFu, 0 };
+
 /* In pages of 64 KB, one page per apply_patches() call. The word that makes Canon use the new
  * setting comes last. */
 static struct patch patches[] = {
-    /* 0xE0CA4044 returns the address for the second output: ldr.w pc, [pc, #0] + our function.
-     * Keep the literal (0xE0CA4048) before the branch so patching writes the target first
-     * and remove_patches() (reverse order) removes the branch before restoring the literal. */
-    { .addr = (uint8_t *) 0xE0CA4048, .old_value = 0xF6CFB085, .new_value = 0 /* set at boot */ },
-    { .addr = (uint8_t *) 0xE0CA4044, .old_value = 0x460CB530, .new_value = 0xF000F8DF, .is_instruction = 1 },
+    { .addr = (uint8_t *) 0xE0CA4044, .size = 8, .is_instruction = 1 },
     /* BoomerSelector.c:358 asserts when channel 3 changes its source: beq -> b */
-    { .addr = (uint8_t *) 0xE0840548, .old_value = 0xD00742A0, .new_value = 0xE00742A0, .is_instruction = 1 },
+    { .addr = (uint8_t *) 0xE0840548, .old_value = 0xD00742A0, .new_value = 0xE00742A0, .size = 4, .is_instruction = 1 },
     /* record of stock 4K: second output off -> after the shrink, and its DMA setting */
-    { .addr = (uint8_t *) 0xE2243C90, .old_value = 4, .new_value = 2 },
-    { .addr = (uint8_t *) 0xE2243CB8, .old_value = 0, .new_value = 2 },
+    { .addr = (uint8_t *) 0xE2243C90, .old_value = 4, .new_value = 2, .size = 4 },
+    { .addr = (uint8_t *) 0xE2243CB8, .old_value = 0, .new_value = 2, .size = 4 },
     /* use that word of the record without the RAW movie flag: beq -> b */
-    { .addr = (uint8_t *) 0xE0BE2ED8, .old_value = 0x2104D032, .new_value = 0x2104E032, .is_instruction = 1 },
+    { .addr = (uint8_t *) 0xE0BE2ED8, .old_value = 0x2104D032, .new_value = 0x2104E032, .size = 4, .is_instruction = 1 },
 };
 
 static int patched;
@@ -84,15 +89,23 @@ void f4k_patch(void)
 {
     if (patched) return;
 
-    patches[0].new_value = (uint32_t) &job_address_hook;
+    hook_new8[1] = (uint32_t)(uintptr_t)&job_address_hook;
+    patches[0].old_values = (uint8_t *)hook_old8;
+    patches[0].new_values = (uint8_t *)hook_new8;
     for (int i = 0; i < COUNT(patches); i++)
     {
-        patches[i].size = 4;
         patches[i].keep_rom_memtype = 1;
         patches[i].description = "mlv_lite: 4K RAW of the full sensor width";
-        if (RD32(patches[i].addr) != patches[i].old_value)
+        if (i == 0)
         {
-            /* most likely the test module rawfull */
+            if (RD32(0xE0CA4044u) != hook_old8[0] || RD32(0xE0CA4048u) != hook_old8[1])
+            {
+                snprintf(patch_note, sizeof(patch_note), "E0CA4044 patched by another module");
+                return;
+            }
+        }
+        else if (RD32(patches[i].addr) != patches[i].old_value)
+        {
             snprintf(patch_note, sizeof(patch_note), "%08X patched by another module", (uint32_t) patches[i].addr);
             return;
         }
@@ -228,8 +241,9 @@ int f4k_start(void * const *memory, int n)
         frame.mark[i] = (volatile uint32_t *)(cpu + F4K_FRAME - 4);
     }
     frame.n = n;
-
+    r8_dmb();
     giving = 1;
+    r8_dmb();
     active = 1;
     for (int ms = 0; ms < 1500; ms += 20)
     {
@@ -243,33 +257,42 @@ int f4k_start(void * const *memory, int n)
 
 void f4k_run(void (*frame_ready)(int buffer))
 {
-    /* forget the frames that came in meanwhile */
+    /* Pause hand-out across state reset so CPU1 job_address_hook cannot race us. */
+    giving = 0;
+    r8_dmb();
+    msleep(10);
     for (int i = 0; i < frame.n; i++)
         if (frame.state[i] == F4K_DONE || frame.state[i] == F4K_WORK) frame.state[i] = F4K_FREE;
     frame.complete = frame.missed = frame.no_buffer = 0;
     frame_ready_cbr = frame_ready;
+    r8_dmb();
+    giving = 1;
 }
 
 void f4k_stop(void)
 {
     frame_ready_cbr = 0;
     giving = 0;
+    r8_dmb();
     if (!active) return;
 
-    /* jobs that were already prepared still write */
+    /* jobs that were already prepared still write (up to 3 frames ~125 ms) */
     for (int ms = 0; ms < 600 && f4k_sync_pending(&frame); ms += 20) msleep(20);
-    msleep(40);
+    msleep(150);
     active = 0;
+    r8_dmb();
 }
 
 int f4k_report(char *buf, int size)
 {
-    int len = snprintf(buf, size,
+    if (!buf || size <= 1) return 0;
+    if (!f4k_right_mode())
+        return r8_safe_snprintf(buf, size, "4K full width: %s\n", f4k_why());
+    return r8_safe_snprintf(buf, size,
         "4K full width: %s; %d buffers, LiveView frames %d, complete %d, not written %d, no free buffer %d, "
         "complete after %d frames; other mode %d, Canon's address %d, core %d\n"
         "RawPro outputs %d %d, channel 3: %d bytes x %d\n",
         f4k_why(), frame.n, frame.frames, frame.complete, frame.missed, frame.no_buffer,
         frame.slowest, not_ready, canon_address, hook_core & 3,
         config(FIRST_OUTPUT), config(SECOND_OUTPUT), RD32(DMA_CH3 + DMA_LINE), RD32(DMA_CH3 + DMA_LINES) + 1);
-    return MIN(len, size - 1);
 }

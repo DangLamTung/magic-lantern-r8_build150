@@ -117,23 +117,17 @@ static void aud_push(struct aud_ring *r, uint32_t a1, uint32_t s1, uint32_t a2, 
     if (r->next_addr == r->base + r->size)
         r->next_addr = r->base;
 
-    r->chunks++;
-    r->bytes += s1 + s2;
-    if (!r->first_bytes)        /* also the rest, if the clip is shorter than one chunk */
-    {
-        r->first_us = now_us;
-        r->first_bytes = r->bytes;
-    }
-    if (!last)
-    {
-        r->last_us = now_us;
-        r->last_bytes = r->bytes;
-    }
-
     uint32_t t = r->tail;
     uint32_t next = (t + 1) % AUD_QUEUE;
     if (next == r->head)
     {
+        r->chunks++;
+        r->bytes += s1 + s2;
+        if (!r->first_bytes)
+        {
+            r->first_us = now_us;
+            r->first_bytes = r->bytes;
+        }
         r->queue_full++;
         r->lost += s1 + s2;
         return;
@@ -146,6 +140,19 @@ static void aud_push(struct aud_ring *r, uint32_t a1, uint32_t s1, uint32_t a2, 
     c->silence = r->lost;
     c->time_us = now_us;
     r->lost = 0;
+
+    r->chunks++;
+    r->bytes += s1 + s2;
+    if (!r->first_bytes)        /* also the rest, if the clip is shorter than one chunk */
+    {
+        r->first_us = now_us;
+        r->first_bytes = r->bytes;
+    }
+    if (!last)
+    {
+        r->last_us = now_us;
+        r->last_bytes = r->bytes;
+    }
     AUD_BARRIER();
     r->tail = next;
 }

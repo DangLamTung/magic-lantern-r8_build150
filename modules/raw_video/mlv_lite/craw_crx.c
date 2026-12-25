@@ -23,6 +23,8 @@
  */
 
 #include "craw_crx.h"
+#include "r8_addrs.h"
+#include "../../r8_common/r8_strbuf.h"
 
 #include <dryos.h>
 #include <string.h>
@@ -128,10 +130,13 @@ static void crx_encode_cb(void *ctx, uint32_t *handles)
 {
     (void)ctx;
     uint32_t h = handles ? handles[0] : 0;
+    uint32_t fl = cli();
 
     if (crx_waiting)
     {
         crx_handle = h;
+        crx_waiting = 0;
+        sei(fl);
         give_semaphore(crx_sem);
         return;
     }
@@ -141,9 +146,11 @@ static void crx_encode_cb(void *ctx, uint32_t *handles)
         if (!crx_orphan[i])
         {
             crx_orphan[i] = h;
+            sei(fl);
             return;
         }
     }
+    sei(fl);
     if (h) crx_stat.orphans_lost++;
 }
 
@@ -182,9 +189,11 @@ static void crx_free_orphans(void)
 {
     for (int i = 0; i < CRX_ORPHAN_MAX; i++)
     {
+        uint32_t fl = cli();
         uint32_t h = crx_orphan[i];
+        if (h) crx_orphan[i] = 0;
+        sei(fl);
         if (!h) continue;
-        crx_orphan[i] = 0;
         crx_stat.orphans++;
         crx_free(h);
     }
@@ -304,8 +313,9 @@ void craw_crx_stop(void)
     craw_crx_release();
     if (crx_issued)
     {
-        /* let a late job finish, then free what it left behind */
+        /* let a late job finish, then release any handle/orphan it left behind */
         msleep(100);
+        craw_crx_release();
         crx_free_orphans();
         int idle = crx_wait_free();
         /* the encoder is configured for our frames: make Canon set it up again */
@@ -434,7 +444,11 @@ int craw_crx_encode(uint64_t src_ibus, struct craw_crx_frame *out, int timeout_m
 
     crx_issued = 1;
     take_semaphore(crx_sem, timeout_ms);
-    crx_waiting = 0;
+    {
+        uint32_t fl = cli();
+        crx_waiting = 0;
+        sei(fl);
+    }
     if (!crx_handle)
     {
         /* Do not reset algsmgr's ring here: it also holds Canon's own buffers,
@@ -448,9 +462,13 @@ int craw_crx_encode(uint64_t src_ibus, struct craw_crx_frame *out, int timeout_m
     if (!crx_work_new)
     {
         uint32_t end = 0;
-        crx_work_new = crx_work_cursor(&end);
-        crx_stat.work_clip = crx_work_new - crx_work_old;
-        crx_stat.work_left = end - crx_work_new;
+        uint32_t cur = crx_work_cursor(&end);
+        if (cur && crx_work_old && cur >= crx_work_old && end >= cur)
+        {
+            crx_work_new = cur;
+            crx_stat.work_clip = cur - crx_work_old;
+            crx_stat.work_left = end - cur;
+        }
     }
 
     if (!crx_read_result(out))
@@ -481,21 +499,23 @@ int craw_crx_check_cmp1(const uint8_t *cmp1, uint32_t hs)
 
 void craw_crx_pack_header(const struct craw_crx_frame *f, uint32_t *dst)
 {
+    int n = (f->n < CRAW_CRX_HDR_CHUNKS) ? f->n : CRAW_CRX_HDR_CHUNKS;
     memset(dst, 0, CRAW_CRX_HDR_SIZE);
     memcpy(dst, "CRXV", 4);
     dst[1] = CRAW_CRX_VER;
-    dst[2] = f->n;
+    dst[2] = (uint32_t)n;
     dst[3] = f->hs;
-    for (int i = 0; i < f->n; i++)
+    for (int i = 0; i < n; i++)
         dst[8 + i] = f->chunk_size[i];
 }
 
 int craw_crx_report(char *buf, int size)
 {
-    int len = snprintf(buf, size, "encode avg %d max %d; encoder buffers: not freed %d, late %d, lost %d; "
+    if (!buf || size <= 1) return 0;
+    int len = snprintf(buf, (size_t)size - 1, "encode avg %d max %d; encoder buffers: not freed %d, late %d, lost %d; "
                        "workspace: clip %d, left %d\n",
                        crx_stat.ms_sum / MAX(crx_stat.ok - 1, 1), crx_stat.ms_max,
                        crx_stat.free_timeouts, crx_stat.orphans, crx_stat.orphans_lost,
                        crx_stat.work_clip, crx_stat.work_left);
-    return MIN(len, size - 1);
+    return (len > 0) ? MIN(len, size - 2) : 0;
 }

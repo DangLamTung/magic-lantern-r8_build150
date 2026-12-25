@@ -101,7 +101,7 @@ enum { AUD_OFF, AUD_RUNNING, AUD_STOPPED };
 static struct aud_ring ring;
 static struct rec_param param;
 static uint8_t *buf;
-static int state;
+static volatile int state;
 static int log_ready;
 
 static volatile int started, start_err, stopped;
@@ -137,7 +137,9 @@ static void note(const uint32_t *info, int last)
 
 static int start_cbr(void *ctx, int err)
 {
+    (void)ctx;
     start_err = err;
+    AUD_BARRIER();
     started = 1;
     return 0;
 }
@@ -245,14 +247,19 @@ const char *r8_audio_start(uint64_t mlv_start)
     }
 
     state = AUD_RUNNING;
-    SND_MovieStart(2);
-    wait_flag(&started, 500);
-    no_start_cbr = !started;
-    if (start_err)
+    if (SND_MovieStart(2))
     {
         r8_audio_stop();
         r8_audio_end();
-        return "Canon could not start";
+        return "SND_MovieStart failed";
+    }
+    wait_flag(&started, 500);
+    no_start_cbr = !started;
+    if (!started || start_err)
+    {
+        r8_audio_stop();
+        r8_audio_end();
+        return started ? "Canon could not start" : "audio start timeout";
     }
     SND_InStart();
     start_ms = get_ms_clock() - t0;
@@ -265,9 +272,10 @@ void *r8_audio_block(int *size)
     static uint32_t number;
     if (state == AUD_OFF) return 0;
 
-    /* the first block carries the time that the sync of the whole clip depends on */
-    if (!timed && ring.chunks)
+    /* Gate on ring.head != ring.tail (published AFTER first_us/first_bytes + AUD_BARRIER). */
+    if (!timed && ring.head != ring.tail)
     {
+        AUD_BARRIER();
         uint32_t offset = APROC_WriteOffset();
         uint32_t now = now_us();
         uint32_t t;
@@ -312,12 +320,13 @@ void r8_audio_end(void)
 
 int r8_audio_report(char *out, int size, uint64_t first_frame)
 {
-    if (!log_ready) return 0;
+    if (!log_ready || !out || size <= 1) return 0;
     log_ready = 0;
 
     uint32_t rate = aud_rate_x100(&ring);
     int ms = ring.taken / AUD_BYTES_PER_MS;
-    int len = snprintf(out, size,
+    int first_off = ring.chunks ? (int)(ring.first_addr - ring.base) : 0;
+    int len = snprintf(out, (size_t)size - 1,
         "AUDIO 48000 Hz 16-bit stereo, %d.%03d s in %d blocks; measured %d.%02d Hz\n"
         "first sample at %d us (%s), first video frame at %d us\n"
         "silence added %d bytes: late %d, queue full %d; bad chunks %d, jumps %d; not written %d bytes\n"
@@ -333,10 +342,10 @@ int r8_audio_report(char *out, int size, uint64_t first_frame)
         ring.rough_be < ring.rough_le / 2 ? "BIG-ENDIAN" : "unclear",
         (int)(ring.rough_le * AUD_FRAME / MAX(ring.taken, 1)),
         (int)(ring.rough_be * AUD_FRAME / MAX(ring.taken, 1)),
-        ring.chunks, ring.base, ring.size, ring.first_addr - ring.base,
+        ring.chunks, ring.base, ring.size, first_off,
         start_ms, no_start_cbr ? " (no start callback)" : "",
         stop_ms, stopped ? "" : " (no stop callback)",
         seen.state, seen.bits, seen.mode, seen.sync, seen.endian,
         canon_state(ACTRL_CTX, ACTRL_OFS_OBJ), IS_RAM(ACTRL_CTX) ? RD32(ACTRL_CTX + ACTRL_OFS_BITS) : 0);
-    return MIN(len, size - 1);
+    return (len > 0) ? MIN(len, size - 2) : 0;
 }

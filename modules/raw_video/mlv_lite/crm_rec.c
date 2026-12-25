@@ -220,6 +220,12 @@ int crm_rec_open(FILE *f)
 void crm_rec_add_frame(int number, int64_t offset, int crx_bytes)
 {
     int gap = frame_n ? number - next_number : 0;       /* at the start of a file: nothing to repeat */
+    if (!frame_n && number > next_number && snd.started)
+    {
+        /* Keep split file #2 audio aligned if frames dropped right at the boundary. */
+        next_number = number;
+        sound_align();
+    }
     for (int i = 0; i < gap && frame_n < MAX_FRAMES - 1; i++)
     {
         frames[frame_n] = frames[frame_n - 1];
@@ -402,7 +408,8 @@ const char *crm_rec_error(void)
 
 int crm_rec_report(char *buf, int size)
 {
-    int len = snprintf(buf, size,
+    if (!buf || size <= 1) return 0;
+    int len = snprintf(buf, (size_t)size - 1,
         "CRM %d file(s), %d frames, %d of them repeated; %d/%d fps; header %d bytes; error: %s\n"
         "sound: %d chunks, silence added %d ms; ISO %d, 1/%d, f/%d.%d, %d mm, lens %s, %s\n",
         stat.files, stat.frames, stat.repeated, (int) movie.rate.scale, (int) movie.rate.delta,
@@ -410,5 +417,5 @@ int crm_rec_report(char *buf, int size)
         stat.sounds, stat.silence_ms, (int) movie.iso, (int) shot.exp_den,
         (int) shot.fnumber10 / 10, (int) shot.fnumber10 % 10, (int) shot.focal,
         shot.lens ? shot.lens : "unknown", movie.date19 ? date : "no date");
-    return MIN(len, size - 1);
+    return (len > 0) ? MIN(len, size - 2) : 0;
 }
