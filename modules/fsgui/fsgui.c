@@ -53,10 +53,11 @@ volatile int   fsg_apply_busy;
 static volatile int   fsg_dump_req;      /* 1 = dump User Def 1 blob to SD */
 volatile int   fsg_wb_req;        /* 1 = SET pressed on the WB screen */
 volatile int   fsg_wb_save_req;   /* 1 = PLAY pressed on the WB screen */
-static CONFIG_INT("fsgui.trash_shelf", fsg_trash_shelf, 1); /* 0=OFF, 1=UD1 Photo LV, 2=Always Photo LV */
+/* 0=OFF, 1=REC (Photo LV), 2=* AE-Lock, 3=AF Point [ ], 4=TRASH (hold=ML) */
+static CONFIG_INT("fsgui.shortcut_btn", fsg_shortcut_btn, 1);
 static volatile int fsg_trash_down;
 static volatile int fsg_trash_task_active;
-static volatile int fsg_trash_eat_up;
+static volatile int fsg_shortcut_eat_up;
 volatile int   fsg_aspect_req;    /* 1..FSGUI_ASPECT_N = aspect idx+1 to save */
 volatile int   fsg_tool_req;      /* 1..3 = tool index+1 requested */
 volatile int   fsg_lens_req;      /* 1 = inject a fake RF lens for testing */
@@ -901,13 +902,23 @@ static unsigned int fsgui_keypress(unsigned int key)
     }
 }
 
-static int fsg_trash_shortcut_ready(void)
+static void fsg_shortcut_codes(int *press_out, int *unpress_out)
 {
-    if (fsg_trash_shelf <= 0) return 0;
+    switch (fsg_shortcut_btn)
+    {
+    case 1: *press_out = 0x2D; *unpress_out = 0x2E; return; /* REC (Photo LV) */
+    case 2: *press_out = 0x48; *unpress_out = 0x49; return; /* * AE-Lock */
+    case 3: *press_out = 0x4A; *unpress_out = 0x4B; return; /* AF Point [ ] */
+    case 4: *press_out = 0x14; *unpress_out = 0x15; return; /* TRASH (hold=ML) */
+    default: *press_out = -1;  *unpress_out = -1;   return; /* OFF */
+    }
+}
+
+static int fsg_shortcut_ready(void)
+{
+    if (fsg_shortcut_btn <= 0) return 0;
     if (fsg_run || fsg_task_alive || gui_menu_shown() || RECORDING) return 0;
     if (!lv || is_movie_mode() || gui_state != GUISTATE_IDLE) return 0;
-    if (fsg_trash_shelf == 1 && lens_info.raw_picstyle != FSGUI_FILM_STYLE)
-        return 0;
     return 1;
 }
 
@@ -923,7 +934,7 @@ static void fsg_trash_hold_task(void *unused)
     if (fsg_trash_down)
     {
         /* Held >= 450 ms: open ML Menu as usual. */
-        fsg_trash_eat_up = 1;
+        fsg_shortcut_eat_up = 1;
         fsg_trash_down = 0;
         fsg_trash_task_active = 0;
         gui_open_menu();
@@ -944,6 +955,7 @@ static unsigned int fsgui_keypress_raw(unsigned int ctx)
 {
     struct event *ev = (struct event *)ctx;
     int p;
+    int sc_press = -1, sc_unpress = -1;
     if (!ev)
         return FSGUI_KEY_PASS;
 
@@ -951,31 +963,38 @@ static unsigned int fsgui_keypress_raw(unsigned int ctx)
         return (unsigned int)fsgui_touch_c5(ev);
 
     p = ev->param;
+    fsg_shortcut_codes(&sc_press, &sc_unpress);
 
     if (!fsg_run)
     {
-        if (p == 0x15) /* BGMT_UNPRESS_TRASH */
+        if (sc_unpress >= 0 && p == sc_unpress)
         {
-            if (fsg_trash_down || fsg_trash_eat_up)
+            if (fsg_trash_down || fsg_shortcut_eat_up)
             {
                 fsg_trash_down = 0;
-                fsg_trash_eat_up = 0;
+                fsg_shortcut_eat_up = 0;
                 return FSGUI_KEY_EATEN;
             }
             return FSGUI_KEY_PASS;
         }
-        if (p == 0x14 && !IS_FAKE(ev) && fsg_trash_shortcut_ready())
+        if (sc_press >= 0 && p == sc_press && !IS_FAKE(ev) && fsg_shortcut_ready())
         {
-            if (fsg_trash_task_active)
-                return FSGUI_KEY_EATEN;
-            fsg_trash_down = 1;
-            fsg_trash_task_active = 1;
-            if (!task_create("fsg_trash", 0x1e, 0x1000, fsg_trash_hold_task, 0))
+            if (fsg_shortcut_btn == 4)
             {
-                fsg_trash_down = 0;
-                fsg_trash_task_active = 0;
-                return FSGUI_KEY_PASS;
+                if (fsg_trash_task_active)
+                    return FSGUI_KEY_EATEN;
+                fsg_trash_down = 1;
+                fsg_trash_task_active = 1;
+                if (!task_create("fsg_trash", 0x1e, 0x1000, fsg_trash_hold_task, 0))
+                {
+                    fsg_trash_down = 0;
+                    fsg_trash_task_active = 0;
+                    return FSGUI_KEY_PASS;
+                }
+                return FSGUI_KEY_EATEN;
             }
+            fsg_shortcut_eat_up = 1;
+            fsgui_open(0);
             return FSGUI_KEY_EATEN;
         }
         return FSGUI_KEY_PASS;
@@ -991,11 +1010,12 @@ static unsigned int fsgui_keypress_raw(unsigned int ctx)
         return FSGUI_KEY_PASS;
     }
 
-    /* TRASH closes Film Shelf right back to Photo LV. */
-    if (p == 0x14) /* BGMT_TRASH */
+    /* Shortcut button or TRASH closes Film Shelf right back to Photo LV. */
+    if ((sc_press >= 0 && p == sc_press) || p == 0x14)
     {
         fsg_run = 0;
-        fsg_trash_eat_up = 1;
+        if (sc_press >= 0 && p == sc_press)
+            fsg_shortcut_eat_up = 1;
         fsgui_touch_mark_close();
         return FSGUI_KEY_EATEN;
     }
@@ -1242,11 +1262,11 @@ static struct menu_entry fsgui_menu[] =
         .help   = "Set WB Mode, Kelvin (2500-10000K), and Fuji R/B shift; PLAY saves to .REC.",
     },
     {
-        .name   = "TRASH -> Film Shelf",
-        .priv   = &fsg_trash_shelf,
-        .min    = 0, .max = 2,
-        .choices = (const char *[]) { "OFF", "Film mode (UD1)", "Always Photo LV" },
-        .help   = "Short TRASH opens Film Shelf (press again to close). Hold 0.45s for ML Menu.",
+        .name   = "Film Shelf button",
+        .priv   = &fsg_shortcut_btn,
+        .min    = 0, .max = 4,
+        .choices = (const char *[]) { "OFF", "REC (Photo LV)", "* AE-Lock", "AF Point [ ]", "TRASH (hold=ML)" },
+        .help   = "One-tap Film Shelf in Photo LV (press again to close). TRASH stays free for ML Menu.",
     },
     {
         .name   = "Colour Wheel",
@@ -1336,5 +1356,5 @@ MODULE_PROPHANDLERS_START()
 MODULE_PROPHANDLERS_END()
 
 MODULE_CONFIGS_START()
-    MODULE_CONFIG(fsg_trash_shelf)
+    MODULE_CONFIG(fsg_shortcut_btn)
 MODULE_CONFIGS_END()

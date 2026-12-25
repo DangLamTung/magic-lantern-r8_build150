@@ -460,6 +460,28 @@ void fsgui_sync_wb_from_camera(void)
     }
 }
 
+/* Push Canon R8 WB Mode & Kelvin directly via Photo PropMgr IDs
+ * (0x8000000D / 0x8000000E). Never call lens_set_kelvin() or push
+ * DSLR-only PROP_WB_MODE_LV (0x80050018), whose PROP_LEN is 0 on R8
+ * and triggers ML ASSERT in src/property.c:614. */
+static void fsgui_push_camera_wb(int wb_mode, int kelvin)
+{
+    if (wb_mode == FSG_WB_MODE_KELVIN)
+    {
+        int cm = 9; /* WB_KELVIN */
+        int k = (kelvin >= FSG_WB_K_MIN && kelvin <= FSG_WB_K_MAX)
+                ? fsg_round_k(kelvin) : 5500;
+        prop_request_change_unfiltered(0x8000000Du /* PROP_WB_MODE_PH */, &cm, 4);
+        prop_request_change_unfiltered(0x8000000Eu /* PROP_WB_KELVIN_PH */, &k, 4);
+    }
+    else if (wb_mode > FSG_WB_MODE_KEEP)
+    {
+        int cm = fsg_wb_mode_to_canon(wb_mode);
+        if (cm >= 0)
+            prop_request_change_unfiltered(0x8000000Du /* PROP_WB_MODE_PH */, &cm, 4);
+    }
+}
+
 /* Push WB Mode / Kelvin and Fuji-style shift pair (r,b) onto the camera.
  * Mapping documented in gui/fsg_wb.h: Fuji Blue + (cooler) -> Canon B/A -,
  * Fuji Red + (warmer) -> Canon G/M -. Payload format matches src/shoot.c:
@@ -482,17 +504,8 @@ void fsgui_apply_wb(void)
         int k = (fsg_wb.kelvin >= FSG_WB_K_MIN && fsg_wb.kelvin <= FSG_WB_K_MAX)
                 ? fsg_round_k(fsg_wb.kelvin) : 5500;
         fsg_wb.kelvin = k;
-        lens_set_kelvin(k);
     }
-    else if (fsg_wb.wb_mode > FSG_WB_MODE_KEEP)
-    {
-        int cm = fsg_wb_mode_to_canon(fsg_wb.wb_mode);
-        if (cm >= 0)
-        {
-            prop_request_change_unfiltered(0x80050018u /* PROP_WB_MODE_LV */, &cm, 4);
-            prop_request_change_unfiltered(0x8000000Du /* PROP_WB_MODE_PH */, &cm, 4);
-        }
-    }
+    fsgui_push_camera_wb(fsg_wb.wb_mode, fsg_wb.kelvin);
 
     v = ba & 0xFF;
     prop_request_change_unfiltered(0x80000011u /* PROP_WBS_BA */, &v, 4);
@@ -756,18 +769,9 @@ int fsgui_apply_film(int idx)
         int v;
 
         if (wmode == FSG_WB_MODE_KELVIN && wk >= FSG_WB_K_MIN)
-        {
-            lens_set_kelvin(fsg_round_k(wk));
-        }
+            fsgui_push_camera_wb(FSG_WB_MODE_KELVIN, wk);
         else if (wmode > FSG_WB_MODE_KEEP)
-        {
-            int cm = fsg_wb_mode_to_canon(wmode);
-            if (cm >= 0)
-            {
-                prop_request_change_unfiltered(0x80050018u /* PROP_WB_MODE_LV */, &cm, 4);
-                prop_request_change_unfiltered(0x8000000Du /* PROP_WB_MODE_PH */, &cm, 4);
-            }
-        }
+            fsgui_push_camera_wb(wmode, 0);
 
         v = ba & 0xFF;
         prop_request_change_unfiltered(0x80000011u /* PROP_WBS_BA */, &v, 4);
