@@ -30,6 +30,7 @@
 #include "../mlv_rec/mlv_rec_interface.h"
 
 #define CARD_COUNT 2
+#define MLV_MAX_SLOTS 2047
 #define RAW_MOVIE_FILENAME_SIZE 100
 #define VIDF_HDR_SIZE  64
 #define MAX_WRITE_SIZE (0xFFFE * 512)
@@ -109,9 +110,9 @@ extern volatile int raw_recording_state;
 extern void * fullsize_buffers[3];
 extern void * full_4k_buffer[F4K_MAX_BUFFERS];
 extern int full_4k_buffers, full_4k_largest;
-extern volatile struct frame_slot slots[2047];
+extern volatile struct frame_slot slots[MLV_MAX_SLOTS];
 extern int total_slot_count, valid_slot_count;
-extern volatile int slot_crx_bytes[2047];
+extern volatile int slot_crx_bytes[MLV_MAX_SLOTS];
 extern void * crm_mem;
 extern volatile int crm_clip;
 extern volatile int buffer_full;
@@ -123,7 +124,7 @@ extern char *raw_movie_filename;
 extern char chunk_filename[CARD_COUNT][FIO_MAX_PATH_LENGTH];
 extern int chunk_frame_count[CARD_COUNT];
 extern int chunk_audio_count;
-extern int writing_queue[2048];
+extern int writing_queue[MLV_MAX_SLOTS + 1];
 extern int writing_queue_head, writing_queue_tail;
 extern int writing_time[CARD_COUNT];
 extern int64_t written_chunk[CARD_COUNT];
@@ -191,7 +192,6 @@ int crx_compress_frame(int slot_index, void * fullsize_buffer, int timeout_ms);
 void crx_source_release(int i);
 void crx_frame_done_cbr(void * arg);
 void crx_sync_stop(void);
-int crx_sync_start(void);
 void crx_sync_process(int fullsize_index);
 void crx_sync_check(void);
 void crx_process_slot(int slot_index, int fullsize_index);
@@ -213,7 +213,6 @@ const char * clip_name(void);
 void clip_log_write(const char * text, int len);
 const char * audio_refused(void);
 void audio_start(void);
-int crm_write_sound(FILE **pf, void *chunk, int bytes);
 int crm_audio_write(FILE **pf, int *more, int which);
 int audio_write(FILE **pf, int *more, int end);
 void audio_finish(FILE **pf);

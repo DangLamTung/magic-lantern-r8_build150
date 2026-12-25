@@ -310,7 +310,7 @@ void audio_start()
 
 /* 1 = written, 0 = has to wait for the next file, -1 = writing failed */
 REQUIRES(RawRecTask)
-int crm_write_sound(FILE **pf, void *chunk, int bytes)
+static int crm_write_sound(FILE **pf, void *chunk, int bytes)
 {
     int t0 = get_ms_clock();
     int64_t offset = crm_write(pf, chunk, 0, bytes, 1);

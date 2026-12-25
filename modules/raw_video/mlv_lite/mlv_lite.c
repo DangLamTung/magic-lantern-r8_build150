@@ -366,7 +366,7 @@ static GUARDED_BY(LiveViewTask) int fullsize_buffer_pos = 0;        /* which of 
 // Protect frame slots and the write queue, for card spanning
 struct semaphore *write_queue_sem = NULL;
 
-volatile                 struct frame_slot slots[2047];      /* frame slots */
+volatile                 struct frame_slot slots[MLV_MAX_SLOTS];      /* frame slots */
 GUARDED_BY(settings_sem) int total_slot_count = 0;           /* how many frame slots we have (including the reserved ones) */
 GUARDED_BY(settings_sem) int valid_slot_count = 0;           /* total minus reserved */
 volatile                 int slot_crx_bytes[COUNT(slots)];   /* .CRM: size of the CRX sample in each slot */

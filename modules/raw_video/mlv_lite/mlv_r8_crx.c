@@ -466,7 +466,7 @@ void crx_sync_stop()
 
 /* Returns 1 if the frames come from the interrupt now; else crx_sync_why has the reason. */
 REQUIRES(settings_sem)
-int crx_sync_start()
+static int crx_sync_start()
 {
     uint8_t * canon = fullsize_buffers[1];
     int frame_size = raw_info.pitch * raw_info.height;
