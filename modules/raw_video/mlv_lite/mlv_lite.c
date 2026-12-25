@@ -3432,8 +3432,10 @@ static int crx_copy(int slot_index, int offset, int limit, uint64_t src, int siz
         return 1;
     }
 
-    /* the "Sub" header is in CPU memory, maybe not at a multiple of 8 */
-    const volatile uint32_t *cpu = crx_cpu_copy || (src & 7) ? craw_crx_cpu(src) : 0;
+    /* the "Sub" header is in CPU memory, maybe not at a multiple of 8;
+     * never fall back to per-word CPU copy for large chunks on DRAM Ch3 */
+    int use_cpu = (src & 7) || (crx_cpu_copy && !slots[slot_index].dram_ch);
+    const volatile uint32_t *cpu = use_cpu ? craw_crx_cpu(src) : 0;
     if (!cpu && (src & 7))
     {
         return 1;
@@ -4379,9 +4381,11 @@ static const char* get_cf_dcim_dir()
     return dcim_dir;
 }
 
+#define RAW_MOVIE_FILENAME_SIZE 100
+
 static char* get_next_raw_movie_file_name()
 {
-    static char filename[100];
+    static char filename[RAW_MOVIE_FILENAME_SIZE];
     const char * ext = crm_clip ? "CRM" : "MLV";
 
     struct tm now;
@@ -4806,10 +4810,10 @@ const char * crm_clip_init()
 static REQUIRES(RawRecTask)
 void crm_close_file(FILE **pf)
 {
-    /* a failed write may have left something after the last frame */
-    int64_t end = FIO_SeekSkipFile(*pf, 0, SEEK_CUR);
     if (*pf)
     {
+        /* a failed write may have left something after the last frame */
+        int64_t end = FIO_SeekSkipFile(*pf, 0, SEEK_CUR);
         crm_rec_finish(*pf, MAX(end, written_chunk[0]));
         FIO_CloseFile(*pf);
     }
@@ -4833,7 +4837,7 @@ static int crm_audio_write(FILE **pf, int *more, int which);
 static REQUIRES(RawRecTask)
 int crm_next_file(FILE **pf)
 {
-    char first[FIO_MAX_PATH_LENGTH];
+    char first[RAW_MOVIE_FILENAME_SIZE];
 
     /* The sound of the last frames; the next file starts with the sound of its first frame.
      * Canon delivers it in blocks of half a second: wait for the block with the end. */
@@ -5208,23 +5212,19 @@ int crx_clip_start()
     crx_verify_all = crm_clip;
     slots[0].frame_number = 1;
     int size = crx_compress_frame(0, first, 5000);
-    if (crm_clip && size == CRAW_CRX_BAD_FRAME && crx_stat.copy_failed[0] + crx_stat.copy_failed[1])
+    if (crm_clip && size == CRAW_CRX_BAD_FRAME && !slots[0].dram_ch &&
+        crx_stat.copy_failed[0] + crx_stat.copy_failed[1])
     {
         crx_cpu_copy = 1;
         size = crx_compress_frame(0, first, 5000);
     }
-    /* the same for the slots on DRAM Ch3 */
+    /* the same for the slots on DRAM Ch3 (never fall back to per-word CPU copy: too slow) */
     for (int i = 1; crm_clip && size > 0 && !crx_cpu_copy && i < total_slot_count; i++)
     {
         if (slots[i].dram_ch && slots[i].status == SLOT_FREE)
         {
             slots[i].frame_number = 1;
             size = crx_compress_frame(i, first, 5000);
-            if (size == CRAW_CRX_BAD_FRAME && crx_stat.copy_failed[0] + crx_stat.copy_failed[1])
-            {
-                crx_cpu_copy = 1;
-                size = crx_compress_frame(i, first, 5000);
-            }
             break;
         }
     }
