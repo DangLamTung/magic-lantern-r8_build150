@@ -134,8 +134,8 @@ int yh_m2m_copy(uint64_t src_ibus, uint64_t dst_ibus, uint32_t bytes,
     /* One transfer = one row of `line` bytes, `rows` of them. Both pitches equal,
      * so the engine walks the buffer as a plain contiguous block. */
     line = 0x8000u;
-    while (line > 32u && (bytes % line)) line >>= 1;
-    if (bytes % line) return -1;
+    while (line > 32u && ((bytes % line) || (bytes / line) > 65535u)) line >>= 1;
+    if ((bytes % line) || (bytes / line) > 65535u) return -1;
     rows = bytes / line;
 
     take_semaphore(yh_m2m_mutex, 0);

@@ -325,12 +325,12 @@ typedef int (*yh_set_jpeg_fn)(uint32_t path_id, const uint32_t *param, const cha
 /* small helpers                                                       */
 /* ------------------------------------------------------------------ */
 
-/* Reading a 32-bit word at an odd-2 address from ROM/RAM: two 16-bit loads are
- * always legal, a misaligned 32-bit load may fault. */
+#include "r8_mem.h"
+#include "r8_strbuf.h"
+
 static uint32_t yh_rd32(uint32_t a)
 {
-    if ((a & 3u) == 0u) return MEM(a);
-    return (uint32_t)(uint16_t)MEM(a) | ((uint32_t)(uint16_t)MEM(a + 2u) << 16);
+    return r8_rd32((uintptr_t)a);
 }
 
 static uint32_t yh_cp15_cpacr(void)
@@ -828,8 +828,11 @@ static int yh_grade_ch3(const uint32_t *param)
      * stay short enough not to swallow it. */
     if (lo == yh_last_ch3_lo && (now - yh_last_ch3_ms) < 400u) YH_OUT(0);
 
-    w = (yh_width >= 64) ? yh_width : 6000;
-    h = (yh_height >= 64) ? yh_height : 4000;
+    /* Never blindly assume 6000x4000 (48 MB) on smaller/cropped stills:
+     * require explicit verified geometry from config until dynamic param[] decoding lands. */
+    if (yh_width < 64 || yh_height < 64) { yh_apply_rc = -3; YH_OUT(-3); }
+    w = yh_width;
+    h = yh_height;
     stride = (yh_stride >= w * 2) ? yh_stride : (w * 2);
     if ((uint32_t)stride * YH_CH3_STRIP_H > loc_strip_sz) { yh_apply_rc = -5; YH_OUT(-5); }
     if (loc_scratch_sz < yh_uyvy_scratch_size(w, h)) { yh_apply_rc = -5; YH_OUT(-5); }
@@ -1631,7 +1634,9 @@ static void yh_arm_log(const char *stage, int rc)
     if (n > 0 && yh_arm_log_n + n < (int)sizeof(yh_arm_logbuf)) yh_arm_log_n += n;
     yh_arm_log_dirty = 1;
     sei(flags);
-    yh_arm_log_flush();
+    /* Never perform SD card FIO from inside Canon's develop hook or while recording. */
+    if (!yh_busy && !RECORDING)
+        yh_arm_log_flush();
 }
 
 static void yh_auto_flush(void);
@@ -1792,15 +1797,14 @@ static void yh_read_film_look(void)
  * patch pages could not be allocated because yuvhook was still holding ~1 MB of stills
  * scratch + strip. Relying on the shoot CBR alone is not enough - it does not run while
  * the camera sits in Movie mode idle. */
+static volatile int yh_movie_release_req;
+
 static unsigned int yh_seconds_cbr(unsigned int ctx)
 {
     (void)ctx;
-    if (is_movie_mode() && !yh_busy) yh_release_pending();
-    if (is_movie_mode() && !yh_busy && (yh_armed || yh_scratch || yh_strip_alloc))
-    {
-        if (yh_armed) yh_disarm();
-        yh_free_buffers();
-    }
+    /* Defer unpatch/free out of CBR_SECONDS_CLOCK into yh_shoot_cbr (shoot_task). */
+    if (is_movie_mode() && !RECORDING)
+        yh_movie_release_req = 1;
     return 0;
 }
 
@@ -1810,6 +1814,16 @@ static unsigned int yh_shoot_cbr(unsigned int ctx)
     static int busy_drawn = 0;
     static int ticks = 0;
     (void)ctx;
+    if (yh_movie_release_req && !yh_busy && !RECORDING)
+    {
+        yh_movie_release_req = 0;
+        yh_release_pending();
+        if (is_movie_mode() && (yh_armed || yh_scratch || yh_strip_alloc))
+        {
+            if (yh_armed) yh_disarm();
+            yh_free_buffers();
+        }
+    }
 
     /* Auto-arm safely after boot (in shoot_task, never inside MODULE_INIT).
      * Never hold 637 KB of stills scratch/strip buffers in Movie mode (caused
@@ -1962,6 +1976,31 @@ static int yh_arm(const char *why)
     yh_arm_log("convert ok", 0);
     yh_patch.keep_rom_memtype = 1;   /* ROM page: keep the flash attributes */
 
+    /* Allocate buffers BEFORE patching ROM so Canon can never enter yh_entry
+     * with NULL buffers or partially-armed state. */
+    yh_release_pending();
+    if (!yh_scratch)
+    {
+        uint32_t need = yh_uyvy_scratch_size(6000, 4000);
+        yh_scratch = malloc(need);
+        yh_scratch_sz = yh_scratch ? need : 0;
+    }
+    if (!yh_strip)
+    {
+        uint32_t need = 12000u * YH_CH3_STRIP_H;
+        yh_strip_alloc = malloc(need + 64u);
+        yh_strip = yh_strip_alloc
+            ? (uint8_t *)(((uintptr_t)yh_strip_alloc + 31u) & ~(uintptr_t)31u) : 0;
+        yh_strip_sz = yh_strip ? need : 0;
+        if (yh_strip) yh_cache_clean_invalidate((uint32_t)(uintptr_t)yh_strip, need);
+    }
+    if (!yh_scratch || !yh_strip)
+    {
+        yh_arm_log("arm failed: oom", -9);
+        yh_free_buffers();
+        return -9;
+    }
+
     yh_arm_log("pre mmu_reserve", 0);
     rc_res = mmu_reserve_pages_for_patches(&yh_patch, 1u);
     yh_arm_log("post mmu_reserve", rc_res);
@@ -1969,6 +2008,7 @@ static int yh_arm(const char *why)
     {
         yh_log_mem("mmu_reserve failed", rc_res, -4);
         yh_arm_log("mmu_reserve failed", rc_res);
+        yh_free_buffers();
         return -4;
     }
     yh_arm_log("pre apply_patches", 0);
@@ -1978,35 +2018,8 @@ static int yh_arm(const char *why)
     if (rc != E_PATCH_OK)
     {
         yh_log_mem(why, rc_res, rc);
-        return -4;
-    }
-
-    yh_release_pending();
-    if (!yh_scratch)
-    {
-        uint32_t need = yh_uyvy_scratch_size(6000, 4000);
-        yh_arm_log("pre scratch malloc", (int)need);
-        yh_scratch = malloc(need);   /* cached: only the CPU touches it (F6) */
-        yh_scratch_sz = yh_scratch ? need : 0;
-        yh_arm_log("post scratch malloc", yh_scratch ? 0 : -1);
-    }
-    if (!yh_strip)
-    {
-        uint32_t need = 12000u * YH_CH3_STRIP_H;     /* 32 rows @ 6000px */
-        yh_arm_log("pre strip malloc", (int)need);
-        yh_strip_alloc = malloc(need + 64u);
-        yh_strip = yh_strip_alloc
-            ? (uint8_t *)(((uintptr_t)yh_strip_alloc + 31u) & ~(uintptr_t)31u) : 0;
-        yh_strip_sz = yh_strip ? need : 0;
-        if (yh_strip) yh_cache_clean_invalidate((uint32_t)(uintptr_t)yh_strip, need);
-        yh_arm_log("post strip malloc", yh_strip ? 0 : -1);
-    }
-    if (!yh_scratch || !yh_strip)
-    {
-        yh_arm_log("arm failed: oom", -9);
-        unpatch_memory((uintptr_t)YH_HOOK_ADDR);
         yh_free_buffers();
-        return -9;
+        return -4;
     }
 
     yh_arm_log("m2m_init", yh_m2m_init());
@@ -2020,7 +2033,7 @@ static int yh_arm(const char *why)
     {
         uint32_t np[4] = { 0, 0, 0, 0 };
         int prc = yh_neon_probe(np);
-        yh_neon_use = (prc == 0 && yh_neon_ready()) ? 1 : 0;
+        yh_neon_use = (prc == 1 && yh_neon_ready()) ? 1 : 0;
         {
             char nb[96];
             snprintf(nb, sizeof(nb), "neon probe rc=%d cpacr=%08X mvfr0=%08X mvfr1=%08X use=%d",
@@ -2469,7 +2482,7 @@ static void yh_auto_flush(void)
 
 static MENU_UPDATE_FUNC(yh_upd_state)
 {
-    yh_auto_flush();
+    /* Never perform SD FIO inside MENU_UPDATE_FUNC. */
     MENU_SET_VALUE("%s calls=%d caps=%d graded=%d %dms rc=%d",
                    yh_armed ? "ARMED" : "off", (unsigned)yh_calls, (int)yh_ncap,
                    (int)yh_applied, (int)yh_apply_ms, (int)yh_apply_rc);
@@ -2827,6 +2840,8 @@ static unsigned int yh_init(void)
 {
     yh_cpacr = yh_cp15_cpacr();
 
+    menu_add("Debug", yh_menu, COUNT(yh_menu));
+#ifdef YUVHOOK_BOOT_RUN
     if (yh_selftest_boot)
     {
         FILE *f;
@@ -2914,7 +2929,6 @@ static unsigned int yh_init(void)
         }
     }
 
-    menu_add("Debug", yh_menu, COUNT(yh_menu));
     if (yh_autoarm && yh_selftest_boot)
     {
         int arm_rc = yh_arm("arm(init)");
@@ -2949,12 +2963,17 @@ static unsigned int yh_init(void)
             }
         }
     }
+#endif
     return 0;
 }
 
 static unsigned int yh_deinit(void)
 {
-    yh_disarm();
+    int i;
+    for (i = 0; i < 60 && yh_busy; i++) msleep(50);
+    if (yh_busy) return 0; /* avoid unloading while Canon develop hook is inside module */
+    if (!RECORDING)
+        yh_disarm();
     yh_free_buffers();
     yh_release_pending();
     return 0;
@@ -2974,6 +2993,9 @@ MODULE_CONFIGS_START()
     MODULE_CONFIG(yh_autoarm)
     MODULE_CONFIG(yh_selftest_boot)
     MODULE_CONFIG(yh_neon_probe_on)
+    MODULE_CONFIG(yh_neon_on)
+    MODULE_CONFIG(yh_budget_ms)
+    MODULE_CONFIG(yh_hal1pass)
     MODULE_CONFIG(yh_arm_lv)
     MODULE_CONFIG(yh_apply_auto_on)
     MODULE_CONFIG(yh_tp_on)

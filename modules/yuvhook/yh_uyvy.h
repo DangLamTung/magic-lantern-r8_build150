@@ -1076,6 +1076,13 @@ static void yh_uyvy_stats(const void *p, uint32_t bytes, int *mc, int *md, int *
     long sc = 0, sd = 0, n = 0;
     int lo = 255, hi = 0, i, x;
 
+    if (bytes < 1024u)
+    {
+        if (mc) *mc = 0;
+        if (md) *md = 0;
+        if (spread) *spread = 0;
+        return;
+    }
     for (i = 0; i < 16; i++)
     {
         uint32_t off = (uint32_t)((long long)i * (bytes - 1024) / 16);
