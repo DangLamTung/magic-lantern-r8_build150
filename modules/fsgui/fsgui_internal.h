@@ -71,21 +71,32 @@ extern fs_wb_t        fsg_wb;
 extern char           fsg_paths[FSG_MAX_LABELS][96];
 extern char           fsg_names[FSG_MAX_LABELS][36];
 extern int            fsg_real_files;
+extern volatile int   fsg_run;
+extern volatile int   fsg_screen;
 extern fs_creator_t   fsg_cr;
 extern int            fsg_photo_look_on;
 extern int            fsg_hal_radius_from_recipe;
 extern int            fsg_cr_ready;
+extern volatile int   fsg_cr_save_req;
 extern char           fsg_slot_names[FS_CREATOR_SLOTS][24];
 extern int            fsg_cr_sig_valid;
 extern volatile int   fsg_sel_req;
+extern volatile int   fsg_apply_req;
+extern volatile int   fsg_apply_busy;
+extern volatile int   fsg_wb_req;
+extern volatile int   fsg_aspect_req;
+extern volatile int   fsg_tool_req;
 extern volatile int   fsg_lens_req;
+extern int            fsg_set_count;
 extern uint32_t       fsg_last_len;
 extern fsg_rec_t      fsg_recs[FSG_MAX_LABELS];
 extern int            fsg_active_idx;
 extern char           fsg_active_name[40];
 #define FSGUI_ASPECT_N 5
 extern const fsg_aspect_t fsg_aspects[FSGUI_ASPECT_N];
+extern int            fsg_aspect_sel;
 extern int            fsg_aspect_saved;
+extern int            fsg_tool_sel;
 
 /* fsgui_storage.c */
 void fsgui_scan_films(void);
@@ -114,6 +125,11 @@ void fsgui_sel_creator_load(void *p, int s);
 void fsgui_sel_creator_wheel(void *p, int s);
 int  fsgui_bake_wheel(char *msg, int cap);
 void fsgui_sel_bake(void *p, int s);
+
+/* fsgui_touch.c */
+void fsgui_touch_reset(void);
+void fsgui_touch_mark_close(void);
+int  fsgui_touch_c5(struct event *ev);
 
 /* fsgui.c */
 void fsgui_open(int screen);

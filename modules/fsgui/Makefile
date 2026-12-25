@@ -8,7 +8,7 @@ GUI_OBJS = $(BUILD_DIR)/gui_fsg.o $(BUILD_DIR)/gui_fsg_dat.o \
 SE_DIR  = ../fspost/se
 SE_OBJS = $(BUILD_DIR)/se_look.o $(BUILD_DIR)/se_stock.o $(BUILD_DIR)/se_wb.o \
           $(BUILD_DIR)/se_se.o $(BUILD_DIR)/se_grade.o $(BUILD_DIR)/se_lut.o
-MODULE_OBJS = $(BUILD_DIR)/fsgui.o $(BUILD_DIR)/fsgui_storage.o $(BUILD_DIR)/fsgui_creator.o $(BUILD_DIR)/r8_blob.o $(GUI_OBJS) $(SE_OBJS)
+MODULE_OBJS = $(BUILD_DIR)/fsgui.o $(BUILD_DIR)/fsgui_storage.o $(BUILD_DIR)/fsgui_creator.o $(BUILD_DIR)/fsgui_touch.o $(BUILD_DIR)/r8_blob.o $(GUI_OBJS) $(SE_OBJS)
 MODULE_CFLAGS = -I./gui -I$(SE_DIR)
 TOP_DIR = ../..
 

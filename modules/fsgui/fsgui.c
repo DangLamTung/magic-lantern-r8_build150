@@ -8,17 +8,17 @@ char           fsg_paths[FSG_MAX_LABELS][96];
 char           fsg_names[FSG_MAX_LABELS][36];
 int            fsg_real_files;
 
-static volatile int   fsg_run;
+volatile int   fsg_run;
 static volatile int   fsg_task_alive;     /* draw task has not finished its cleanup */
-static volatile int   fsg_screen;        /* 0 shelf, 1 aspect, 2 wb,
-                                          * 3 tools, 4 colour creator      */
+volatile int   fsg_screen;        /* 0 shelf, 1 aspect, 2 wb,
+                                   * 3 tools, 4 colour creator      */
 fs_creator_t   fsg_cr;             /* the 12-wedge wheel's state     */
 /* In-shutter grain/halation switch. Lives in the menu only: yuvhook re-reads the
  * bridge file on demand, so persisting it here is not required. */
 int            fsg_photo_look_on;
 int            fsg_hal_radius_from_recipe = 16;
 int            fsg_cr_ready;
-static volatile int   fsg_cr_save_req;    /* PLAY pressed on the wheel      */
+volatile int   fsg_cr_save_req;    /* PLAY pressed on the wheel      */
 char           fsg_slot_names[FS_CREATOR_SLOTS][24];
 
 /* Cheap signature of everything the creator screen draws, so the 30 ms loop can
@@ -48,15 +48,15 @@ int      fsg_cr_sig_valid;
 static int      fsg_cr_refresh;
 
 volatile int   fsg_sel_req = -1;  /* requested selection from keys */
-static volatile int   fsg_apply_req;     /* 1 = SET pressed, apply selected */
-static volatile int   fsg_apply_busy;
+volatile int   fsg_apply_req;     /* 1 = SET pressed, apply selected */
+volatile int   fsg_apply_busy;
 static volatile int   fsg_dump_req;      /* 1 = dump User Def 1 blob to SD */
-static volatile int   fsg_wb_req;        /* 1 = SET pressed on the WB screen */
-static volatile int   fsg_aspect_req;    /* 1..FSGUI_ASPECT_N = aspect idx+1 to save */
-static volatile int   fsg_tool_req;      /* 1..3 = tool index+1 requested */
+volatile int   fsg_wb_req;        /* 1 = SET pressed on the WB screen */
+volatile int   fsg_aspect_req;    /* 1..FSGUI_ASPECT_N = aspect idx+1 to save */
+volatile int   fsg_tool_req;      /* 1..3 = tool index+1 requested */
 volatile int   fsg_lens_req;      /* 1 = inject a fake RF lens for testing */
 
-static int            fsg_set_count;
+int            fsg_set_count;
 static int            fsg_last_rc = -999;
 uint32_t       fsg_last_len;
 static char           fsg_status[64];
@@ -89,11 +89,11 @@ const fsg_aspect_t fsg_aspects[FSGUI_ASPECT_N] =
     { "1:1  Square",      "Canon 1:1 slot",                  1 },
 };
 
-static int            fsg_aspect_sel;
+int            fsg_aspect_sel;
 int            fsg_aspect_saved = -1;
 
 /* ---- Tools screen (screen 3) ---- */
-static int            fsg_tool_sel;
+int            fsg_tool_sel;
 static const char    *fsg_tool_labels[FSGUI_TOOL_N] =
 {
     "Dump User Def 1 -> SD",
@@ -226,8 +226,8 @@ static void fsgui_draw_task(void *unused)
     fsg_shelf.title = "FILM SHELF";
     fsg_shelf.grain = 0;
     fsg_shelf.strength = 100;
-    fsg_shelf.hint_l = "LEFT/RIGHT film  Q screen";
-    fsg_shelf.hint_r = "SET apply  MENU exit";
+    fsg_shelf.hint_l = "Swipe/Tap: Film   Q: Screen";
+    fsg_shelf.hint_r = "SET/Tap: Apply   MENU: Close";
 
     fsgui_scan_films();
 
@@ -294,6 +294,7 @@ static void fsgui_draw_task(void *unused)
         if (get_halfshutter_pressed())
         {
             fsg_run = 0;
+            fsgui_touch_mark_close();
             break;
         }
 
@@ -369,8 +370,8 @@ static void fsgui_draw_task(void *unused)
                 badge_buf[36] = '\0';
                 fsg_shelf.badge = badge_buf;
             }
-            fsg_shelf.hint_l = "< > / Wheel: Browse";
-            fsg_shelf.hint_r = "SET: Apply   MENU: Close";
+            fsg_shelf.hint_l = "Swipe/Tap: Film   Q: Screen";
+            fsg_shelf.hint_r = "SET/Tap: Apply   MENU: Close";
             fsg_draw_shelf(&fsg_shelf);
             break;
         }
@@ -510,6 +511,7 @@ static void fsgui_draw_task(void *unused)
         {
             fsg_close_req = 0;
             fsg_run = 0;
+            fsgui_touch_mark_close();
             gui_stop_menu();
             clrscr();
             msleep(120);
@@ -538,6 +540,7 @@ static void fsgui_draw_task(void *unused)
     fsg_chrome_reset();
     clrscr();
     SetGUIRequestMode(0);       /* exit GUIMODE_ML_MENU back to LiveView IDLE */
+    fsgui_touch_mark_close();
 
     /* Save captured raw keycodes to ML/LOGS/FSGUI_KEYS.LOG for diagnosis. */
     if (fsg_key_log_n > 0)
@@ -573,6 +576,7 @@ static void fsgui_draw_task(void *unused)
 void fsgui_open(int screen)
 {
     fsg_screen = screen;
+    fsgui_touch_reset();
     /* Close the ML menu first so ML's menu_redraw_task does not draw over
      * fsgui_draw_task or swallow keys while Film Shelf is open. */
     gui_stop_menu();
@@ -705,6 +709,7 @@ static unsigned int fsgui_keypress(unsigned int key)
         if (key == MODULE_KEY_MENU)
         {
             fsg_run = 0;
+            fsgui_touch_mark_close();
             return FSGUI_KEY_EATEN;
         }
         if (key == MODULE_KEY_PLAY)
@@ -822,6 +827,7 @@ static unsigned int fsgui_keypress(unsigned int key)
 
     case MODULE_KEY_MENU:
         fsg_run = 0;
+        fsgui_touch_mark_close();
         return FSGUI_KEY_EATEN;
 
     case MODULE_KEY_PRESS_SET:
@@ -864,14 +870,24 @@ static unsigned int fsgui_keypress_raw(unsigned int ctx)
 {
     struct event *ev = (struct event *)ctx;
     int p;
-    if (!ev || !fsg_run)
+    if (!ev)
+        return FSGUI_KEY_PASS;
+
+    if (ev->param == 0xC5 && !gui_menu_shown())
+        return (unsigned int)fsgui_touch_c5(ev);
+
+    if (!fsg_run)
         return FSGUI_KEY_PASS;
 
     p = ev->param;
 
     if (gui_menu_shown())
     {
-        if (p == 0x9F) fsg_run = 0;   /* half-shutter also closes us */
+        if (p == 0x9F)
+        {
+            fsg_run = 0;   /* half-shutter also closes us */
+            fsgui_touch_mark_close();
+        }
         return FSGUI_KEY_PASS;
     }
 
@@ -895,6 +911,7 @@ static unsigned int fsgui_keypress_raw(unsigned int ctx)
     if (p == 0x9F) /* BGMT_PRESS_HALFSHUTTER */
     {
         fsg_run = 0;
+        fsgui_touch_mark_close();
         return FSGUI_KEY_PASS;
     }
 
