@@ -946,7 +946,7 @@ void boot_post_init_task(void)
 #endif
 #endif // (CONFIG_CRASH_LOG)
 
-    DebugMsg( DM_MAGIC, 3, "Magic Lantern %s (%s)",
+    DebugMsg( DM_MAGIC, 3, "Magic Lantern (UNOFFICIAL R8) %s (%s)",
         build_version,
         build_id
     );

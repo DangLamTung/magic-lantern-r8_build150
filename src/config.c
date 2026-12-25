@@ -193,7 +193,8 @@ int config_save_file(const char *filename)
     msg[0] = '\0';
   
     snprintf( msg, MAX_SIZE,
-        "# Magic Lantern %s (%s)\n"
+        "# Magic Lantern (UNOFFICIAL R8 build) %s (%s)\n"
+        "# Repo: https://github.com/DangLamTung/magic-lantern-r8_build150\n"
         "# Built on %s by %s\n",
         build_version,
         build_id,

@@ -1307,7 +1307,7 @@ static MENU_UPDATE_FUNC(fps_timer_print)
     );
 
     if (t_max <= t_min)
-        MENU_SET_WARNING(MENU_WARN_NOT_WORKING, "Internal error - please report to ML devs.");
+        MENU_SET_WARNING(MENU_WARN_NOT_WORKING, "Internal error - report to DangLamTung/magic-lantern-r8_build150");
     else
         MENU_SET_ICON(MNI_PERCENT, sqrtf(t - t_min) * 100  / sqrtf(t_max - t_min));
 }

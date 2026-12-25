@@ -599,6 +599,7 @@ $(BUILD_DIR)/version.bin: FORCE | $(BUILD_DIR)
 	@echo '' > $@.tmp
 	@echo '' >> $@.tmp
 	@echo 'Magic Lantern $(VERSION)' >> $@.tmp
+	@echo 'UNOFFICIAL R8 build - https://github.com/DangLamTung/magic-lantern-r8_build150' >> $@.tmp
 	@echo 'Camera   : $(MODEL)' >> $@.tmp
 	@echo 'Firmware : $(FW_VERSION)' >> $@.tmp
 	@printf 'Commit: ' >> $@.tmp

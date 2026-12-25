@@ -41,20 +41,21 @@ draw_beta_warning()
 {
     bmp_fill(COLOR_BLACK, 0, 0, 720, 480);
 
-    bmp_printf(FONT_CANON, 242, 53, "Magic Lantern");
+    bmp_printf(FONT_CANON, 160, 53, "Magic Lantern (Unofficial R8)");
 
-    bmp_printf(FONT_MED | FONT_ALIGN_CENTER, 360, 150, "This is a development snapshot for testing purposes.");
+    bmp_printf(FONT_MED | FONT_ALIGN_CENTER, 360, 150, "UNOFFICIAL EOS R8 build (not official Magic Lantern).");
 
-    bmp_printf(FONT_MED | FONT_ALIGN_CENTER, 360, 200, "Please report all bugs at www.magiclantern.fm.");
+    bmp_printf(FONT_MED | FONT_ALIGN_CENTER, 360, 200, "Report bugs ONLY at github.com/DangLamTung/");
+    bmp_printf(FONT_MED | FONT_ALIGN_CENTER, 360, 230, "magic-lantern-r8_build150 (NOT magiclantern.fm).");
 
-    bmp_printf(FONT_MED | FONT_ALIGN_CENTER, 360, 250, "Be careful using it for production work.      ");
+    bmp_printf(FONT_MED | FONT_ALIGN_CENTER, 360, 270, "Be careful using it for production work.      ");
 
-    bmp_printf(FONT_MED | FONT_ALIGN_CENTER, 360, 300, "Enjoy!");
+    bmp_printf(FONT_MED | FONT_ALIGN_CENTER, 360, 310, "Enjoy!");
     
     bmp_printf(FONT_MED | FONT_ALIGN_CENTER, 360, 350, "(Press any camera button to enter ML settings)");
 
     big_bmp_printf(FONT_MED,  10,  410,
-        "Magic Lantern version: %s\n"
+        "ML (UNOFFICIAL R8) version: %s\n"
         "Git commit: %s\n"
         "Built on %s by %s.",
         build_version,
@@ -93,7 +94,7 @@ draw_help_not_installed_page()
 
     bmp_printf(FONT_MED, 10, 200, "Make sure all ML files are installed to your card.        ");
 
-    bmp_printf(FONT_MED, 10, 250, "See http://wiki.magiclantern.fm/install for instructions. ");
+    bmp_printf(FONT_MED, 10, 250, "UNOFFICIAL R8 build: github.com/DangLamTung/magic-lantern-r8_build150");
 }
 
 void menu_help_show_page(int page)
