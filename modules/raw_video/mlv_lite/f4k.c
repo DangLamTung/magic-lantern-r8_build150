@@ -55,9 +55,11 @@ static void job_address_hook(void *job, uint32_t *out);
 /* In pages of 64 KB, one page per apply_patches() call. The word that makes Canon use the new
  * setting comes last. */
 static struct patch patches[] = {
-    /* 0xE0CA4044 returns the address for the second output: ldr.w pc, [pc, #0] + our function */
-    { .addr = (uint8_t *) 0xE0CA4044, .old_value = 0x460CB530, .new_value = 0xF000F8DF, .is_instruction = 1 },
+    /* 0xE0CA4044 returns the address for the second output: ldr.w pc, [pc, #0] + our function.
+     * Keep the literal (0xE0CA4048) before the branch so patching writes the target first
+     * and remove_patches() (reverse order) removes the branch before restoring the literal. */
     { .addr = (uint8_t *) 0xE0CA4048, .old_value = 0xF6CFB085, .new_value = 0 /* set at boot */ },
+    { .addr = (uint8_t *) 0xE0CA4044, .old_value = 0x460CB530, .new_value = 0xF000F8DF, .is_instruction = 1 },
     /* BoomerSelector.c:358 asserts when channel 3 changes its source: beq -> b */
     { .addr = (uint8_t *) 0xE0840548, .old_value = 0xD00742A0, .new_value = 0xE00742A0, .is_instruction = 1 },
     /* record of stock 4K: second output off -> after the shrink, and its DMA setting */
@@ -82,7 +84,7 @@ void f4k_patch(void)
 {
     if (patched) return;
 
-    patches[1].new_value = (uint32_t) &job_address_hook;
+    patches[0].new_value = (uint32_t) &job_address_hook;
     for (int i = 0; i < COUNT(patches); i++)
     {
         patches[i].size = 4;
@@ -187,6 +189,7 @@ uint32_t f4k_frames(void) { return frame.frames; }
 
 void f4k_release(int buffer)
 {
+    __asm__ __volatile__ ("mcr p15, 0, %0, c7, c10, 5" :: "r" (0) : "memory");
     frame.state[buffer] = F4K_FREE;
 }
 
