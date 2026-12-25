@@ -97,7 +97,9 @@ There is no fixed bitrate, the scene decides: noise, fine detail and light make 
   room, less in a bright one.
 - At 4 GB the clip now goes on in a new file. Tested on a computer, not on the camera yet; the two clips above were made
   before that.
-- Frames of every size were decoded, 6 to 11 from the start to the end of each 6016×3400 clip.
+- Every frame decoded, none damaged: `M24-1048` (1920×1080, 134 frames), `M24-1115` (3520×1980, 1,906) and `M24-1118` and
+  `M24-1119` (6016×2516, 143 and 6).
+- Samples only so far for the other clips; for 6016×3400 that is 6 to 11 frames from the start to the end of each clip.
 
 ![6016x3400 CRM frame](img/crm_6k_lantern.jpg)
 
