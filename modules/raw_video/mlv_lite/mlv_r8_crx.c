@@ -89,32 +89,29 @@ static int crx_copy(int slot_index, int offset, int limit, uint64_t src, int siz
     }
 
     int rem = size - done;
-    int rem64 = rem & ~63;
-    if (rem64 > 0)
+    int rem64 = CRX_AL64(rem);
+    if (offset + done + rem64 > limit) rem64 = rem & ~63;
+    if (rem64 && edmac_copy_rectangle_ibus(dst + done, src + done, 64, 0, 0,
+                                           64, 0, 0, 64, rem64 / 64) != 0)
     {
-        if (offset + done + rem64 > limit) return 1;
-        if (edmac_copy_rectangle_ibus(dst + done, src + done, 64, 0, 0,
-                                      64, 0, 0, 64, rem64 / 64) != 0)
-        {
-            return 1;
-        }
-        done += rem64;
-        rem -= rem64;
-    }
-    if (rem <= 0) return 0;
-    /* Copy exact remaining bytes (< 64) without ever overwriting past limit or next slot. */
-    const volatile uint8_t *srcc = (const volatile uint8_t *)craw_crx_cpu(src + (uint32_t)done);
-    if (!srcc)
-    {
-        if (offset + done + 64 <= limit)
-            return edmac_copy_rectangle_ibus(dst + done, src + done, 64, 0, 0,
-                                             64, 0, 0, 64, 1);
         return 1;
     }
-    if (offset + done + rem > limit) return 1;
-    for (int i = 0; i < rem; i++)
+    done += rem64;
+    if (done >= size)
     {
-        ((uint8_t *)slots[slot_index].ptr)[offset + done + i] = srcc[i];
+        return 0;
+    }
+
+    /* no room for a whole EDMAC line: the last words with the CPU. slot_write32 also
+     * reaches DRAM Ch3, where slots[].ptr is a bus address. */
+    const volatile uint32_t *tail = craw_crx_cpu(src + done);
+    if (!tail || offset + ((size + 3) & ~3) > limit)
+    {
+        return 1;
+    }
+    for (int i = 0; done < size; i++, done += 4)
+    {
+        slot_write32(slot_index, offset + done, tail[i]);
     }
     return 0;
 }

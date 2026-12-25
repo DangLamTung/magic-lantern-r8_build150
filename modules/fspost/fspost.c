@@ -24,6 +24,7 @@
 #include "../r8_common/r8_mem.h"
 #include "../r8_common/r8_strbuf.h"
 #include "../r8_common/r8_fio.h"
+#include "fspost_poll.h"
 
 /* Aspect presets:
  * 0=3:2 (full), 1=65:24 XPan, 2=2.39:1 Cine, 3=2.00:1 Univ,
@@ -47,8 +48,7 @@ static void fp_log_line(const char *msg);
 
 static volatile int fp_busy;
 static char fp_last_msg[64] = "Idle";
-static char fp_last_seen[32] = "";
-static int  fp_seen_init = 0;
+static struct fp_poll_state fp_poll;
 
 static const char *fp_aspect_names[] = {
     "OFF (3:2 Full)",
@@ -418,12 +418,18 @@ static const char *fp_dcim_dir(void)
     return cached_dir;
 }
 
-/* Find newest JPG inside dir (handles 101CANON+, _MG_*, custom prefixes, rollover). */
-static int fp_find_latest_jpg(const char *dir, char *out_name, size_t cap)
+/* Find newest non-XP_ JPG inside dir (handles 101CANON+, _MG_*, custom prefixes, rollover). */
+static int fp_find_latest_jpg(const char *dir, char *out_name, size_t cap, uint32_t *out_ts)
 {
-    if (!r8_find_latest_dcim_file(dir, ".JPG", out_name, (int)cap))
+    if (!r8_find_latest_dcim_file(dir, ".JPG", "XP_", out_name, (int)cap, out_ts))
         return -2;
     return 0;
+}
+
+static int fp_find_latest_cb(void *ctx, char *out_name, size_t cap, uint32_t *out_ts)
+{
+    (void)ctx;
+    return fp_find_latest_jpg(fp_dcim_dir(), out_name, cap, out_ts);
 }
 
 static char fp_logbuf[1024];
@@ -457,7 +463,7 @@ static void fp_worker_task(void *wait_flush)
     if (wait_flush)
         msleep(900);
 
-    if (fp_find_latest_jpg(dir, fname, sizeof(fname)) != 0)
+    if (fp_find_latest_jpg(dir, fname, sizeof(fname), NULL) != 0)
     {
         snprintf(fp_last_msg, sizeof(fp_last_msg), "No IMG_*.JPG");
         snprintf(logb, sizeof(logb), "dir=%s err=no_jpg\n", dir);
@@ -562,10 +568,6 @@ static void fp_selftest(void)
  * LiveView streams, which is exactly the kind of synchronous FAT32 I/O that
  * makes Canon miss the INT-10h deadline. The shutter counter property tells us
  * when a picture was actually taken, so the scan now only runs after a shot. */
-static volatile int fp_shot_pending;
-static volatile uint32_t fp_shot_ms;
-static int fp_logged_defer;      /* one log line per shot for the safety gate */
-
 PROP_HANDLER(0x12000001)   /* PROP_MECHA_COUNTER */
 {
     static int have, last;
@@ -576,17 +578,15 @@ PROP_HANDLER(0x12000001)   /* PROP_MECHA_COUNTER */
     if (shots != last)
     {
         last = shots;
-        fp_shot_ms = get_ms_clock();
-        fp_shot_pending = 1;
-        fp_logged_defer = 0;     /* a new shot may log its deferral again */
+        fp_poll.shot_ms = get_ms_clock();
+        fp_poll.shot_pending = 1;
+        fp_poll.logged_defer = 0;     /* a new shot may log its deferral again */
     }
 }
 
 static unsigned int fp_shoot_cbr(unsigned int ctx)
 {
-    static uint32_t last_poll_ms = 0;
     uint32_t now = get_ms_clock();
-    const char *dir;
     char latest[32];
     (void)ctx;
 
@@ -596,52 +596,23 @@ static unsigned int fp_shoot_cbr(unsigned int ctx)
     /* CRASH05 (2026-12-12 01:12): INT-10h while fspost read a 3 MB JPEG and wrote
      * its result during LiveView at 50 fps (SensorDriverState.c:2858, miss=42).
      * A full photo decode+encode is far too much synchronous SD I/O for that
-     * deadline, so the job is only started when Canon is not streaming fast:
-     * recording always defers, and LV above 30 fps defers unless explicitly
-     * allowed. The pending flag stays set, so the job still runs at the next
-     * safe moment instead of being lost. */
-    /* No shot since the last pass -> nothing to look for, ZERO SD access. */
-    if (!fp_shot_pending) return 0;
-    if (RECORDING || (lv && !fp_lvrun))
+     * deadline, so scanning and conversion only run when not recording and not
+     * streaming LiveView (unless explicitly allowed). Baseline is adopted on
+     * the first safe idle tick before checking shot_pending, keeping MODULE_INIT
+     * zero-FIO while ensuring the first photo after boot is not skipped. */
+    enum fp_poll_action act = fp_poll_step(&fp_poll, now, RECORDING, lv, fp_lvrun,
+                                           fp_find_latest_cb, NULL,
+                                           latest, sizeof(latest));
+    if (act == FP_POLL_BASELINE)
     {
-        /* Keep pending set and reset timeout window until safe. */
-        fp_shot_ms = now;
-        fp_logged_defer = 1;
-        return 0;
+        fp_log_line("auto shot: baseline adopted on first safe idle tick");
     }
-    if (now - last_poll_ms < 400u) return 0;
-    last_poll_ms = now;
-    /* Do NOT clear the flag yet: the JPG may not be on the card when the shutter
-     * counter changes (review N11). It is cleared when a newer file is seen, or
-     * after 5 s so a failed write cannot leave the module retrying forever. */
-    if ((uint32_t)(now - fp_shot_ms) > 5000u)
+    else if (act == FP_POLL_TIMEOUT)
     {
         fp_log_line("auto shot: no newer JPG after 5 s - giving up");
-        fp_shot_pending = 0;
-        return 0;
     }
-
-    dir = fp_dcim_dir();
-    if (fp_find_latest_jpg(dir, latest, sizeof(latest)) != 0)
-        return 0;
-
-    /* Baseline is taken in MODULE_INIT when !lv (review N10), so a not-yet-seen
-     * state here means the card was not readable then: adopt the current newest
-     * file as baseline once, so old pictures are not reprocessed. */
-    if (!fp_seen_init)
+    else if (act == FP_POLL_TRIGGER)
     {
-        strncpy(fp_last_seen, latest, sizeof(fp_last_seen) - 1);
-        fp_last_seen[sizeof(fp_last_seen) - 1] = '\0';
-        fp_seen_init = 1;
-        fp_log_line("auto shot: baseline adopted (no init scan)");
-        return 0;
-    }
-
-    if (strcmp(latest, fp_last_seen) > 0)
-    {
-        strncpy(fp_last_seen, latest, sizeof(fp_last_seen) - 1);
-        fp_last_seen[sizeof(fp_last_seen) - 1] = '\0';
-        fp_shot_pending = 0;
         fp_busy = 1;
         fp_log_line("auto_shot triggered (bg)");
         /* Non-blocking background task (prio 0x1e) so shooting & LiveView stay 100% responsive */
@@ -722,7 +693,7 @@ static unsigned int fspost_init(void)
                      (unsigned)m, (unsigned)((m >> 24) & 0xFFu), (unsigned)((m >> 20) & 0xFu),
                      (unsigned)((m >> 4) & 0xFFFu), (unsigned)(m & 0xFu));
     }
-    fp_seen_init = 0;
+    memset(&fp_poll, 0, sizeof(fp_poll));
     menu_add("Film", fspost_menu, COUNT(fspost_menu));
     return 0;
 }

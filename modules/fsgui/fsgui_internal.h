@@ -83,8 +83,6 @@ extern uint32_t       fsg_last_len;
 extern fsg_rec_t      fsg_recs[FSG_MAX_LABELS];
 extern int            fsg_active_idx;
 extern char           fsg_active_name[40];
-extern int            fsg_hud_badge;
-extern int            fsg_xpan_mode;
 #define FSGUI_ASPECT_N 5
 extern const fsg_aspect_t fsg_aspects[FSGUI_ASPECT_N];
 extern int            fsg_aspect_saved;

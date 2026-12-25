@@ -144,7 +144,7 @@ static int gcs_find_latest_mp4(char *out, size_t cap)
     char dir[64];
     char best[64];
     gyro_dcim_dir(dir, sizeof(dir), 1);
-    if (!r8_find_latest_dcim_file(dir, ".MP4", best, (int)sizeof(best)))
+    if (!r8_find_latest_dcim_file(dir, ".MP4", NULL, best, (int)sizeof(best), NULL))
         return -2;
     snprintf(out, cap, "%s", best);
     return 0;

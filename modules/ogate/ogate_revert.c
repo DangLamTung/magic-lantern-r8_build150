@@ -702,7 +702,6 @@ void ogate_revert_impl(int force_ram) {
 
   if (og_sapall_applied) {
     ogate_hivshd_bypass_revert();
-    ogate_hivshd_bypass_revert();
     ogate_orbit_ram_revert();
     ogate_unpatch_addrs(og_sapall_paddrs, og_sapall_np);
     og_sapall_np = 0;

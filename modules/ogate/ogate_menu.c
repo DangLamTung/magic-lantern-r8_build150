@@ -313,6 +313,7 @@ static struct menu_entry ogate_top_menu[] = {
                                 .help = "Write current Open Gate patch status "
                                         "to ML/LOGS/OGATE.LOG.",
                             },
+#ifdef OGATE_DIAG
                             {
                                 .name = "Arm LCD REC HUD (0-SD)",
                                 .select = ogate_hud_arm,
@@ -321,6 +322,7 @@ static struct menu_entry ogate_top_menu[] = {
                                         "SD writes). Exit menu & press REC; "
                                         "photograph frozen LCD.",
                             },
+#endif
                             {
                                 .name = "Exp: HFR encode flag 0x67 -> 0",
                                 .select = ogate_hfrflag_apply,
@@ -347,6 +349,7 @@ static struct menu_entry ogate_top_menu[] = {
                                                    "ON (1Hz SD flush)"),
                                 .help = "OFF avoids SD stalls during REC.",
                             },
+#ifdef OGATE_DIAG
                             {
                                 .name = "Arm dump for next REC",
                                 .select = ogate_dm_arm_next_rec,
@@ -354,6 +357,7 @@ static struct menu_entry ogate_top_menu[] = {
                                         "failed REC is written to "
                                         "ML/LOGS/DMFAIL_n.LOG.",
                             },
+#endif
                             {
                                 .name = "Heap snap now",
                                 .select = ogate_heap_snap_menu,
