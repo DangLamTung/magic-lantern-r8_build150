@@ -50,16 +50,16 @@ select another one:
 
 | | Stock 4K 24-30p | Open Gate |
 |---|---|---|
-| AF frames averaged per measurement [V] | 3 | 1 |
+| AF frames averaged per measurement [V] | 3 | 1 (Canon's value; `ogate` sets 3) |
 | Sensor rows per AF row [V] | 3 | 5 |
 | Row samples in a standard AF window [V] | 432 | 88 |
 
-[I] Each AF measurement is therefore about 2.2 times noisier, which would show as hunting in low light or
+[I] With Canon's value each AF measurement is about 2.2 times noisier, which would show as hunting in low light or
 on low-contrast subjects. This link is not proven on the camera. Bit depth is not an input to these
 tables, so 8-bit should behave the same.
 
-There is no fix in this repository. A test module that averages 2 or 3 frames exists but has not been
-run on the camera. Until then use manual focus, or lock focus before REC, when it matters.
+`ogate` now averages 3 AF frames in Open Gate, like stock 4K. This has not been tried on the camera yet, so
+use manual focus, or lock focus before REC, when it matters. Details: [OPEN_GATE_AF.md](OPEN_GATE_AF.md).
 
 ## Gyro
 
