@@ -115,7 +115,6 @@ extern volatile uint32_t *gp_sync_vsync;
 extern volatile uint32_t gp_sync_vsync_n;
 
 extern volatile int gp_sync_active;
-extern volatile int gp_sensor_installed;
 extern volatile int gp_eis_hook_rc;
 extern volatile int gp_mp4tc_hook_rc;
 extern volatile uint64_t gp_sync_t0;
@@ -124,13 +123,12 @@ extern volatile uint32_t gp_sync_overruns;
 extern volatile uint32_t gp_sync_imu_last_timer;
 extern volatile uint32_t gp_sync_imu_us_acc;
 extern volatile uint32_t gp_sync_clock_seq;
-extern struct imu_sample gp_sync_prev;
 extern int gp_sync_have_prev;
 
-/* Runtime config mirror fed by gyro_probe.c (avoids calls inside HPTimer ISR). */
-extern volatile int gp_cfg_sync_us;
-extern volatile int gp_cfg_sync_eis;
-extern volatile int gp_cfg_sync_sensor;
+/* Direct config globals defined by CONFIG_INT in gyro_probe.c. */
+extern int gp_sync_us;
+extern int gp_sync_eis;
+extern int gp_sync_sensor;
 
 void gp_read_imu(struct imu_sample *s);
 uint32_t gp_sync_now_us(uint32_t tv);

@@ -56,7 +56,7 @@ typedef int (*r8_state_transition_fn)(void *self, void *x, uint32_t input, void 
 
 static struct r8_state_object *sensor_obj;
 static r8_state_transition_fn sensor_orig;
-volatile int gp_sensor_installed;
+static volatile int gp_sensor_installed;
 struct sync_sens *gp_sync_sens;
 volatile uint32_t gp_sync_sens_head, gp_sync_sens_total;
 struct sync_eis *gp_sync_eis_buf;
@@ -80,11 +80,8 @@ volatile uint32_t gp_sync_overruns;
 volatile uint32_t gp_sync_imu_last_timer;
 volatile uint32_t gp_sync_imu_us_acc;
 volatile uint32_t gp_sync_clock_seq;
-struct imu_sample gp_sync_prev;
+static struct imu_sample gp_sync_prev;
 int gp_sync_have_prev;
-volatile int gp_cfg_sync_us = 500;
-volatile int gp_cfg_sync_eis = 1;
-volatile int gp_cfg_sync_sensor = 1;
 
 uint32_t gp_sync_now_us(uint32_t tv)
 {
@@ -120,7 +117,7 @@ eis_timer_capture_c(int id, uint32_t last_expiry, uint32_t arg, uint32_t lr)
 {
     (void)arg;
     uint32_t tv = GET_DIGIC_TIMER();
-    if (!gp_sync_active || !gp_sync_eis_buf || !gp_cfg_sync_eis) return;
+    if (!gp_sync_active || !gp_sync_eis_buf || !gp_sync_eis) return;
     uint32_t h = gp_sync_eis_head;
     struct sync_eis *r = &gp_sync_eis_buf[h];
     gp_sync_eis_head = (h + 1u) & (SYNC_EIS_MAX - 1u);
@@ -312,7 +309,7 @@ static void __attribute__((naked, target("arm"))) eis_timer1_hook_arm(void)
 
 int gp_eis_hook_install(void)
 {
-    if (!gp_cfg_sync_eis) { gp_eis_hook_rc = -1; return -1; }
+    if (!gp_sync_eis) { gp_eis_hook_rc = -1; return -1; }
     if (gp_eis_hook_rc != -99) return gp_eis_hook_rc;
     uint32_t a0 = *(volatile uint32_t *)(uintptr_t)EIS0_HOOK_ADDR;
     uint32_t a1 = *(volatile uint32_t *)(uintptr_t)(EIS0_HOOK_ADDR + 4);
@@ -465,7 +462,7 @@ static int FAST sensor_spy(void *self, void *x, uint32_t input, void *z, void *t
 
 int gp_sensor_install(void)
 {
-    if (!gp_cfg_sync_sensor) return 0;
+    if (!gp_sync_sensor) return 0;
     if (gp_sensor_installed) return 1;
     uint32_t p = *(volatile uint32_t *)(uintptr_t)R8_SENSOR_DRIVER_STATE_GLOBAL;
     if (p < 0x01000000u || p >= 0x80000000u) return 0;
@@ -512,7 +509,7 @@ unsigned int gp_sync_vsync_cbr(unsigned int ctx)
  * timestamp error is within one sample period). */
 int gp_sync_period_us(void)
 {
-    int period = gp_cfg_sync_us;
+    int period = gp_sync_us;
     if (period < 50) period = 50;
     if (period > 1000) period = 1000;
     return period;

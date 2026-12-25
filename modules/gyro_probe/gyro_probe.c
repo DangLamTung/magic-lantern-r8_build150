@@ -62,9 +62,9 @@ extern int mmu_reserve_pages_for_patches(const struct patch *patches, uint32_t c
 
 #define PROBE_LOG       "ML/LOGS/GYRO_PROBE.LOG"
 
-static CONFIG_INT("gyro_probe.sync_us", gp_sync_us, 500); /* HPTimer IMU sample period (us) */
-static CONFIG_INT("gyro_probe.sync_sensor", gp_sync_sensor, 1); /* 1 = SensorDriverState spy (true HW readout events); 0 = skip */
-static CONFIG_INT("gyro_probe.sync_eis", gp_sync_eis, 1);       /* 1 = capture EIS timer callbacks (EISSyncTimer0/1) */
+CONFIG_INT("gyro_probe.sync_us", gp_sync_us, 500); /* HPTimer IMU sample period (us) */
+CONFIG_INT("gyro_probe.sync_sensor", gp_sync_sensor, 1); /* 1 = SensorDriverState spy (true HW readout events); 0 = skip */
+CONFIG_INT("gyro_probe.sync_eis", gp_sync_eis, 1);       /* 1 = capture EIS timer callbacks (EISSyncTimer0/1) */
 static CONFIG_INT("gyro_probe.auto_rec", gp_auto_rec, 1);       /* 1 = always-armed in Movie LV, auto-save .GCSV after REC */
 static CONFIG_INT("gyro_probe.save_sync", gp_save_sync, 0);     /* 0 = write .SYNC only on RAW fallback; 1 = always */
 static CONFIG_INT("gyro_probe.anchor_shift", gp_anchor_shift, -1); /* frames added to MVRTC-derived vt0; -1 confirmed for Open Gate 25p */
@@ -98,13 +98,6 @@ static void gp_logf(const char *fmt, ...)
 
 #include "gyro_hooks.h"
 #include "mp4_meta.h"
-
-static void gp_sync_cfg_to_hooks(void)
-{
-    gp_cfg_sync_us = gp_sync_us;
-    gp_cfg_sync_eis = gp_sync_eis;
-    gp_cfg_sync_sensor = gp_sync_sensor;
-}
 
 struct sync_rec {
     uint32_t t_us;
@@ -852,19 +845,18 @@ static int sync_alloc(void)
     if (!gp_sync_imu) gp_sync_imu = malloc(SYNC_IMU_MAX * sizeof(struct sync_imu));
     if (!sync_rec) sync_rec = malloc(SYNC_REC_MAX * sizeof(struct sync_rec));
     if (!gp_sync_vsync) gp_sync_vsync = malloc(SYNC_VSYNC_MAX * sizeof(uint32_t));
-    if (gp_cfg_sync_sensor && !gp_sync_sens) gp_sync_sens = malloc(SYNC_SENS_MAX * sizeof(struct sync_sens));
-    if (gp_cfg_sync_eis && !gp_sync_eis_buf) gp_sync_eis_buf = malloc(SYNC_EIS_MAX * sizeof(struct sync_eis));
-    if (gp_cfg_sync_eis && !gp_sync_caller) gp_sync_caller = malloc(SYNC_CALLER_MAX * sizeof(struct sync_caller));
+    if (gp_sync_sensor && !gp_sync_sens) gp_sync_sens = malloc(SYNC_SENS_MAX * sizeof(struct sync_sens));
+    if (gp_sync_eis && !gp_sync_eis_buf) gp_sync_eis_buf = malloc(SYNC_EIS_MAX * sizeof(struct sync_eis));
+    if (gp_sync_eis && !gp_sync_caller) gp_sync_caller = malloc(SYNC_CALLER_MAX * sizeof(struct sync_caller));
     if (!gp_sync_mp4tc) gp_sync_mp4tc = malloc(SYNC_MP4TC_MAX * sizeof(struct sync_mp4tc));
     if (!gp_sync_mvrtc) gp_sync_mvrtc = malloc(SYNC_MVRTC_MAX * sizeof(struct sync_mvrtc));
     return gp_sync_imu && sync_rec && gp_sync_vsync && gp_sync_mp4tc && gp_sync_mvrtc &&
-           (!gp_cfg_sync_sensor || gp_sync_sens) && (!gp_cfg_sync_eis || (gp_sync_eis_buf && gp_sync_caller));
+           (!gp_sync_sensor || gp_sync_sens) && (!gp_sync_eis || (gp_sync_eis_buf && gp_sync_caller));
 }
 
 /* Arm RAM ring buffers and HPTimer sampler. ZERO FIO. */
 static int gyro_arm(int is_auto)
 {
-    gp_sync_cfg_to_hooks();
     if (gp_sync_active) return 0;
     if (!sync_alloc())
     {
@@ -951,11 +943,16 @@ static void gyro_save_clip(int is_auto)
 
     struct sync_anchor_info ai;
     struct gp_mp4_info mi;
+    if (gcs_clip_base[0])
     {
         char mp4_dir[48], mp4_path[96];
         gyro_dcim_dir(mp4_dir, sizeof(mp4_dir), 0);
         snprintf(mp4_path, sizeof(mp4_path), "%s/%s.MP4", mp4_dir, gcs_clip_base);
         gp_mp4_probe_path(mp4_path, &mi);
+    }
+    else
+    {
+        memset(&mi, 0, sizeof(mi));
     }
     sync_compute_anchor(&ai, &mi);
     uint32_t synced_n = 0;
@@ -1113,7 +1110,7 @@ static void gyro_save_clip(int is_auto)
             gcs_clip_base[0] ? gcs_clip_base : "none",
             (int)synced_n, (int)raw_n, (int)gp_sync_imu_n, (int)gp_sync_imu_wrapped, (int)gp_sync_overruns,
             (int)sens_n, (int)eis_n, (int)caller_n, (int)gp_sync_mp4tc_n, (int)gp_sync_mp4tc_lost, (int)gp_sync_mvrtc_n,
-            (int)sync_rec_n, (int)gp_cfg_sync_us, (int)gp_eis_hook_rc, (int)gp_mp4tc_hook_rc);
+            (int)sync_rec_n, (int)gp_sync_us, (int)gp_eis_hook_rc, (int)gp_mp4tc_hook_rc);
 
     if (synced_n)
     {
@@ -1484,7 +1481,6 @@ static struct menu_entry gyro_menu[] = {
 
 static unsigned int gyro_init(void)
 {
-    gp_sync_cfg_to_hooks();
     menu_add("Gyro", gyro_menu, COUNT(gyro_menu) - 1);
     gp_eis_hook_install();     /* LV is off at module load; patch EISSyncTimer0/1 + VtimerSig1 invoker once */
     gp_mp4tc_hook_install();   /* patch MP4W_AppendTimeCode + MVR_TimeCodeCountCBR once */
