@@ -1,6 +1,6 @@
 # yuvhook: in-shutter YUV hook + film-look kernel for the R8 stills path
 MODULE_NAME = yuvhook
-MODULE_OBJS = $(BUILD_DIR)/yuvhook.o $(BUILD_DIR)/yh_kernel.o $(BUILD_DIR)/yh_neon.o $(BUILD_DIR)/yh_m2m.o
+MODULE_OBJS = $(BUILD_DIR)/yuvhook.o $(BUILD_DIR)/yh_hooks.o $(BUILD_DIR)/yh_dump.o $(BUILD_DIR)/yh_kernel.o $(BUILD_DIR)/yh_neon.o $(BUILD_DIR)/yh_m2m.o
 TOP_DIR = ../..
 
 # include modules environment (needed for the pattern rules below)
@@ -22,7 +22,7 @@ include $(TOP_DIR)/modules/Makefile
 KERNEL_CFLAGS = $(filter-out -march=armv5te,$(CFLAGS)) -mcpu=cortex-a9 -mtune=cortex-a9 \
                 -mfpu=neon -mfloat-abi=softfp -fno-tree-vectorize -O3
 
-$(BUILD_DIR)/yh_kernel.o: yh_kernel.c yh_m2m.c yh_uyvy.h | $(BUILD_DIR)
+$(BUILD_DIR)/yh_kernel.o: yh_kernel.c yh_m2m.c yh_uyvy.h yh_planar.h yh_detect.h | $(BUILD_DIR)
 	$(CC) $(KERNEL_CFLAGS) -c -o $@ $<
 
 # Same CPU flags: the NEON kernels and the CPACR probe live here, and the file is
