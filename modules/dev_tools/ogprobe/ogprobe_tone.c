@@ -122,7 +122,7 @@ static int tone_scan_armed = 0;
 static int tone_scan_wait = 0;
 static int tone_scan_done = 0;
 
-void ogp_clog_tone_scan_arm(void)
+static void ogp_clog_tone_scan_arm(void)
 {
     tone_scan_armed = 1;
     tone_scan_wait = 12;      /* seconds after arming */

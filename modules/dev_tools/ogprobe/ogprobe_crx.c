@@ -1,7 +1,9 @@
 /* CRaw MMIO, CRX probe, MLV selftest, ctx snapshot, dry-run & algsmgr probe. */
 #include "ogprobe_internal.h"
 
-void ogp_dump_crx(void)
+static void ogp_craw_mmio_dump(void);
+
+static void ogp_dump_crx(void)
 {
     uint32_t g = RD32(0x0002BEC4u) & ~0x40000000u;
     uint32_t table;
@@ -91,7 +93,7 @@ void ogp_dump_crx(void)
 /* CRaw hardware block snapshot. Read-only; must be emitted unconditionally so the
  * QEMU regression test proves these MMIO reads do not fault even when the block is
  * not mapped (analysis/R8_CRAW_RE_MAP.md sections 9, 11, 23.5). */
-void ogp_craw_mmio_dump(void)
+static void ogp_craw_mmio_dump(void)
 {
     uint32_t gate = RD32(0xD2720008u);
 
@@ -136,7 +138,7 @@ static int og_crx_ptr_ok(uint32_t v)
     return 0;
 }
 
-void ogp_crx_dry_run(void)
+static void ogp_crx_dry_run(void)
 {
     uint32_t g = RD32(0x0002BEC4u) & ~0x40000000u;
     uint32_t table, ev;
@@ -378,7 +380,7 @@ static void og_crx_build_unit(uint8_t *unit, int idx, uint16_t w, uint16_t h, ui
         tile[k] = (uint8_t)((idx * 37 + k) & 0xFF);
 }
 
-void ogp_crx_mlv_selftest(void)
+static void ogp_crx_mlv_selftest(void)
 {
     static uint8_t unit[OG_MLV_PAYLOAD];
     const char *path = "ML/LOGS/CRX_MLV_T.MLV";
@@ -424,7 +426,7 @@ void ogp_crx_mlv_selftest_run(void *priv, int delta)
  * photo, (c) back in Movie LiveView. The three blocks answer whether Canon's CRaw
  * context survives a mode switch, i.e. whether the "reuse" bring-up can work.
  * Completely read-only. */
-void ogp_crx_ctx_snapshot(void)
+static void ogp_crx_ctx_snapshot(void)
 {
     uint32_t ctx = RD32(0x0002BEC4u) & ~0x40000000u;
 
@@ -528,7 +530,7 @@ void ogp_dump_crx_run(void *priv, int delta)
  * restores the previous value immediately. Guarded so nothing records during
  * the test (no DMA can land outside the real buffer).
  */
-void ogp_dump_raw_path(void)
+static void ogp_dump_raw_path(void)
 {
     const uint32_t ctx = 0x00008818u;
     uint32_t lo = RD32(ctx + 0x30), hi = RD32(ctx + 0x34);

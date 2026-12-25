@@ -3,10 +3,9 @@
 
 static CONFIG_INT("ogprobe.runs", og_runs, 0);
 int ogp_runs_get(void) { return og_runs; }
-void ogp_runs_inc(void) { og_runs = og_runs + 1; }
 
-char ogp_buf[49152];
-int ogp_truncated;
+static char ogp_buf[49152];
+static int ogp_truncated;
 
 void ogp_flush(void)
 {
@@ -62,7 +61,7 @@ int ogp_plausible_ptr(uint32_t v)
 
 /* ROM addresses are outside plausible_ptr()'s range; the descriptor bank lives
  * in ROM, so it needs its own check. */
-int ogp_rom_ptr(uint32_t v)
+static int ogp_rom_ptr(uint32_t v)
 {
     return v >= 0xE0000000u && v < 0xE4000000u && (v & 1u) == 0;
 }
@@ -71,7 +70,7 @@ int ogp_rom_ptr(uint32_t v)
  * (e.g. 0xE22EB35C -> "StateObject", 0xE22F1EF0 -> "ImageSchedulerState").
  * Printing it makes every hardware log self-naming. */
 /* Decode up to 24 chars of a ROM ASCII string. */
-void ogp_ascii(uint32_t addr, char *out, int cap)
+static void ogp_ascii(uint32_t addr, char *out, int cap)
 {
     int i;
     if (cap < 2) { out[0] = 0; return; }
@@ -84,7 +83,7 @@ void ogp_ascii(uint32_t addr, char *out, int cap)
     out[i] = 0;
 }
 
-void ogp_tag(uint32_t obj, const char *what)
+static void ogp_tag(uint32_t obj, const char *what)
 {
     uint32_t tp = RD32(obj);
     char buf[25];
@@ -137,7 +136,7 @@ void ogp_dump_block(uint32_t base, int words, const char *title)
     }
 }
 
-void ogp_probe(void)
+static void ogp_probe(void)
 {
     int total = 0, freem = 0;
     uint32_t blk = 0x00016030u;
