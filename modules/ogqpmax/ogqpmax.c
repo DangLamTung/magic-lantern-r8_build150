@@ -53,6 +53,7 @@
 #define ENC_EVENT_OBJ     0x0001C888u   /* set 0xE05E1346 before start, cleared 0xE05E1372 after stop */
 
 #define OG_SLOT_WORD      0xE1393CD0u   /* 6 = Canon, 0 = Open Gate (ogate.c) */
+#define OG_SLOT_HFR_WORD  0xE1393CB4u   /* 6 = Canon, 0 = Open Gate 50/60p (ogate.c) */
 
 #define OFF_CODE          0x406B8u      /* QcInitParam entry */
 #define OFF_CODE_END      0x40980u
@@ -255,12 +256,12 @@ static void track_recording(void)
     was_rec = rec;
 }
 
-/* ogate moves the 4K 24-30p row from sensor slot 6 to the 3:2 slot 0 in this ROM
- * word, in all its slot-based 3:2 presets, and puts 6 back when disabled. A symbol
- * lookup is not possible: TCC is unloaded after the modules are linked. */
+/* ogate moves the 4K 24-30p row (0xE1393CD0) from sensor slot 6 to 0 in all
+ * slot-based 3:2 presets, and also moves the 50-60p row (0xE1393CB4) to 0 when
+ * HFR Open Gate is enabled. Keep auto-activation off for 50-60p until tested. */
 static int open_gate_on(void)
 {
-    return rd32(OG_SLOT_WORD) == 0;
+    return rd32(OG_SLOT_WORD) == 0 && rd32(OG_SLOT_HFR_WORD) != 0;
 }
 
 /* What should be in RAM now */
@@ -342,7 +343,7 @@ static MENU_UPDATE_FUNC(ogq_update)
         MENU_SET_WARNING(MENU_WARN_NOT_WORKING,
                          ogq_waiting ? "waiting: encoder in use" : "applying, wait 2-3 s");
     else if (live == 0)
-        MENU_SET_WARNING(MENU_WARN_INFO, ogq_range ? "stock limit until Open Gate is on"
+        MENU_SET_WARNING(MENU_WARN_INFO, ogq_range ? "stock limit until Open Gate 24-30p is on"
                                                    : "stock limit (Canon's code is in RAM)");
     else
         MENU_SET_WARNING(MENU_WARN_INFO, "active from the next clip: QP %d-%d",
@@ -356,8 +357,8 @@ static struct menu_entry ogq_menu[] = {
         .update  = ogq_update,
         .max     = NUM_RANGES - 1,
         .choices = CHOICES("OFF", "QP 12-20", "QP 10-24", "QP 8-28"),
-        .help    = "Fewer stripes in Open Gate 10-bit. Active only while Open Gate is on.",
-        .help2   = "If a clip stops by itself, use a wider range. No HEIF while Open Gate is on.",
+        .help    = "Fewer stripes in Open Gate 10-bit. Active only while Open Gate 24-30p is on.",
+        .help2   = "Not auto-enabled for 50/60p. If a clip stops by itself, use a wider range. No HEIF while OG is on.",
     },
 };
 

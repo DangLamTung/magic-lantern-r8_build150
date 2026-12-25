@@ -37,9 +37,10 @@ Safety rules in the code:
   1.5.0, in ROM and in RAM.
 - Nothing is written unless the encoder is stopped and not recording, on two
   checks one second apart. It is checked again with interrupts off.
-- The range is in RAM only while Open Gate is on. The module checks the sensor
-  slot word `0xE1393CD0`, which `ogate` changes from 6 to 0. Disabling Open Gate,
-  choosing OFF or a power cycle gives Canon's code back.
+- The range is in RAM only while Open Gate 24-30p is on. The module checks the
+  sensor slot words `0xE1393CD0` (24-30p) and `0xE1393CB4` (50-60p), so it stays
+  off during untested 50/60p HFR Open Gate. Disabling Open Gate, choosing OFF or
+  a power cycle gives Canon's code back.
 - The module writes RAM directly, so it is not listed under *Memory patches*.
 
 ## Default

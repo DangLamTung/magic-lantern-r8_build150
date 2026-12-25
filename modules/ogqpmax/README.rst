@@ -9,7 +9,8 @@ Narrows the encoder's QP range for tall 10-bit Open Gate clips
 
 Changes 18 bytes in the RAM copy of the video encoder firmware. ROM and flash
 are never written. The new limits act only on HEVC pictures taller than 2207
-rows. The default is QP 12-20, active only while Open Gate (``ogate``) is on.
-OFF, disabling Open Gate or a power cycle gives back Canon's code.
+rows. The default is QP 12-20, active only while Open Gate (``ogate``) 24-30p is on
+(not auto-enabled for 50/60p). OFF, disabling Open Gate or a power cycle gives
+back Canon's code.
 
 See ``docs/OGATE_10BIT_QP_RANGE.md`` for results, limits and the test procedure.
