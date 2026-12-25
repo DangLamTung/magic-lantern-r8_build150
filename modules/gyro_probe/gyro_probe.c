@@ -864,6 +864,11 @@ static int gyro_arm(int is_auto)
         return 0;
     }
 
+    /* Install ROM/MMU hooks lazily here (idempotent) instead of MODULE_INIT:
+     * on R8, LiveView is already streaming (lv == 1) when module_task runs. */
+    gp_eis_hook_install();
+    gp_mp4tc_hook_install();
+
     gp_sync_imu_n = gp_sync_vsync_n = sync_rec_n = gp_sync_imu_wrapped = gp_sync_overruns = 0;
     gp_sync_imu_head = 0;
     gp_sync_imu_lost = 0;
@@ -1488,11 +1493,10 @@ static struct menu_entry gyro_menu[] = {
 static unsigned int gyro_init(void)
 {
     menu_add("Gyro", gyro_menu, COUNT(gyro_menu) - 1);
-    gp_eis_hook_install();     /* LV is off at module load; patch EISSyncTimer0/1 + VtimerSig1 invoker once */
-    gp_mp4tc_hook_install();   /* patch MP4W_AppendTimeCode + MVR_TimeCodeCountCBR once */
-    /* No FIO in MODULE_INIT: the R8 sensor-driver boot race (SensorDriverState.c:2858)
-     * is triggered even by a file-size probe.  Log files are written only from
-     * explicit menu actions or after REC stops. */
+    /* No FIO and no ROM/MMU patching in MODULE_INIT: on R8, LiveView is
+     * already running (lv == 1) at module load time, so the 10 EIS/MP4TC
+     * patches are installed lazily inside gyro_arm() (once Movie LV has
+     * settled past 10 s or when the user explicitly starts Sync). */
     return 0;
 }
 
