@@ -6,7 +6,10 @@ MODULE_OBJS = $(BUILD_DIR)/mlv_lite.o \
               $(BUILD_DIR)/craw_crx.o \
               $(BUILD_DIR)/f4k.o \
               $(BUILD_DIR)/crm_rec.o \
-              $(BUILD_DIR)/r8_audio.o
+              $(BUILD_DIR)/r8_audio.o \
+              $(BUILD_DIR)/mlv_r8_repair.o \
+              $(BUILD_DIR)/mlv_r8_crx.o \
+              $(BUILD_DIR)/mlv_r8_crm.o
 TOP_DIR = ../../..
 
 # include modules environment

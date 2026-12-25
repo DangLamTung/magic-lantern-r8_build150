@@ -100,17 +100,9 @@ extern WEAK_FUNC(ret_0) void mlv_play_file(char *filename);
 extern WEAK_FUNC(ret_0) int exmem_dram3_available(void);
 extern WEAK_FUNC(ret_0) const struct dram3_mem *exmem_dram3_alloc(void);
 extern WEAK_FUNC(ret_0) void exmem_dram3_free(void);
-extern WEAK_FUNC(ret_0) uint32_t exmem_dram3_read32(uint64_t ibus);
-extern WEAK_FUNC(ret_0) void exmem_dram3_write32(uint64_t ibus, uint32_t value);
-extern WEAK_FUNC(ret_0) uint64_t exmem_cpu_to_ibus(const void *cpu);
-extern WEAK_FUNC(ret_0) int edmac_copy_rectangle_ibus(uint64_t dst, uint64_t src,
-                                                      int src_width, int src_x, int src_y,
-                                                      int dst_width, int dst_x, int dst_y,
-                                                      int w, int h);
-extern WEAK_FUNC(ret_0) const char * edmac_memcpy_dx_error();
 extern WEAK_FUNC(ret_0) uint32_t task_create_own_stack(const char *name, uint32_t prio, uint32_t stack_size,
                                                        void *entry, void *arg, void **stack_mem);
-extern WEAK_FUNC(ret_0) int FIO_WriteFileIBus(FILE *stream, uint64_t ibus, size_t count);
+#include "mlv_r8_internal.h"
 
 /* camera-specific tricks */
 static int cam_eos_m = 0;
@@ -129,8 +121,8 @@ static int cam_60d = 0;
 static int cam_100d = 0;
 static int cam_1100d = 0;
 
-static int crx_supported = 0;       /* Canon CRX encoder, see craw_crx.h */
-static int audio_supported = 0;     /* sound in the MLV, see r8_audio.h */
+int crx_supported = 0;       /* Canon CRX encoder, see craw_crx.h */
+int audio_supported = 0;     /* sound in the MLV, see r8_audio.h */
 
 static int cam_5d3 = 0;
 static int cam_5d3_113 = 0;
@@ -158,78 +150,6 @@ static const char * aspect_ratio_choices[] =       {"5:1","4:1","3:1","2.67:1","
 CONFIG_INT("raw.video.enabled", raw_video_enabled, 0);
 
 
-/* --- MLV tail repair -----------------------------------------------------
- * A clip that loses power mid-write leaves a trailing VIDF whose blockSize runs past
- * EOF (M14-1241.MLV: last VIDF claims 1,288,256 B with less than that left in the file),
- * and every decoder then reports a broken last frame. At clip start we record the file
- * name; on the next module load we look at that file and, if the last block overruns,
- * retype it to "NULL" with the size that is actually present so decoders skip it.
- * Only the 8-byte block header is rewritten, never the payload. */
-static void mlv_tail_repair(void)
-{
-    char path[64];
-    char name[64];
-    uint32_t fsz = 0;
-    FILE *lf, *f;
-    int n;
-
-    lf = FIO_OpenFile("ML/LOGS/LAST_MLV.TXT", O_RDONLY);
-    if (!lf) return;
-    n = FIO_ReadFile(lf, name, sizeof(name) - 1);
-    FIO_CloseFile(lf);
-    if (n <= 0) return;
-    name[n] = '\0';
-    for (n = 0; n < (int)sizeof(name) && name[n]; n++)
-        if (name[n] == '\r' || name[n] == '\n') { name[n] = '\0'; break; }
-    if (name[0] && name[1] == ':' && name[2] == '/')
-        snprintf(path, sizeof(path), "%s", name);
-    else if (strncmp(name, "DCIM/", 5) == 0)
-        snprintf(path, sizeof(path), "%s", name);
-    else
-        snprintf(path, sizeof(path), "DCIM/100CANON/%s", name);
-    if (FIO_GetFileSize(path, &fsz) != 0 || fsz < 60u) return;
-
-    f = FIO_OpenFile(path, O_RDWR);
-    if (!f) return;
-    uint8_t *hdr = fio_malloc(64);
-    if (!hdr) { FIO_CloseFile(f); return; }
-    {
-        uint64_t pos = 52u, last = 0;
-        int overrun = 0;
-        for (int guard = 0; guard < 100000; guard++)
-        {
-            uint32_t sz;
-            if (pos + 8u > fsz) break;
-            if (FIO_SeekSkipFile(f, (int64_t)pos, SEEK_SET) < 0) break;
-            if (FIO_ReadFile(f, hdr, 8) != 8) break;
-            sz = (uint32_t)hdr[4] | ((uint32_t)hdr[5] << 8) | ((uint32_t)hdr[6] << 16) |
-                 ((uint32_t)hdr[7] << 24);
-            if (sz < 8u) break;
-            if (pos + sz > fsz) { overrun = 1; last = pos; break; }
-            last = pos;
-            pos += sz;
-        }
-        free(hdr);
-        if (overrun)
-        {
-            uint8_t fix[8];
-            uint32_t remain = (uint32_t)(fsz - last);
-            char msg[96];
-            memcpy(fix, "NULL", 4);
-            memcpy(fix + 4, &remain, 4);
-            if (FIO_SeekSkipFile(f, (int64_t)last, SEEK_SET) >= 0)
-                FIO_WriteFile(f, fix, 8);
-            snprintf(msg, sizeof(msg), "REPAIR: %s last block trimmed to %d B (was past EOF)\n",
-                     name, (int)remain);
-            {
-                FILE *rf = FIO_CreateFile("ML/LOGS/MLV_REPAIR.LOG");
-                if (rf) { FIO_WriteFile(rf, msg, strlen(msg)); FIO_CloseFile(rf); }
-            }
-        }
-    }
-    FIO_CloseFile(f);
-}
-
 /* Recording post-mortem: why did a clip end / get no frames? Filled in by the
  * paths below and added to ML/LOGS/RAWREC.LOG after REC stops (never while
  * LiveView is streaming - SD writes then starve Canon's INT-10h). */
@@ -239,17 +159,15 @@ static volatile int dbg_frames_queued;
  * chunk_frame_count[]: finish_chunk() zeroes that one (line ~3553) before the
  * post-mortem reads it, which is why a healthy 301-frame clip reported
  * "written_frames=0" and a bogus "RAW: 0 frames saved" box. */
-static volatile int dbg_frames_written;
+volatile int dbg_frames_written;
 static volatile int dbg_writes;         /* FIO calls for frame data */
-static volatile int dbg_reason_set;
-static const char * volatile dbg_reason_txt = "none (loop ended normally)";
-#define DBG_REASON(t) do { if (!dbg_reason_set) { dbg_reason_set = 1; dbg_reason_txt = (t); } } while (0)
+volatile int dbg_reason_set;
+const char * volatile dbg_reason_txt = "none (loop ended normally)";
 
-#define CARD_COUNT 2
 static int is_card_spanning_possible = 0;
-static CONFIG_INT("raw.card_spanning", card_spanning, 0);
+CONFIG_INT("raw.card_spanning", card_spanning, 0);
 
-static CONFIG_INT("raw.res_x", resolution_index_x, 4);
+CONFIG_INT("raw.res_x", resolution_index_x, 4);
 static CONFIG_INT("raw.res_x_fine", res_x_fine, 0);
 /* MAX AREA: ignore the preset/aspect pair and use the biggest window the current
  * video mode allows (res_x = max_res_x, aspect picked so res_y hits max_res_y).
@@ -259,19 +177,19 @@ static CONFIG_INT("raw.max_area", max_area_mode, 0);
 static CONFIG_INT("raw.aspect.ratio", aspect_ratio_index, 10);
 
 /* CRX: one of the fixed sizes in crx_size.h, instead of the settings above */
-static CONFIG_INT("raw.crx_size", crx_size_index, CRX_SIZE_4K_FULL);
+CONFIG_INT("raw.crx_size", crx_size_index, CRX_SIZE_4K_FULL);
 #define FULL_4K (OUTPUT_CRX && crx_size_index == CRX_SIZE_4K_FULL)      /* selected; see full_4k */
 
 static CONFIG_INT("raw.write.speed", measured_write_speed, 0);
 static int measured_write_speeds[CARD_COUNT] = {0};
-static int measured_compression_ratio = 0;
+int measured_compression_ratio = 0;
 
-static CONFIG_INT("raw.pre-record", pre_record, 0);
+CONFIG_INT("raw.pre-record", pre_record, 0);
 static int pre_record_triggered = 0;    /* becomes 1 once you press REC twice */
 static int pre_record_num_frames = 0;   /* how many frames we should pre-record */
 static int pre_record_first_frame = 0;  /* first frame index from pre-recording buffer */
 
-static CONFIG_INT("raw.rec-trigger", rec_trigger, 0);
+CONFIG_INT("raw.rec-trigger", rec_trigger, 0);
 #define REC_TRIGGER_HALFSHUTTER_START_STOP 1
 #define REC_TRIGGER_HALFSHUTTER_HOLD 2
 #define REC_TRIGGER_HALFSHUTTER_PRE_ONLY 3
@@ -293,42 +211,18 @@ static CONFIG_INT("raw.small.hacks", small_hacks, 1);
 
 static CONFIG_INT("raw.h264.proxy", h264_proxy_menu, 0);
 static CONFIG_INT("raw.sync_beep", sync_beep, 1);
-static CONFIG_INT("raw.audio", mlv_audio, 0);
+CONFIG_INT("raw.audio", mlv_audio, 0);
 
-static CONFIG_INT("raw.output_format", output_format, 3);
+CONFIG_INT("raw.output_format", output_format, 3);
 /* mirror of Canon's "Standby: Low res." movie setting */
 static CONFIG_INT("raw.standby_low_res", standby_low_res, 1);
-static CONFIG_INT("raw.crx_status_lcd", crx_status_lcd, 0);
-#define OUTPUT_14BIT_NATIVE 0
-#define OUTPUT_12BIT_UNCOMPRESSED 1
-#define OUTPUT_10BIT_UNCOMPRESSED 2
-#define OUTPUT_14BIT_LOSSLESS 3
-#define OUTPUT_12BIT_LOSSLESS 4
-#define OUTPUT_AUTO_BIT_LOSSLESS 5
-#define OUTPUT_14BIT_CRX 6
-#define OUTPUT_12BIT_CRX 7
-#define OUTPUT_10BIT_CRX 8
-#define OUTPUT_12BIT_CRM 9
-
-/* LJ92: ML's lossless JPEG, not ported to DIGIC X */
-#define OUTPUT_COMPRESSION (output_format > 2 && output_format < 6)
-
-/* CRX: Canon's CR3 encoder (EOS R8), lossless or lossy, see craw_crx.h. The sensor data is
- * really packed with 14, 12 or 10 bits, like the uncompressed formats. */
-#define OUTPUT_CRX         (output_format >= 6)
-
-/* lossy, in a .CRM file (Cinema RAW Light) instead of an MLV, see crm_rec.h */
-#define OUTPUT_CRM         (output_format == OUTPUT_12BIT_CRM)
-
-/* frames have different sizes: slots are resized after compression */
-#define OUTPUT_VARSIZE     (output_format > 2)
+CONFIG_INT("raw.crx_status_lcd", crx_status_lcd, 0);
 /* container BPP (variable for uncompressed and CRX, always 14 for lossless JPEG) */
-static const int bpp_container[] = { 14, 12, 10, 14, 14, 14, 14, 12, 10, 12 };
+const int bpp_container[] = { 14, 12, 10, 14, 14, 14, 14, 12, 10, 12 };
 
 /* "fake" lower bit depths using digital gain (for lossless JPEG) */
 //static const int bpp_digi_gain[] = { 14, 14, 14, 14, 12, 11, 10,  9,  8 };
 
-#define BPP     bpp_container[output_format]
 #define BPP_D   (raw_digital_gain_ok() ? bpp_digital_gain() : 14)
 
 static int bpp_digital_gain()
@@ -419,24 +313,24 @@ static int raw_digital_gain_ok()
 #define indicator_display (show_graph ? INDICATOR_RAW_BUFFER : get_global_draw() ? INDICATOR_IN_LVINFO : INDICATOR_ON_SCREEN)
 
 /* state variables */
-static struct semaphore *settings_sem = NULL;
+struct semaphore *settings_sem = NULL;
 
 /* fixme: resolution parameters are updated from multiple tasks */
 /* (though they do not run all at the same time) */
-static GUARDED_BY(settings_sem) int res_x = 0;
-static GUARDED_BY(settings_sem) int res_y = 0;
-static GUARDED_BY(settings_sem) int max_res_x = 0;
-static GUARDED_BY(settings_sem) int max_res_y = 0;
-static GUARDED_BY(settings_sem) float squeeze_factor = 0;
-static volatile int crx_stuck = 0;      /* compress_task hangs: no more CRX clips until restart */
-static volatile int crx_no_frames = 0;  /* the clip ended because no more frames came in */
-static GUARDED_BY(settings_sem) int full_4k = 0;            /* res_x, res_y are FULL_4K: frames come from f4k.c. Does not change during a clip. */
-static GUARDED_BY(settings_sem) int crx_size_fits = 0;      /* the readout is large enough for raw.crx_size */
-static GUARDED_BY(settings_sem) int max_frame_size = 0;
-static GUARDED_BY(settings_sem) int frame_size_uncompressed = 0;
-static GUARDED_BY(settings_sem) int configured_max_frame_size = 0;
-static GUARDED_BY(settings_sem) int configured_fullres_buf_size = 0;
-static GUARDED_BY(settings_sem) int configured_pre_recording_settings = 0;
+GUARDED_BY(settings_sem) int res_x = 0;
+GUARDED_BY(settings_sem) int res_y = 0;
+GUARDED_BY(settings_sem) int max_res_x = 0;
+GUARDED_BY(settings_sem) int max_res_y = 0;
+GUARDED_BY(settings_sem) float squeeze_factor = 0;
+volatile int crx_stuck = 0;      /* compress_task hangs: no more CRX clips until restart */
+volatile int crx_no_frames = 0;  /* the clip ended because no more frames came in */
+GUARDED_BY(settings_sem) int full_4k = 0;            /* res_x, res_y are FULL_4K: frames come from f4k.c. Does not change during a clip. */
+GUARDED_BY(settings_sem) int crx_size_fits = 0;      /* the readout is large enough for raw.crx_size */
+GUARDED_BY(settings_sem) int max_frame_size = 0;
+GUARDED_BY(settings_sem) int frame_size_uncompressed = 0;
+GUARDED_BY(settings_sem) int configured_max_frame_size = 0;
+GUARDED_BY(settings_sem) int configured_fullres_buf_size = 0;
+GUARDED_BY(settings_sem) int configured_pre_recording_settings = 0;
 
 static GUARDED_BY(LiveViewTask) int skip_x = 0;
 static GUARDED_BY(LiveViewTask) int skip_y = 0;
@@ -451,63 +345,35 @@ static GUARDED_BY(GuiMainTask)  int frame_offset_delta_y = 0;
 #define RAW_FINISHING 3
 #define RAW_PRE_RECORDING 4
 
-static volatile int raw_recording_state = RAW_IDLE;
+volatile int raw_recording_state = RAW_IDLE;
 
-#define RAW_IS_IDLE      (raw_recording_state == RAW_IDLE)
-#define RAW_IS_PREPARING (raw_recording_state == RAW_PREPARING)
-#define RAW_IS_RECORDING (raw_recording_state == RAW_RECORDING || \
-                          raw_recording_state == RAW_PRE_RECORDING)
-#define RAW_IS_FINISHING (raw_recording_state == RAW_FINISHING)
 
-#define VIDF_HDR_SIZE 64
 
 /* CFDMA can write up to FFFF sectors at once (FFFE just in case) */
-#define MAX_WRITE_SIZE (0xFFFE * 512)
+GUARDED_BY(settings_sem) struct memSuite * shoot_mem_suite = 0;  /* memory suite for our buffers */
+GUARDED_BY(settings_sem) struct memSuite * srm_mem_suite = 0;
+GUARDED_BY(settings_sem) const struct dram3_mem * dram3_mem = 0;   /* DRAM Ch3, held while recording */
 
-/* one video frame */
-struct frame_slot
-{
-    void* ptr;          /* image data; for DRAM Ch3 slots: bus address, NOT a CPU pointer */
-    int dram_ch;        /* 0: CPU memory; else DRAM channel of an IBus-only slot (DIGIC X, see slot_ibus) */
-    int size;           /* total size, including overheads (VIDF, padding);
-                           max_frame_size for uncompressed data, lower for compressed */
-    int payload_size;   /* size effectively used by image data */
-    int frame_number;   /* from 0 to n */
-    int is_meta;        /* when used by some other module and does not contain VIDF, disables consistency checks used for video frame slots */
-    enum {
-        SLOT_FREE,          /* available for image capture */
-        SLOT_RESERVED,      /* it may become available when resizing the previous slots */
-        SLOT_CAPTURING,     /* in progress */
-        SLOT_LOCKED,        /* locked by some other module */
-        SLOT_FULL,          /* contains fully captured image data */
-        SLOT_WRITING        /* it's being saved to card */
-    } status;
-};
-
-static GUARDED_BY(settings_sem) struct memSuite * shoot_mem_suite = 0;  /* memory suite for our buffers */
-static GUARDED_BY(settings_sem) struct memSuite * srm_mem_suite = 0;
-static GUARDED_BY(settings_sem) const struct dram3_mem * dram3_mem = 0;   /* DRAM Ch3, held while recording */
-
-static GUARDED_BY(settings_sem) void * fullsize_buffers[3];         /* original image, before cropping, double-buffered; [2] only with crx_sync */
+GUARDED_BY(settings_sem) void * fullsize_buffers[3];         /* original image, before cropping, double-buffered; [2] only with crx_sync */
 
 /* FULL_4K: these buffers replace fullsize_buffers. They are at the start of several blocks of memory. */
-static GUARDED_BY(settings_sem) void * full_4k_buffer[F4K_MAX_BUFFERS];
-static GUARDED_BY(settings_sem) int full_4k_buffers = 0;
-static GUARDED_BY(settings_sem) struct { void * block; int size; } full_4k_used[F4K_MAX_BUFFERS + 1];
-static GUARDED_BY(settings_sem) int full_4k_largest = 0;    /* largest block, for the error message */
+GUARDED_BY(settings_sem) void * full_4k_buffer[F4K_MAX_BUFFERS];
+GUARDED_BY(settings_sem) int full_4k_buffers = 0;
+GUARDED_BY(settings_sem) struct { void * block; int size; } full_4k_used[F4K_MAX_BUFFERS + 1];
+GUARDED_BY(settings_sem) int full_4k_largest = 0;    /* largest block, for the error message */
 static GUARDED_BY(LiveViewTask) int fullsize_buffer_pos = 0;        /* which of the full size buffers (double buffering) is currently in use */
 
 // Protect frame slots and the write queue, for card spanning
-static struct semaphore *write_queue_sem = NULL;
+struct semaphore *write_queue_sem = NULL;
 
-static volatile                 struct frame_slot slots[2047];      /* frame slots */
-static GUARDED_BY(settings_sem) int total_slot_count = 0;           /* how many frame slots we have (including the reserved ones) */
-static GUARDED_BY(settings_sem) int valid_slot_count = 0;           /* total minus reserved */
-static volatile                 int slot_crx_bytes[COUNT(slots)];   /* .CRM: size of the CRX sample in each slot */
-static GUARDED_BY(settings_sem) void * crm_mem = 0;                 /* .CRM: tables and header, CRM_REC_MEM bytes */
-static volatile                 int crm_clip = 0;                   /* this clip is a .CRM file */
-static GUARDED_BY(LiveViewTask) int capture_slot = -1;              /* in what slot are we capturing now (index) */
-static volatile                 int force_new_buffer = 0;           /* if some other task decides it's better to search for a new buffer */
+volatile                 struct frame_slot slots[2047];      /* frame slots */
+GUARDED_BY(settings_sem) int total_slot_count = 0;           /* how many frame slots we have (including the reserved ones) */
+GUARDED_BY(settings_sem) int valid_slot_count = 0;           /* total minus reserved */
+volatile                 int slot_crx_bytes[COUNT(slots)];   /* .CRM: size of the CRX sample in each slot */
+GUARDED_BY(settings_sem) void * crm_mem = 0;                 /* .CRM: tables and header, CRM_REC_MEM bytes */
+volatile                 int crm_clip = 0;                   /* this clip is a .CRM file */
+GUARDED_BY(LiveViewTask) int capture_slot = -1;              /* in what slot are we capturing now (index) */
+volatile                 int force_new_buffer = 0;           /* if some other task decides it's better to search for a new buffer */
 
 /*
  * DRAM Ch3 slots (DIGIC X)
@@ -519,12 +385,8 @@ static volatile                 int force_new_buffer = 0;           /* if some o
  * words the CPU touches (VIDF header, EDMAC sentinels) go through
  * slot_read32 / slot_write32. Other modules only get CPU slots.
  */
-static inline uint64_t slot_ibus(int i, int offset)
-{
-    return ((uint64_t)slots[i].dram_ch << 32) + (uint32_t)slots[i].ptr + offset;
-}
 
-static uint32_t slot_read32(int i, int offset)
+uint32_t slot_read32(int i, int offset)
 {
     if (slots[i].dram_ch)
     {
@@ -533,7 +395,7 @@ static uint32_t slot_read32(int i, int offset)
     return *(volatile uint32_t *)(slots[i].ptr + offset);
 }
 
-static void slot_write32(int i, int offset, uint32_t value)
+void slot_write32(int i, int offset, uint32_t value)
 {
     if (slots[i].dram_ch)
     {
@@ -560,43 +422,43 @@ static inline int slots_contiguous(int a, int b)
 }
 
 
-static GUARDED_BY(LiveViewTask) int writing_queue[COUNT(slots)+1];  /* queue of completed frames (slot indices) waiting to be saved */
-static GUARDED_BY(LiveViewTask) int writing_queue_tail = 0;         /* place captured frames here */
-static GUARDED_BY(RawRecTask)   int writing_queue_head = 0;         /* extract frames to be written from here */ 
+GUARDED_BY(LiveViewTask) int writing_queue[COUNT(slots)+1];  /* queue of completed frames (slot indices) waiting to be saved */
+GUARDED_BY(LiveViewTask) int writing_queue_tail = 0;         /* place captured frames here */
+GUARDED_BY(RawRecTask)   int writing_queue_head = 0;         /* extract frames to be written from here */ 
 
-static GUARDED_BY(LiveViewTask) int frame_count = 0;                /* how many frames we have processed */
+GUARDED_BY(LiveViewTask) int frame_count = 0;                /* how many frames we have processed */
 static GUARDED_BY(LiveViewTask) int skipped_frames = 0;             /* how many frames we had to drop (only done during pre-recording) */
-static GUARDED_BY(RawRecTask)   int chunk_frame_count[CARD_COUNT] = {0};          /* how many frames in the current file chunk */
-static volatile                 int buffer_full = 0;                /* true when the memory becomes full */
+GUARDED_BY(RawRecTask)   int chunk_frame_count[CARD_COUNT] = {0};          /* how many frames in the current file chunk */
+volatile                 int buffer_full = 0;                /* true when the memory becomes full */
        GUARDED_BY(RawRecTask)   char *raw_movie_filename = NULL;      /* file name for current (or last) movie */
-static GUARDED_BY(RawRecTask)   char chunk_filename[CARD_COUNT][FIO_MAX_PATH_LENGTH] = {0};          /* file name for current movie chunk */
-static GUARDED_BY(RawRecTask)   int64_t written_total[CARD_COUNT] = {0};          /* how many bytes we have written in this movie */
-static GUARDED_BY(RawRecTask)   int64_t written_chunk[CARD_COUNT] = {0};          /* same for current chunk */
-static GUARDED_BY(RawRecTask)   int writing_time[CARD_COUNT] = {0};               /* time spent by raw_video_rec_task in FIO_WriteFile calls */
+GUARDED_BY(RawRecTask)   char chunk_filename[CARD_COUNT][FIO_MAX_PATH_LENGTH] = {0};          /* file name for current movie chunk */
+GUARDED_BY(RawRecTask)   int64_t written_total[CARD_COUNT] = {0};          /* how many bytes we have written in this movie */
+GUARDED_BY(RawRecTask)   int64_t written_chunk[CARD_COUNT] = {0};          /* same for current chunk */
+GUARDED_BY(RawRecTask)   int writing_time[CARD_COUNT] = {0};               /* time spent by raw_video_rec_task in FIO_WriteFile calls */
 static GUARDED_BY(RawRecTask)   int idle_time[CARD_COUNT] = {0};                  /* time spent by raw_video_rec_task doing something else */
-static volatile                 uint32_t edmac_active = 0;
+volatile                 uint32_t edmac_active = 0;
 static volatile                 uint32_t skip_frames = 0;
 
 /* for compress_task */
-static struct msg_queue * compress_mq = 0;
+struct msg_queue * compress_mq = 0;
 
-static GUARDED_BY(RawRecTask)   mlv_file_hdr_t file_hdr[CARD_COUNT];
+GUARDED_BY(RawRecTask)   mlv_file_hdr_t file_hdr[CARD_COUNT];
 static GUARDED_BY(RawRecTask)   mlv_rawi_hdr_t rawi_hdr;
 static GUARDED_BY(RawRecTask)   mlv_rawc_hdr_t rawc_hdr;
 static GUARDED_BY(RawRecTask)   mlv_idnt_hdr_t idnt_hdr;
-static GUARDED_BY(RawRecTask)   mlv_expo_hdr_t expo_hdr;
-static GUARDED_BY(RawRecTask)   mlv_lens_hdr_t lens_hdr;
+GUARDED_BY(RawRecTask)   mlv_expo_hdr_t expo_hdr;
+GUARDED_BY(RawRecTask)   mlv_lens_hdr_t lens_hdr;
 static GUARDED_BY(RawRecTask)   mlv_rtci_hdr_t rtci_hdr;
 static GUARDED_BY(RawRecTask)   mlv_wbal_hdr_t wbal_hdr;
 static GUARDED_BY(LiveViewTask) mlv_vidf_hdr_t vidf_hdr;
-static GUARDED_BY(RawRecTask)   uint64_t mlv_start_timestamp = 0;
+GUARDED_BY(RawRecTask)   uint64_t mlv_start_timestamp = 0;
 
 /* sound in the MLV */
-static GUARDED_BY(RawRecTask)   mlv_wavi_hdr_t wavi_hdr;
-static GUARDED_BY(RawRecTask)   int audio_clip = 0;             /* this clip has sound */
-static GUARDED_BY(RawRecTask)   int audio_active = 0;           /* still to be stopped */
-static GUARDED_BY(RawRecTask)   int chunk_audio_count = 0;      /* AUDF blocks in this chunk */
-static volatile uint64_t        audio_first_vidf = 0;           /* timestamp of the first frame */
+GUARDED_BY(RawRecTask)   mlv_wavi_hdr_t wavi_hdr;
+GUARDED_BY(RawRecTask)   int audio_clip = 0;             /* this clip has sound */
+GUARDED_BY(RawRecTask)   int audio_active = 0;           /* still to be stopped */
+GUARDED_BY(RawRecTask)   int chunk_audio_count = 0;      /* AUDF blocks in this chunk */
+volatile uint64_t        audio_first_vidf = 0;           /* timestamp of the first frame */
        GUARDED_BY(RawRecTask)   uint32_t raw_rec_trace_ctx = TRACE_ERROR;
 
 static int raw_rec_should_preview(void);
@@ -808,7 +670,7 @@ static void refresh_cropmarks()
 
 /* First column and row to record. DIGIC X copies and encodes from an IBus address
  * that must be a multiple of 8 bytes: 32 pixels at any bit depth. */
-static int crop_x()
+int crop_x()
 {
     if (full_4k) return 0;
 
@@ -818,12 +680,12 @@ static int crop_x()
     return (skip_x + 7) & ~7;
 }
 
-static int crop_y()
+int crop_y()
 {
     return full_4k ? 0 : skip_y & ~1;
 }
 
-static int calc_res_y(int res_x, int max_res_y, int num, int den, float squeeze)
+int calc_res_y(int res_x, int max_res_y, int num, int den, float squeeze)
 {
     int res_y;
     
@@ -911,7 +773,7 @@ void update_cropping_offsets()
     }
 }
 
-static REQUIRES(settings_sem)
+REQUIRES(settings_sem)
 void update_resolution_params()
 {
     /* max res X */
@@ -1022,7 +884,7 @@ void update_resolution_params()
     update_cropping_offsets();
 }
 
-static char* guess_aspect_ratio(int res_x, int res_y)
+char* guess_aspect_ratio(int res_x, int res_y)
 {
     static char msg[20];
     int best_num = 0;
@@ -1070,7 +932,7 @@ static char* guess_aspect_ratio(int res_x, int res_y)
     return msg;
 }
 
-static int count_free_slots()
+int count_free_slots()
 {
     int free_slots = 0;
     for (int i = 0; i < total_slot_count; i++)
@@ -1210,7 +1072,7 @@ static MENU_UPDATE_FUNC(write_speed_update)
 /* for lossless compression: on recording start/stop, in standby
  * we configure this in standby to estimate compression ratio
  * when BPP_D is 14, it will restore default settings */
-static REQUIRES(settings_sem)
+REQUIRES(settings_sem)
 void setup_bit_depth_digital_gain(int force_off)
 {
     static int prev_bpp_d = 0;
@@ -1237,7 +1099,7 @@ void setup_bit_depth_digital_gain(int force_off)
 }
 
 /* called when starting to record */
-static REQUIRES(settings_sem)
+REQUIRES(settings_sem)
 void setup_bit_depth()
 {
     raw_lv_request_bpp(BPP);
@@ -1245,7 +1107,7 @@ void setup_bit_depth()
 }
 
 /* called when recording ends, or when raw video is turned off */
-static REQUIRES(settings_sem)
+REQUIRES(settings_sem)
 void restore_bit_depth()
 {
     raw_lv_request_bpp(14);
@@ -1286,7 +1148,7 @@ static void measure_compression_ratio()
 
 static int setup_buffers();
 
-static EXCLUDES(settings_sem)
+EXCLUDES(settings_sem)
 void refresh_raw_settings(int force)
 {
     if (!lv) return;
@@ -1730,7 +1592,7 @@ static MENU_UPDATE_FUNC(h264_proxy_update)
     }
 }
 
-static inline int use_h264_proxy()
+inline int use_h264_proxy()
 {
     if (!h264_proxy_menu)
     {
@@ -1792,7 +1654,7 @@ static void * alloc_fullsize_buffer(struct memSuite * mem_suite, int fullres_buf
     return best_buffer;
 }
 
-static REQUIRES(settings_sem)
+REQUIRES(settings_sem)
 void add_reserved_slots(void * ptr, int dram_ch, int n)
 {
     /* each group has some additional (empty) slots,
@@ -1812,7 +1674,7 @@ void add_reserved_slots(void * ptr, int dram_ch, int n)
 
 /* fill one contiguous block of memory with frame slots
  * (ptr: CPU address, or bus address on DRAM channel dram_ch) */
-static REQUIRES(settings_sem)
+REQUIRES(settings_sem)
 void add_slots(intptr_t ptr, int size, int dram_ch, int max_frame_size)
 {
     /* align pointer at 64 bytes (DRAM Ch3: 512) */
@@ -1882,7 +1744,7 @@ void add_slots(intptr_t ptr, int size, int dram_ch, int max_frame_size)
 }
 
 /* FULL_4K: take the buffers, and the memory for the .CRM header, from the start of the blocks */
-static REQUIRES(settings_sem)
+REQUIRES(settings_sem)
 void full_4k_alloc(struct memSuite * mem_suite)
 {
     struct memChunk * chunk = mem_suite ? GetFirstChunkFromSuite(mem_suite) : 0;
@@ -1922,7 +1784,7 @@ static int full_4k_used_size(void * block)
     return 0;
 }
 
-static REQUIRES(settings_sem)
+REQUIRES(settings_sem)
 int add_mem_suite(struct memSuite * mem_suite, int chunk_index, int max_frame_size, int fullres_buf_size)
 {
     if(mem_suite)
@@ -1959,7 +1821,7 @@ int add_mem_suite(struct memSuite * mem_suite, int chunk_index, int max_frame_si
 }
 
 /* DIGIC X: frame slots in DRAM Ch3, after all CPU slots */
-static REQUIRES(settings_sem)
+REQUIRES(settings_sem)
 void add_dram3_slots(int max_frame_size)
 {
     if (!dram3_mem)
@@ -1979,7 +1841,7 @@ void add_dram3_slots(int max_frame_size)
 /* DIGIC X: take DRAM Ch3 for this recording. Uncompressed and CRX output only:
  * lossless JPEG is not ported to DIGIC X, and its output path
  * needs a CPU address (CreateMemorySuite). */
-static REQUIRES(settings_sem)
+REQUIRES(settings_sem)
 void alloc_dram3()
 {
     if (dram3_mem || !use_dram3_memory || OUTPUT_COMPRESSION)
@@ -2001,7 +1863,7 @@ void alloc_dram3()
     }
 }
 
-static REQUIRES(settings_sem)
+REQUIRES(settings_sem)
 void free_buffers()
 {
     if (crx_stuck) return;      /* the encoder or the DMA may still write to them */
@@ -2041,7 +1903,7 @@ void free_buffers()
     }
 }
 
-static REQUIRES(settings_sem)
+REQUIRES(settings_sem)
 void realloc_buffers()
 {
     /* reallocate all memory from Canon */
@@ -2069,7 +1931,7 @@ void realloc_buffers()
 //
 // SJE no current code checks the return status.
 // We do check valid_slot_count and total_slot_count, globals updated by this function.
-static REQUIRES(settings_sem)
+REQUIRES(settings_sem)
 int setup_buffers()
 {
     /* allocate memory for double buffering */
@@ -2320,7 +2182,7 @@ void panning_update()
     update_cropping_offsets();
 }
 
-static REQUIRES(ShootTask) EXCLUDES(settings_sem)
+REQUIRES(ShootTask) EXCLUDES(settings_sem)
 void raw_video_enable()
 {
     take_semaphore(settings_sem, 0);
@@ -2333,7 +2195,7 @@ void raw_video_enable()
     give_semaphore(settings_sem);
 }
 
-static REQUIRES(ShootTask) EXCLUDES(settings_sem)
+REQUIRES(ShootTask) EXCLUDES(settings_sem)
 void raw_video_disable()
 {
     take_semaphore(settings_sem, 0);
@@ -2587,7 +2449,6 @@ void show_recording_status()
 }
 
 static void compress_task();
-static void crx_status_task(void * unused);
 
 /* Menu entries are looked up by priv instead of by index: inserting an entry (as
  * "Max area" did) silently shifted the hardcoded [2] onto "Aspect ratio". */
@@ -2698,7 +2559,7 @@ void f4k_prepare()
     NotifyBox(f4k_ready() ? 3000 : 10000, "4K full width: %s", f4k_ready() ? "ready" : f4k_why());
 }
 
-static REQUIRES(ShootTask) EXCLUDES(settings_sem)
+REQUIRES(ShootTask) EXCLUDES(settings_sem)
 unsigned int raw_rec_polling_cbr(unsigned int unused)
 {
     extern int ml_started;
@@ -2983,7 +2844,7 @@ int choose_next_capture_slot()
     return best_index;
 }
 
-static NO_THREAD_SAFETY_ANALYSIS    /* fixme */
+NO_THREAD_SAFETY_ANALYSIS    /* fixme */
 void shrink_slot(int slot_index, int new_frame_size)
 {
     int i = slot_index;
@@ -3255,7 +3116,7 @@ void frame_add_checks(int slot_index)
     slot_write32(slot_index, after_frame, FRAME_SENTINEL);  /* this shalt not be overwritten */
 }
 
-static void frame_fake_edmac_check(int slot_index)
+void frame_fake_edmac_check(int slot_index)
 {
     ASSERT(slots[slot_index].ptr);
     slot_write32(slot_index, frame_end_offset(slot_index) + 4, FRAME_SENTINEL);
@@ -3380,707 +3241,6 @@ static void edmac_cbr_w(void *ctx)
     edmac_copy_rectangle_adv_cleanup();
 }
 
-/* ---- CRX -----------------------------------------------------------------
- *
- * compress_task hands the captured frame to Canon's encoder and copies the
- * result, as one CRXV record, into the frame slot. From there it is a frame of
- * variable size like LJ92, so frames captured one after another are next to each
- * other in memory and the writer saves many of them with one large DMA.
- */
-
-static struct
-{
-    int frames;             /* encoded and stored */
-    int bad;                /* encoder or copy error */
-    int too_big;            /* did not fit in the slot */
-    int late;               /* dropped, the previous frame was still in work */
-    int copy_ms_max, copy_ms_sum;
-    int total_ms_max;       /* frame complete -> stored, all frames */
-    int64_t size_sum;
-    int copy_failed[2];     /* first attempts that failed: EDMAC error, wrong data */
-    int copy_recovered;     /* ... and worked when repeated */
-    int unverified;         /* chunks on DRAM Ch3, the CPU cannot compare them */
-    int bad_frame;          /* the first one */
-    const char * bad_reason;
-} crx_stat;
-
-static int crx_clip_active = 0;     /* craw_crx_start was called for this clip */
-static const char * crx_error = "none";     /* last lost frame */
-static char crx_error_text[48];             /* for reasons with numbers */
-static char crx_copy_error[160];            /* first failed copy of the clip */
-static struct crx_status crx_status;
-static struct write_log write_log;
-static volatile int crx_done;               /* frames that left compress_task, good or bad */
-
-static void crx_step(int step)
-{
-    crx_status.step_ms = get_ms_clock();
-    crx_status.step = step;
-}
-
-static void rec_step(int step)
-{
-    crx_status.rec_ms = get_ms_clock();
-    crx_status.rec = step;
-}
-
-#include "crx_sync.h"
-
-#define CRX_AL64(x) (((x) + 63) & ~63)
-
-/* Copy one encoder buffer to `offset` in the slot. The copy may run past the end,
- * by less than CRX_COPY_LINE bytes and never past `limit`: whatever comes next in
- * the slot is written later. Returns 0 on success. */
-#define CRX_COPY_LINE 4096
-static int crx_cpu_copy = 0;        /* EDMAC failed the test in crx_clip_start */
-static int crx_verify_all = 0;      /* compare the whole buffer, not only its ends */
-static int crx_copy(int slot_index, int offset, int limit, uint64_t src, int size)
-{
-    uint64_t dst = slot_ibus(slot_index, offset);
-    if (!slots[slot_index].dram_ch)
-    {
-        dst = exmem_cpu_to_ibus(slots[slot_index].ptr + offset);
-    }
-
-    if (!dst || (src & 3))
-    {
-        return 1;
-    }
-
-    /* the "Sub" header is in CPU memory, maybe not at a multiple of 8;
-     * never fall back to per-word CPU copy for large chunks on DRAM Ch3 */
-    int use_cpu = (src & 7) || (crx_cpu_copy && !slots[slot_index].dram_ch);
-    const volatile uint32_t *cpu = use_cpu ? craw_crx_cpu(src) : 0;
-    if (!cpu && (src & 7))
-    {
-        return 1;
-    }
-    if (cpu)
-    {
-        for (int i = 0; i < (size + 3) / 4; i++)
-        {
-            slot_write32(slot_index, offset + i * 4, cpu[i]);
-        }
-        return 0;
-    }
-
-    int lines = size / CRX_COPY_LINE;
-    if (offset + lines * CRX_COPY_LINE > limit)
-    {
-        return 1;
-    }
-
-    int done = lines * CRX_COPY_LINE;
-    if (lines && edmac_copy_rectangle_ibus(dst, src, CRX_COPY_LINE, 0, 0,
-                                           CRX_COPY_LINE, 0, 0, CRX_COPY_LINE, lines) != 0)
-    {
-        return 1;
-    }
-    if (done >= size)
-    {
-        return 0;
-    }
-
-    int rem = size - done;
-    int rem64 = rem & ~63;
-    if (rem64 > 0)
-    {
-        if (offset + done + rem64 > limit) return 1;
-        if (edmac_copy_rectangle_ibus(dst + done, src + done, 64, 0, 0,
-                                      64, 0, 0, 64, rem64 / 64) != 0)
-        {
-            return 1;
-        }
-        done += rem64;
-        rem -= rem64;
-    }
-    if (rem <= 0) return 0;
-    /* Copy exact remaining bytes (< 64) without ever overwriting past limit or next slot. */
-    const volatile uint8_t *srcc = (const volatile uint8_t *)craw_crx_cpu(src + (uint32_t)done);
-    if (!srcc)
-    {
-        if (offset + done + 64 <= limit)
-            return edmac_copy_rectangle_ibus(dst + done, src + done, 64, 0, 0,
-                                             64, 0, 0, 64, 1);
-        return 1;
-    }
-    if (offset + done + rem > limit) return 1;
-    for (int i = 0; i < rem; i++)
-    {
-        ((uint8_t *)slots[slot_index].ptr)[offset + done + i] = srcc[i];
-    }
-    return 0;
-}
-
-/* first and last word of an encoder buffer arrived in the slot? */
-static int crx_copy_verify(int slot_index, int offset, uint64_t src, int size)
-{
-    const volatile uint32_t *cpu = craw_crx_cpu(src);
-    int last = (size - 1) & ~3;
-    if (!cpu)
-    {
-        crx_stat.unverified++;
-        return 1;
-    }
-    if (crx_verify_all)
-    {
-        /* 32768 words at most; an odd step reaches all positions in a line */
-        int step = (size / 4 / 32768 + 1) | 1;
-        for (int i = 0; i <= last / 4; i += step)
-        {
-            if (slot_read32(slot_index, offset + i * 4) != cpu[i]) return 0;
-        }
-    }
-    return slot_read32(slot_index, offset) == cpu[0] &&
-           slot_read32(slot_index, offset + last) == cpu[last / 4];
-}
-
-/* Copy and check, with a second attempt: the encoder keeps its buffer until we
- * release it, so a failed transfer does not have to cost the frame. */
-static int crx_copy_checked(int slot_index, int offset, int limit, uint64_t src, int size)
-{
-    for (int attempt = 0; attempt < 2; attempt++)
-    {
-        int wrong_data = 0;
-        if (crx_copy(slot_index, offset, limit, src, size) == 0)
-        {
-            if (crx_copy_verify(slot_index, offset, src, size))
-            {
-                crx_stat.copy_recovered += attempt;
-                return 1;
-            }
-            wrong_data = 1;
-        }
-
-        crx_error = wrong_data ? "copy from encoder: wrong data" : "copy from encoder: EDMAC error";
-        if (attempt == 0)
-        {
-            crx_stat.copy_failed[wrong_data]++;
-            if (!crx_copy_error[0])
-            {
-                const char * edmac = wrong_data ? 0 : edmac_memcpy_dx_error();
-                snprintf(crx_copy_error, sizeof(crx_copy_error), "first copy error: frame %d, %s\n",
-                         slots[slot_index].frame_number - 1, edmac ? edmac : crx_error);
-            }
-        }
-    }
-    return 0;
-}
-
-static void crx_count_frame(int size, int copy_start_ms)
-{
-    int ms = get_ms_clock() - copy_start_ms;
-    crx_stat.frames++;
-    crx_stat.copy_ms_sum += ms;
-    crx_stat.copy_ms_max = MAX(crx_stat.copy_ms_max, ms);
-    crx_stat.size_sum += size;
-    measured_compression_ratio = MAX(1, (size/128) * 100 / (frame_size_uncompressed/128));
-}
-
-/* The rest of crx_compress_frame for .CRM: the slot gets the frame as it is in the file,
- * see crm_rec.h. The chunks follow each other without padding; they are multiples of 8
- * bytes, and so are all addresses. */
-static int crm_store_frame(int slot_index, const struct craw_crx_frame *f, int limit)
-{
-    int end = CRM_FRAME_CRX;
-    for (int i = 0; i < f->n; i++)
-    {
-        end += f->chunk_size[i];
-        if (f->chunk_size[i] % 8 && i < f->n - 1)
-        {
-            snprintf(crx_error_text, sizeof(crx_error_text), "piece %d of %d has %d bytes", i, f->n, f->chunk_size[i]);
-            crx_error = crx_error_text;
-            return CRAW_CRX_BAD_FRAME;
-        }
-    }
-    if (end > limit)
-    {
-        crx_error = "frame too large";
-        crx_stat.too_big++;
-        return CRAW_CRX_BAD_FRAME;
-    }
-
-    const void * prefix = crm_rec_prefix(slots[slot_index].frame_number - 1);
-    int ok = crx_copy_checked(slot_index, 0, limit, exmem_cpu_to_ibus(prefix), CRM_FRAME_CRX);
-    int offset = CRM_FRAME_CRX;
-    for (int i = 0; ok && i < f->n; i++)
-    {
-        crx_step(CRX_STEP_COPY + i);
-        ok = crx_copy_checked(slot_index, offset, limit, f->chunk_ibus[i], f->chunk_size[i]);
-        offset += f->chunk_size[i];
-    }
-    if (!ok) return CRAW_CRX_BAD_FRAME;
-
-    slot_crx_bytes[slot_index] = end - CRM_FRAME_CRX;
-    return end - VIDF_HDR_SIZE;     /* what shrink_slot expects */
-}
-
-/* Compress the frame from a full-size buffer into a slot.
- * Returns the size of the CRXV record, or CRAW_CRX_BAD_FRAME / CRAW_CRX_DEAD. */
-static int crx_compress_frame(int slot_index, void * fullsize_buffer, int timeout_ms)
-{
-    /* static: too big for the stack of compress_task. The other caller is crx_clip_start,
-     * before the clip, when compress_task has nothing to do. */
-    static struct craw_crx_frame f;
-    int limit = slots[slot_index].size - 4;     /* room for the EDMAC check */
-
-    uint64_t src = exmem_cpu_to_ibus(fullsize_buffer);
-    if (!src)
-    {
-        crx_error = "raw buffer address";
-        return CRAW_CRX_DEAD;
-    }
-    src += crop_y() * raw_info.pitch + crop_x() * BPP / 8;
-
-    crx_step(CRX_STEP_ENCODE);
-    int rc = craw_crx_encode(src, &f, timeout_ms);
-    crx_step(CRX_STEP_RELEASE);
-    if (rc != CRAW_CRX_OK)
-    {
-        crx_error = craw_crx_error();
-        crx_stat.bad++;
-        return rc;
-    }
-
-    int t1 = get_ms_clock();
-
-    const volatile uint32_t *cmp1 = craw_crx_cpu(f.hdr_ibus);
-    uint32_t main_header[CRAW_CRX_MAX_CMP1 / 4] = {0};
-    for (int i = 0; cmp1 && i < (int) f.hs / 4; i++)
-    {
-        main_header[i] = cmp1[i];
-    }
-    int ok = cmp1 && craw_crx_check_cmp1((const uint8_t *) main_header, f.hs);
-    if (!ok)
-    {
-        snprintf(crx_error_text, sizeof(crx_error_text), "CMP1 header %d bytes, starts %08x", f.hs, main_header[0]);
-        crx_error = crx_error_text;
-    }
-
-    if (crm_clip)
-    {
-        if (ok && crx_verify_all && !crm_rec_set_cmp1(cmp1, f.hs))
-        {
-            snprintf(crx_error_text, sizeof(crx_error_text), "CMP1 header not for CRM, %d bytes", f.hs);
-            crx_error = crx_error_text;
-            ok = 0;
-        }
-        int size = ok ? crm_store_frame(slot_index, &f, limit) : CRAW_CRX_BAD_FRAME;
-        crx_step(CRX_STEP_RELEASE);
-        craw_crx_release();
-        if (size < 0)
-        {
-            crx_stat.bad++;
-            return size;
-        }
-        crx_count_frame(size, t1);
-        return size;
-    }
-
-    if (f.n > CRAW_CRX_HDR_CHUNKS)
-    {
-        craw_crx_release();
-        crx_error = "too many chunks";
-        crx_stat.bad++;
-        return CRAW_CRX_BAD_FRAME;
-    }
-
-    int offset = VIDF_HDR_SIZE + CRAW_CRX_HDR_SIZE;
-    int end = offset + CRX_AL64(f.hs);
-    for (int i = 0; i < f.n; i++)
-    {
-        end += CRX_AL64(f.chunk_size[i]);
-    }
-
-    if (end > limit)
-    {
-        craw_crx_release();
-        crx_error = "frame too large";
-        crx_stat.too_big++;
-        return CRAW_CRX_BAD_FRAME;
-    }
-
-    /* fixed header and CMP1 header with the CPU */
-    uint32_t header[CRAW_CRX_HDR_SIZE / 4];
-    craw_crx_pack_header(&f, header);
-    for (int i = 0; i < (int) COUNT(header); i++)
-    {
-        slot_write32(slot_index, VIDF_HDR_SIZE + i * 4, header[i]);
-    }
-
-    for (int i = 0; ok && i < (int) CRX_AL64(f.hs) / 4; i++)
-    {
-        slot_write32(slot_index, offset + i * 4, i * 4 < (int) f.hs ? cmp1[i] : 0);
-    }
-    offset += CRX_AL64(f.hs);
-
-    /* the bitstream with EDMAC */
-    for (int i = 0; ok && i < f.n; i++)
-    {
-        crx_step(CRX_STEP_COPY + i);
-        ok = crx_copy_checked(slot_index, offset, limit, f.chunk_ibus[i], f.chunk_size[i]);
-        offset += CRX_AL64(f.chunk_size[i]);
-    }
-
-    craw_crx_release();
-
-    if (!ok)
-    {
-        crx_stat.bad++;
-        return CRAW_CRX_BAD_FRAME;
-    }
-
-    int size = end - VIDF_HDR_SIZE;
-    crx_count_frame(size, t1);
-    return size;
-}
-
-/* ---- RAW frames from the interrupt at the end of the sensor DMA, see crx_sync.h ----
- *
- * Canon's Mem1WritePath.c calls the function at state+0x70 at the end of each frame of
- * the RAW DMA (0xE0366D24) with the word at +0x3C as argument, normally the imager's
- * imagerMem1PathWrDmacCompleteCBR (0xE034DF8E). In its VD interrupt it programs the DMA
- * for the next frame from the address at +0x80 (0xE0366F4E, 0xE03671F8). The chunk of
- * memory behind that address belongs to Mem1WritePath alone and is larger than a frame.
- */
-#define RAWP_STATE          0x16078
-#define RAWP_ACTIVE         0x04    /* DMA set up */
-#define RAWP_RING           0x44    /* Canon's own multi-frame mode */
-#define RAWP_CHUNK_SIZE     0x38
-#define RAWP_WIDTH          0x58
-#define RAWP_DONE_CBR       0x70
-#define RAWP_BASE           0x80    /* u64 IBus */
-#define RAWP(ofs)           (*(volatile uint32_t *)(RAWP_STATE + (ofs)))
-#define RAWP_BASE64         (*(volatile uint64_t *)(RAWP_STATE + RAWP_BASE))
-
-#define CRX_MSG_FRAME       0x40000000  /* for compress_task: | index of the full-size buffer */
-
-static struct crx_sync crx_sync;
-static volatile int crx_sync_on;            /* frames come from the interrupt, not from vsync */
-static volatile int crx_sync_hooked;
-static volatile int crx_sync_accept;        /* give Canon our buffers */
-static volatile int crx_sync_lost;          /* Canon has set up another buffer */
-static uint64_t crx_sync_ibus[CRX_SYNC_MAX];
-static volatile uint64_t crx_sync_base;     /* what we wrote last */
-static void (*crx_sync_next_cbr)(void *);
-static uint32_t crx_sync_seen;              /* seq of the last frame that was processed */
-static uint32_t crx_sync_check_seq;         /* for crx_sync_check */
-static int crx_sync_check_ms;
-static uint32_t crx_frame_us;               /* when the frame in work was complete */
-static const char * crx_sync_why = "not used";
-
-/* FULL_4K: the same as crx_sync_on, but the frames come from f4k.c, which has its own buffers */
-static int f4k_on;
-
-/* from Canon's task */
-static void f4k_frame_ready(int buffer)
-{
-    msg_queue_post(compress_mq, CRX_MSG_FRAME | buffer);
-}
-
-static void * crx_source_buffer(int i)      { return f4k_on ? f4k_buffer(i) : fullsize_buffers[i]; }
-static uint32_t crx_source_frames()         { return f4k_on ? f4k_frames() : crx_sync.seq; }
-static uint32_t crx_source_number(int i)    { return f4k_on ? f4k_number(i) : crx_sync.busy_seq; }
-
-static void crx_source_release(int i)
-{
-    if (f4k_on) f4k_release(i);
-    else crx_sync.busy = -1;
-}
-
-/* interrupt context */
-static void crx_frame_done_cbr(void * arg)
-{
-    if (crx_sync_hooked && !crx_sync_lost)
-    {
-        if (RAWP_BASE64 != crx_sync_base)
-        {
-            crx_sync_lost = 1;
-        }
-        else if (crx_sync_accept)
-        {
-            int done = crx_sync_frame_done(&crx_sync, crx_sync_on && RAW_IS_RECORDING && !buffer_full);
-            crx_sync_base = crx_sync_ibus[crx_sync.target];
-            RAWP_BASE64 = crx_sync_base;
-            if (done >= 0)
-            {
-                msg_queue_post(compress_mq, CRX_MSG_FRAME | done);
-            }
-        }
-        else
-        {
-            crx_sync.seq++;
-        }
-    }
-
-    if (crx_sync_next_cbr) crx_sync_next_cbr(arg);
-}
-
-static void crx_sync_wait(uint32_t frames, int timeout_ms)
-{
-    uint32_t seq = crx_sync.seq;
-    for (int t = 0; t < timeout_ms && crx_sync.seq - seq < frames && !crx_sync_lost; t += 10)
-    {
-        msleep(10);
-    }
-}
-
-/* Canon gets the old buffer back, and nothing is written to ours any more. */
-static void crx_sync_stop()
-{
-    crx_sync_on = 0;
-    if (f4k_on)
-    {
-        f4k_stop();
-        f4k_on = 0;
-    }
-    if (!crx_sync_hooked)
-    {
-        return;
-    }
-
-    crx_sync_accept = 0;
-    uint32_t old_int = cli();
-    if (!crx_sync_lost && RAWP_BASE64 == crx_sync_base)
-    {
-        crx_sync_base = crx_sync_ibus[1];
-        RAWP_BASE64 = crx_sync_base;
-    }
-    sei(old_int);
-
-    /* two frames may still go to the old addresses */
-    crx_sync_wait(3, 250);
-
-    if (RAWP(RAWP_DONE_CBR) == (uint32_t) crx_frame_done_cbr)
-    {
-        RAWP(RAWP_DONE_CBR) = (uint32_t) crx_sync_next_cbr;
-    }
-    crx_sync_hooked = 0;
-}
-
-/* Returns 1 if the frames come from the interrupt now; else crx_sync_why has the reason. */
-static REQUIRES(settings_sem)
-int crx_sync_start()
-{
-    uint8_t * canon = fullsize_buffers[1];
-    int frame_size = raw_info.pitch * raw_info.height;
-    int n = 2;
-
-    crx_sync_on = crx_sync_accept = crx_sync_lost = 0;
-    crx_sync_seen = 0;
-    crx_sync_check_ms = 0;
-    fullsize_buffers[2] = 0;
-    crx_sync_init(&crx_sync, n, 1);
-
-    if (fullsize_buffers[0] == fullsize_buffers[1])
-    {
-        crx_sync_why = "no second buffer";
-        return 0;
-    }
-    crx_sync_ibus[0] = exmem_cpu_to_ibus(fullsize_buffers[0]);
-    crx_sync_ibus[1] = exmem_cpu_to_ibus(canon);
-    if (RAWP(RAWP_ACTIVE) != 1 || RAWP(RAWP_RING) != 0 || (int) RAWP(RAWP_WIDTH) != raw_info.width ||
-        !crx_sync_ibus[0] || !crx_sync_ibus[1] || RAWP_BASE64 != crx_sync_ibus[1])
-    {
-        crx_sync_why = "unexpected RAW DMA state";
-        return 0;
-    }
-
-    /* the rest of Canon's memory, if there is room for another frame */
-    int offset = (frame_size + 2 * raw_info.pitch + 63) & ~63;
-    uint64_t third = exmem_cpu_to_ibus(canon + offset);
-    if (offset + frame_size <= (int) RAWP(RAWP_CHUNK_SIZE) &&
-        third == crx_sync_ibus[1] + offset &&
-        exmem_cpu_to_ibus(canon + offset + frame_size - 1) == third + frame_size - 1)
-    {
-        fullsize_buffers[2] = canon + offset;
-        crx_sync_ibus[2] = third;
-        n = 3;
-    }
-
-    crx_sync_init(&crx_sync, n, 1);
-    for (int i = 0; i < n; i++)
-    {
-        /* near the last line, in the black border on the left: outside of any crop */
-        crx_sync.mark[i] = (volatile uint32_t *) (((uint32_t) UNCACHEABLE(fullsize_buffers[i]) +
-            (raw_info.height - 4) * raw_info.pitch + 16) & ~3);
-    }
-
-    crx_sync_next_cbr = (void *) RAWP(RAWP_DONE_CBR);
-    crx_sync_base = crx_sync_ibus[1];
-    crx_sync_hooked = 1;
-    RAWP(RAWP_DONE_CBR) = (uint32_t) crx_frame_done_cbr;
-
-    /* no interrupt, no change of the buffers */
-    crx_sync_wait(2, 300);
-    if (crx_sync.seq < 2)
-    {
-        crx_sync_why = "no interrupt";
-        crx_sync_stop();
-        return 0;
-    }
-
-    crx_sync_accept = 1;
-    crx_sync_wait(8, 500);
-    if (crx_sync_lost || crx_sync.now + crx_sync.next < 4)
-    {
-        crx_sync_why = crx_sync_lost ? "buffer changed by Canon" : "buffers not used";
-        crx_sync_stop();
-        return 0;
-    }
-
-    crx_sync_why = "ok";
-    crx_sync_on = 1;
-    return 1;
-}
-
-/* from compress_task: a complete frame, choose a slot for it */
-static void process_frame(int next_fullsize_buffer_pos);
-static void crx_sync_process(int fullsize_index)
-{
-    if (crx_sync_on && RAW_IS_RECORDING && !buffer_full)
-    {
-        /* Lost frames leave a gap in the numbers. Pre-recorded frames have to be
-         * numbered without gaps. */
-        uint32_t number = crx_source_number(fullsize_index);
-        int lost = crx_sync_seen ? number - crx_sync_seen - 1 : 0;
-        crx_sync_seen = number;
-        if (frame_count > 0 && raw_recording_state != RAW_PRE_RECORDING)
-        {
-            frame_count += lost;
-            crx_stat.late += lost;
-        }
-
-        crx_frame_us = get_us_clock();
-        process_frame(fullsize_index);
-        if (edmac_active)
-        {
-            return;     /* the slot follows as the next message */
-        }
-    }
-    crx_source_release(fullsize_index);
-}
-
-/* from vsync, during recording: do the frames still arrive? */
-static void crx_sync_check()
-{
-    int now = get_ms_clock();
-
-    /* f4k: frames that were written; LiveView alone goes on without them */
-    uint32_t seq = f4k_on ? crx_sync_seen : crx_sync.seq;
-
-    if (seq != crx_sync_check_seq || !crx_sync_check_ms)
-    {
-        crx_sync_check_seq = seq;
-        crx_sync_check_ms = now;
-    }
-    else if (now - crx_sync_check_ms > 1000)
-    {
-        DBG_REASON(crx_sync_lost && !f4k_on ? "RAW buffer changed by Canon" : "no more RAW frames");
-        crx_no_frames = 1;
-        raw_recording_state = RAW_FINISHING;
-    }
-}
-
-/* from compress_task: one frame, already in a slot marked as SLOT_CAPTURING */
-static void crx_process_slot(int slot_index, int fullsize_index)
-{
-    int size = crx_compress_frame(slot_index, crx_source_buffer(fullsize_index), 1000);
-
-    if (!f4k_on && crx_sync.torn && size > 0)
-    {
-        crx_error = "overwritten by the next frame";
-        crx_stat.bad++;
-        size = CRAW_CRX_BAD_FRAME;
-    }
-
-    /* all frames, also the lost ones */
-    int ms = ((uint32_t) get_us_clock() - crx_frame_us) / 1000;
-    crx_stat.total_ms_max = MAX(crx_stat.total_ms_max, ms);
-
-    crx_step(CRX_STEP_STORE);
-    if (size > 0)
-    {
-        shrink_slot(slot_index, size);
-        if (crm_clip) slot_write32(slot_index, 4, 0);   /* no VIDF header: undo blockSize */
-        frame_fake_edmac_check(slot_index);
-        return;
-    }
-
-    if (!crx_stat.bad_reason)
-    {
-        crx_stat.bad_frame = slots[slot_index].frame_number - 1;
-        crx_stat.bad_reason = crx_error;
-    }
-
-    /* no image data: leave a small empty block, to be skipped by all MLV readers */
-    uint32_t null_tag;
-    memcpy(&null_tag, "NULL", 4);
-    slots[slot_index].is_meta = 1;
-    slot_write32(slot_index, 0, null_tag);
-    shrink_slot(slot_index, 512 - VIDF_HDR_SIZE - 4);
-
-    if (size == CRAW_CRX_DEAD)
-    {
-        NotifyBox(5000, "CRX: %s", crx_error);
-        DBG_REASON(crx_error);
-        buffer_full = 1;
-    }
-}
-
-/* Canon's auto power off during a clip. ML's powersave_prohibit() does nothing on the R8:
- * the property is not in the port's write list. Canon's GUI sends the same values to the same
- * property (0xE08272AC): 2 prohibit, 1 permit, counted by MainFrame (0xE01433FE), which passes
- * the first and the last one on as 0x80030009. So each prohibit needs exactly one permit. */
-static int r8_awake = 0;
-
-static void r8_keep_awake(int on)
-{
-    if (!crx_supported || on == r8_awake) return;
-    int value = on ? 2 : 1;
-    prop_request_change_unfiltered(PROP_ICU_AUTO_POWEROFF, &value, 4);
-    r8_awake = on;
-}
-
-/* Shows the state of a CRX clip on the LCD, and ends it if compress_task hangs. Below the
- * priority of both other tasks. It only reads their notes and never waits for them. */
-static void crx_status_task(void * unused)
-{
-    static char stopped[96];
-    struct crx_watch watch = { 0, 0 };
-    int last_clip = 0;
-
-    TASK_LOOP
-    {
-        msleep(200);
-        int now = get_ms_clock();
-        int clip = crx_clip_active && !RAW_IS_IDLE;
-        if (clip && !last_clip) stopped[0] = 0;
-        last_clip = clip;
-
-        char step[8];
-        int s = crx_status.step, r = crx_status.rec;
-        crx_step_text(s, step);
-        if (crx_watch_stuck(&watch, clip && RAW_IS_RECORDING && !buffer_full, crx_done, now))
-        {
-            snprintf(stopped, sizeof(stopped), "no frames for %d ms, step %s since %d ms, RAW DMA frame %d",
-                     now - watch.since, step, now - crx_status.step_ms, crx_source_frames());
-            DBG_REASON(stopped);
-            crx_no_frames = 1;
-            crx_stuck = edmac_active;
-            raw_recording_state = RAW_FINISHING;
-        }
-        if (!clip || gui_menu_shown() || !crx_status_lcd) continue;
-
-        bmp_printf(FONT_MED, 30, 60, "%ds DMA %d enc %d written %d free %d late %d bad %d  ",
-                   (now - write_log.start_ms) / 1000, crx_source_frames(), crx_stat.frames, dbg_frames_written,
-                   count_free_slots(), crx_stat.late, crx_stat.bad);
-        bmp_printf(FONT_MED, 30, 80, "%s%s %d ms | %s %d KB %d ms | copy err %d  ",
-                   stopped[0] ? "STOPPED " : "", step, s ? now - crx_status.step_ms : 0,
-                   rec_step_name[r], crx_status.write_kb, r ? now - crx_status.rec_ms : 0,
-                   crx_stat.copy_failed[0] + crx_stat.copy_failed[1]);
-    }
-}
 
 static void compress_task()
 {
@@ -4252,7 +3412,7 @@ static void compress_task()
     }
 }
 
-static REQUIRES(LiveViewTask) FAST
+REQUIRES(LiveViewTask) FAST
 void process_frame(int next_fullsize_buffer_pos)
 {
     /* skip the first frame(s) */
@@ -4425,7 +3585,7 @@ static const char* get_cf_dcim_dir()
 
 #define RAW_MOVIE_FILENAME_SIZE 100
 
-static char* get_next_raw_movie_file_name()
+char* get_next_raw_movie_file_name()
 {
     static char filename[RAW_MOVIE_FILENAME_SIZE];
     const char * ext = crm_clip ? "CRM" : "MLV";
@@ -4500,7 +3660,7 @@ static ml_cbr_action h264_proxy_snd_rec_cbr (const char *event, void *data)
     return ML_CBR_CONTINUE;
 }
 
-static REQUIRES(RawRecTask)
+REQUIRES(RawRecTask)
 void init_mlv_chunk_headers(struct raw_info *raw_info)
 {
     mlv_start_timestamp = mlv_set_timestamp(NULL, 0);
@@ -4647,7 +3807,7 @@ static GUARDED_BY(RawRecTask) int file_size_limit = 0;         /* have we run in
 static GUARDED_BY(RawRecTask) int mlv_chunk = 0;               /* MLV chunk index from header */
 
 /* For a new file that could not be used. */
-static REQUIRES(RawRecTask)
+REQUIRES(RawRecTask)
 void drop_clip_file(FILE * f, const char * filename)
 {
     if (f) FIO_CloseFile(f);
@@ -4678,7 +3838,7 @@ void finish_chunk(FILE *f, int card_index)
    Parameter num_frames is meant for counting the VIDF blocks for updating MLVI header.
  */
 /* ptr: CPU address, or bus address on DRAM channel dram_ch (DRAM Ch3 slots) */
-static int write_buffer(FILE *f, void *ptr, int dram_ch, int size)
+int write_buffer(FILE *f, void *ptr, int dram_ch, int size)
 {
     dbg_writes++;
     if (dram_ch)
@@ -4688,7 +3848,7 @@ static int write_buffer(FILE *f, void *ptr, int dram_ch, int size)
     return FIO_WriteFile(f, ptr, size);
 }
 
-static REQUIRES(RawRecTask)
+REQUIRES(RawRecTask)
 int write_frames(FILE **pf, void *ptr, int dram_ch, int group_size, int num_frames, int card_index)
 {
     FILE *f = *pf;
@@ -4803,590 +3963,6 @@ int write_frames(FILE **pf, void *ptr, int dram_ch, int group_size, int num_fram
     return 1;
 }
 
-/* ---- .CRM files, see crm_rec.h ---- */
-
-/* The clip itself: metadata from the MLV headers, which are filled in for every clip. */
-static REQUIRES(RawRecTask)
-const char * crm_clip_init()
-{
-    if (full_4k && !crx_size_fits) return f4k_why();
-    if (full_4k && (full_4k_buffers < F4K_MIN_BUFFERS || !crm_mem))
-    {
-        static char reason[64];
-        snprintf(reason, sizeof(reason), "memory: %d buffers, header %s, largest block %d MB",
-                 full_4k_buffers, crm_mem ? "ok" : "none", full_4k_largest >> 20);
-        return reason;
-    }
-    if (card_spanning) return "not with Card Spanning";
-    if (pre_record || rec_trigger) return "not with Pre-record / Rec trigger";
-    if (squeeze_factor != 1.0f) return "squeezed image, set Standby low res OFF";
-
-    struct tm now;
-    memset(&now, 0, sizeof(now));
-    LoadCalendarFromRTC(&now);
-    int full_year = now.tm_year >= 1900;        /* newer cameras: full year and month 1-12 */
-
-    mlv_fill_expo(&expo_hdr, 0);
-    mlv_fill_lens(&lens_hdr, 0);
-    char lens_name[33];
-    memcpy(lens_name, lens_hdr.lensName, 32);
-    lens_name[32] = 0;
-
-    struct crm_rec_info info = {
-        .width = res_x,
-        .height = res_y,
-        .fps_x1000 = fps_get_current_x1000(),
-        .iso = expo_hdr.isoValue,
-        .shutter_us = (int) expo_hdr.shutterValue,
-        .aperture_x100 = lens_hdr.aperture,
-        .focal_len = lens_hdr.focalLength,
-        .lens_id = lens_hdr.lensID,
-        .lens_name = lens_name,
-        .year = now.tm_year + (full_year ? 0 : 1900),
-        .month = now.tm_mon + (full_year ? 0 : 1),
-        .day = now.tm_mday,
-        .hour = now.tm_hour,
-        .min = now.tm_min,
-        .sec = now.tm_sec,
-    };
-    return crm_rec_init(crm_mem, &info);
-}
-
-/* Write the header and close the file. A file without frames is removed. */
-static REQUIRES(RawRecTask)
-void crm_close_file(FILE **pf)
-{
-    if (*pf)
-    {
-        /* a failed write may have left something after the last frame */
-        int64_t end = FIO_SeekSkipFile(*pf, 0, SEEK_CUR);
-        if (!crm_rec_finish(*pf, MAX(end, written_chunk[0])))
-        {
-            DBG_REASON("crm_rec_finish failed");
-        }
-        FIO_CloseFile(*pf);
-    }
-    else
-    {
-        DBG_REASON("file not opened again, no CRM header");
-    }
-    *pf = 0;
-
-    if (!chunk_frame_count[0])
-    {
-        FIO_RemoveFile(chunk_filename[0]);
-    }
-    chunk_frame_count[0] = 0;
-}
-
-static int crm_audio_write(FILE **pf, int *more, int which);
-
-/* This file is full: close it, continue in the next one. The clip keeps its name in
- * raw_movie_filename, for the log. */
-static REQUIRES(RawRecTask)
-int crm_next_file(FILE **pf)
-{
-    char first[RAW_MOVIE_FILENAME_SIZE];
-
-    /* The sound of the last frames; the next file starts with the sound of its first frame.
-     * Canon delivers it in blocks of half a second: wait for the block with the end. */
-    int more;
-    for (int ms = 0; ms < 1500 && audio_active && !crm_rec_sound_complete(); ms += more ? 0 : 20)
-    {
-        if (!crm_audio_write(pf, &more, CRM_SOUND_FILE)) break;
-        if (!more) msleep(20);
-    }
-
-    crm_close_file(pf);
-
-    snprintf(first, sizeof(first), "%s", raw_movie_filename);
-    snprintf(chunk_filename[0], sizeof(chunk_filename[0]), "%s", get_next_raw_movie_file_name());
-    snprintf(raw_movie_filename, sizeof(first), "%s", first);       /* the same static buffer */
-
-    FILE * f = FIO_CreateFile(chunk_filename[0]);
-    if (!f) return 0;
-
-    written_chunk[0] = crm_rec_open(f);
-    written_total[0] += written_chunk[0];
-    if (!written_chunk[0])
-    {
-        drop_clip_file(f, chunk_filename[0]);
-        return 0;
-    }
-    *pf = f;
-    return 1;
-}
-
-#define CRM_FAILED  (-1)
-#define CRM_LATER   (-2)        /* sound: goes into the next file, which starts with a frame */
-
-/* Returns the offset of the data in the file, or CRM_FAILED / CRM_LATER. */
-static REQUIRES(RawRecTask)
-int64_t crm_write(FILE **pf, void *ptr, int dram_ch, int size, int is_sound)
-{
-    /* Canon's write stops at this size on the R8, with part of the data written (M24-1216,
-     * M24-1341). So don't run into it, start the next file before. */
-    const int64_t max_size = 0xFFFFFFFF;
-    int64_t reserve = is_sound ? 0 : 1024 * 1024;       /* sound that comes before the next frames */
-
-    if (!*pf) return CRM_FAILED;
-
-    if (written_chunk[0] + size + reserve > max_size || (!is_sound && crm_rec_full()))
-    {
-        if (is_sound) return CRM_LATER;
-        if (!crm_next_file(pf))
-        {
-            DBG_REASON("next file could not be started (card full?)");
-            writing_queue_head = writing_queue_tail;
-            return CRM_FAILED;
-        }
-    }
-
-    int64_t offset = written_chunk[0];
-    if (write_buffer(*pf, ptr, dram_ch, size) == size)
-    {
-        written_chunk[0] += size;
-        written_total[0] += size;
-        return offset;
-    }
-    DBG_REASON("write error (card full?)");
-
-    writing_queue_head = writing_queue_tail;    /* give up on the remaining frames */
-    return CRM_FAILED;
-}
-
-/* Save the slots from writing_queue[first] up to, not including, writing_queue[end]. */
-static REQUIRES(RawRecTask)
-int write_slots_now(FILE **pf, int first, int end, int group_size, int num_frames, int card_index)
-{
-    int slot = writing_queue[first];
-    if (!crm_clip)
-    {
-        return write_frames(pf, slots[slot].ptr, slots[slot].dram_ch, group_size, num_frames, card_index);
-    }
-
-    int64_t offset = crm_write(pf, slots[slot].ptr, slots[slot].dram_ch, group_size, 0);
-    if (offset < 0) return 0;
-
-    for (int i = first; i != end; INC_MOD(i, COUNT(writing_queue)))
-    {
-        slot = writing_queue[i];
-        if (slot < 0) continue;
-        if (!slots[slot].is_meta)
-        {
-            crm_rec_add_frame(slots[slot].frame_number - 1, offset, slot_crx_bytes[slot]);
-        }
-        offset += slots[slot].size;
-    }
-    dbg_frames_written += num_frames;
-    chunk_frame_count[0] += num_frames;
-    return 1;
-}
-
-static REQUIRES(RawRecTask)
-int write_slots(FILE **pf, int first, int end, int group_size, int num_frames, int card_index)
-{
-    int before = crx_status.rec;
-    int dram3 = slots[writing_queue[first]].dram_ch;
-    crx_status.write_kb = group_size / 1024;
-    rec_step(REC_STEP_WRITE);
-    int t0 = get_ms_clock();
-    int ok = write_slots_now(pf, first, end, group_size, num_frames, card_index);
-    if (card_index == 0) write_log_add(&write_log, t0, get_ms_clock(), group_size / 1024, dram3);
-    rec_step(before);
-    return ok;
-}
-
-/* one line for the clip log */
-static REQUIRES(RawRecTask)
-int write_log_text(char * buf, int size)
-{
-    const struct write_log * w = &write_log;
-    int len = snprintf(buf, size, "write speed (0.1 MiB/s) per %d s:", WRITE_LOG_PERIOD_MS / 1000);
-    int last = WRITE_LOG_PERIODS - 1;
-    while (last > 0 && !w->ms[last]) last--;
-    for (int i = 0; i <= last && len < size - 1; i++)
-    {
-        len += snprintf(buf + len, size - len, " %d", write_log_speed(w->kb[i], w->ms[i]));
-    }
-    len = MIN(len, size - 1);
-    len += snprintf(buf + len, size - len,
-        "; from normal memory %d MB at %d, DRAM Ch3 %d MB at %d; slowest write %d KB in %d ms, %d ms after the start\n",
-        w->mem_kb[0] / 1024, write_log_speed(w->mem_kb[0], w->mem_ms[0]),
-        w->mem_kb[1] / 1024, write_log_speed(w->mem_kb[1], w->mem_ms[1]),
-        w->slowest_kb, w->slowest_ms, w->slowest_at);
-    return MIN(len, size - 1);
-}
-
-/* after REC: add to ML/LOGS/M23-1136.LOG, named after the clip. Append, as names repeat
- * every month. Clips that did not start have no name and are only in RAWREC.LOG. */
-static void log_append(const char * path, const char * text, int len)
-{
-    FILE * f = FIO_CreateFileOrAppend(path);
-    if (f)
-    {
-        FIO_WriteFile(f, text, len);
-        FIO_CloseFile(f);
-    }
-}
-
-static REQUIRES(RawRecTask)
-const char * clip_name()
-{
-    static char name[16];
-    const char * p = raw_movie_filename;
-    if (!p || !p[0]) return "(no clip)";
-
-    for (const char * q = p; *q; q++)
-    {
-        if (*q == '/') p = q + 1;
-    }
-    int len = 0;
-    while (p[len] && p[len] != '.' && len < (int) sizeof(name) - 1)
-    {
-        name[len] = p[len];
-        len++;
-    }
-    name[len] = 0;
-    return name;
-}
-
-static REQUIRES(RawRecTask)
-void clip_log_write(const char * text, int len)
-{
-    char path[48];
-    int has_clip = raw_movie_filename && raw_movie_filename[0];
-    snprintf(path, sizeof(path), "ML/LOGS/%s.LOG", has_clip ? clip_name() : "RAWREC");
-    log_append(path, text, len);
-}
-
-static const char * audio_refused()
-{
-    if (!audio_supported) return "not available on this camera";
-    if (use_h264_proxy() || RECORDING_H264) return "sound is in the H.264 file";
-    if (card_spanning) return "not with Card Spanning";
-    /* these leave out frames; the sound would go on */
-    if (pre_record || rec_trigger) return "not with Pre-record / Rec trigger";
-    return r8_audio_check();
-}
-
-/* After init_mlv_chunk_headers (time 0 is set there), before the headers are written.
- * If there is no sound, the video is recorded anyway. */
-static REQUIRES(RawRecTask)
-void audio_start()
-{
-    audio_clip = 0;
-    audio_active = 0;
-    audio_first_vidf = 0;
-    chunk_audio_count = 0;
-
-    if (!mlv_audio)
-        return;
-
-    const char * why = audio_refused();
-    if (!why) why = r8_audio_start(mlv_start_timestamp);
-    if (why)
-    {
-        char msg[80];
-        int len = snprintf(msg, sizeof(msg), "AUDIO off: %s\n", why);
-        clip_log_write(msg, MIN(len, (int) sizeof(msg) - 1));
-        NotifyBox(5000, "MLV without sound:\n%s", why);
-        return;
-    }
-    audio_clip = audio_active = 1;
-
-    memset(&wavi_hdr, 0, sizeof(wavi_hdr));
-    mlv_set_type((mlv_hdr_t *)&wavi_hdr, "WAVI");
-    mlv_set_timestamp((mlv_hdr_t *)&wavi_hdr, mlv_start_timestamp);
-    wavi_hdr.blockSize = sizeof(mlv_wavi_hdr_t);
-    wavi_hdr.format = 1;        /* PCM */
-    wavi_hdr.channels = 2;
-    wavi_hdr.samplingRate = 48000;
-    wavi_hdr.bytesPerSecond = 48000 * 4;
-    wavi_hdr.blockAlign = 4;
-    wavi_hdr.bitsPerSample = 16;
-
-    for (int i = 0; i < CARD_COUNT; i++)
-        file_hdr[i].audioClass = 1;     /* WAV */
-}
-
-/* 1 = written, 0 = has to wait for the next file, -1 = writing failed */
-static REQUIRES(RawRecTask)
-int crm_write_sound(FILE **pf, void *chunk, int bytes)
-{
-    int t0 = get_ms_clock();
-    int64_t offset = crm_write(pf, chunk, 0, bytes, 1);
-    if (offset < 0) return offset == CRM_LATER ? 0 : -1;
-    writing_time[0] += get_ms_clock() - t0;
-    crm_rec_sound_written(offset);
-    return 1;
-}
-
-/* audio_write for .CRM: chunks of sound between the frames.
- * which: CRM_SOUND_FULL during the clip, _FILE at the end of a file, _ALL at the end of the clip */
-static REQUIRES(RawRecTask)
-int crm_audio_write(FILE **pf, int *more, int which)
-{
-    *more = 0;
-    if (!audio_active || !crm_rec_sound_ready())
-        return 1;
-
-    while (1)
-    {
-        /* what is left of the last block, before r8_audio_block() reuses its memory */
-        int bytes;
-        void * chunk;
-        while ((chunk = crm_rec_sound_chunk(&bytes, which == CRM_SOUND_FILE ? CRM_SOUND_FILE : CRM_SOUND_FULL)))
-        {
-            int rc = crm_write_sound(pf, chunk, bytes);
-            if (rc <= 0) { *more = 0; return rc == 0; }
-        }
-        if (*more || (which == CRM_SOUND_FILE && crm_rec_sound_complete())) return 1;
-
-        int size;
-        mlv_audf_hdr_t * block = r8_audio_block(&size);
-        if (!block)
-        {
-            if (which != CRM_SOUND_FULL)
-            {
-                int flushed = 0;
-                while ((chunk = crm_rec_sound_chunk(&bytes, CRM_SOUND_ALL)))
-                {
-                    int rc = crm_write_sound(pf, chunk, bytes);
-                    if (rc <= 0) return rc == 0;
-                    flushed = 1;
-                }
-                if (flushed) { *more = 0; return 1; }
-            }
-            return 1;
-        }
-
-        int skip = sizeof(mlv_audf_hdr_t) + block->frameSpace;
-        int us = (int)((int64_t) block->timestamp - (int64_t) audio_first_vidf);
-        crm_rec_sound_put((void *) block + skip, size - skip, us);
-        chunk_audio_count++;
-        *more = 1;
-    }
-}
-
-/* write one block of sound, if there is one. Returns 0 if writing failed. */
-static REQUIRES(RawRecTask)
-int audio_write(FILE **pf, int *more, int end)
-{
-    if (crm_clip)
-        return crm_audio_write(pf, more, end ? CRM_SOUND_ALL : CRM_SOUND_FULL);
-
-    int size;
-    void * block = audio_active ? r8_audio_block(&size) : 0;
-    *more = block != 0;
-    if (!block)
-        return 1;
-
-    int t0 = get_ms_clock();
-    if (!write_frames(pf, block, 0, size, 0, 0))
-        return 0;
-    writing_time[0] += get_ms_clock() - t0;
-    chunk_audio_count++;
-    return 1;
-}
-
-/* Stop the sound and write what is left (f = NULL: throw it away). Can be called again.
- * Before PauseLiveView: Canon switches its level meter off there. */
-static REQUIRES(RawRecTask)
-void audio_finish(FILE **pf)
-{
-    if (!audio_active)
-        return;
-
-    r8_audio_stop();
-    int more = 1;
-    while (pf && more)
-    {
-        if (!audio_write(pf, &more, 1))
-            break;
-    }
-    r8_audio_end();
-    audio_active = 0;
-}
-
-static int crx_refuse(const char * reason)
-{
-    static char msg[64];
-    snprintf(msg, sizeof(msg), "CRX refused: %s", reason);
-    DBG_REASON(msg);
-    NotifyBox(6000, "%s", msg);
-    return 0;
-}
-
-/* Before the clip, with all buffers allocated and the bit depth set: take the encoder and
- * compress one LiveView frame into the first slot, to be sure that everything works. This
- * also gets the slow first encode and the compression ratio out of the way. */
-static REQUIRES(settings_sem)
-int crx_clip_start()
-{
-    static const uint32_t pack_ctrl[] = { 0x01, 0x11, 0x21 };   /* 10, 12, 14 bits */
-
-    memset(&crx_stat, 0, sizeof(crx_stat));
-    crx_error = "none";
-    crx_copy_error[0] = 0;
-
-    if (!crx_supported)
-        return crx_refuse("camera not supported");
-    if (crx_stuck)
-        return crx_refuse("restart the camera");
-    if (full_4k && !crx_size_fits)
-        return crx_refuse(BPP != 12 ? "4K full width needs a 12-bit format" : f4k_why());
-    if (!crx_size_fits)
-    {
-        static char reason[40];
-        int i = crx_size_valid(crx_size_index);
-        snprintf(reason, sizeof(reason), "%dx%d, sensor gives %dx%d",
-                 crx_sizes[i].w, crx_sizes[i].h, max_res_x, max_res_y);
-        return crx_refuse(reason);
-    }
-    if (valid_slot_count < 2)
-        return crx_refuse("no memory");
-
-    /* did the sensor DMA really switch to this bit depth? */
-    int hw_pitch = raw_lv_hw_stride() & 0x3FFFE;
-    if (raw_lv_hw_pack_ctrl() != pack_ctrl[(BPP - 10) / 2] || hw_pitch != (int) raw_info.pitch)
-        return crx_refuse("sensor data has another bit depth");
-
-    crx_clip_active = 1;
-    if (craw_crx_start(res_x, res_y, BPP, full_4k ? F4K_WIDTH : raw_info.width, OUTPUT_CRM) != 0)
-        return crx_refuse(craw_crx_error());
-
-    void * first = fullsize_buffers[1];     /* the frame for the test */
-    if (full_4k)
-    {
-        f4k_on = 1;
-        int buffer = f4k_start(full_4k_buffer, full_4k_buffers);
-        if (buffer < 0) return crx_refuse(f4k_why());
-        first = f4k_buffer(buffer);
-    }
-
-    /* .CRM frames are copied to addresses that are only multiples of 8: does EDMAC do that? */
-    crx_cpu_copy = 0;
-    crx_verify_all = crm_clip;
-    slots[0].frame_number = 1;
-    int size = crx_compress_frame(0, first, 5000);
-    if (crm_clip && size == CRAW_CRX_BAD_FRAME && !slots[0].dram_ch &&
-        crx_stat.copy_failed[0] + crx_stat.copy_failed[1])
-    {
-        crx_cpu_copy = 1;
-        size = crx_compress_frame(0, first, 5000);
-    }
-    /* the same for the slots on DRAM Ch3 (never fall back to per-word CPU copy: too slow) */
-    for (int i = 1; crm_clip && size > 0 && !crx_cpu_copy && i < total_slot_count; i++)
-    {
-        if (slots[i].dram_ch && slots[i].status == SLOT_FREE)
-        {
-            slots[i].frame_number = 1;
-            size = crx_compress_frame(i, first, 5000);
-            break;
-        }
-    }
-    crx_verify_all = 0;
-    if (size < 0)
-        return crx_refuse(crx_error);
-
-    /* statistics are for the recorded frames */
-    memset(&crx_stat, 0, sizeof(crx_stat));
-    if (full_4k)
-    {
-        crx_sync_seen = 0;
-        crx_sync_check_ms = 0;
-        f4k_run(f4k_frame_ready);
-        crx_sync_on = 1;
-        return 1;
-    }
-    if (!crx_sync_start())
-        return crx_refuse(crx_sync_why);
-    return 1;
-}
-
-/* after the clip, also if it did not start */
-static REQUIRES(RawRecTask)
-void crx_clip_stop()
-{
-    if (!crx_clip_active)
-    {
-        return;
-    }
-    crx_clip_active = 0;
-
-    /* compress_task may still be waiting for the encoder (1 second at most) */
-    for (int i = 0; i < 20 && edmac_active; i++)
-    {
-        msleep(100);
-    }
-    crx_stuck = edmac_active;
-    int synced = crx_sync_on;
-    int f4k_used = f4k_on;
-    crx_sync_stop();
-    if (!crx_stuck)
-    {
-        craw_crx_stop();
-    }
-
-    static char log[2048];
-    int frames = MAX(crx_stat.frames, 1);
-    int avg = crx_stat.size_sum / frames;
-    int bpp100 = (int64_t) avg * 800 / (res_x * res_y);
-    int len = snprintf(log, sizeof(log),
-        "CRX %dx%d %d-bit, raw %dx%d, crop %d,%d; %d KB/frame, %d.%02d bits/pixel\n"
-        "frames %d, bad %d, too big %d, late %d; first bad: %d %s; last error: %s\n"
-        "copy errors: EDMAC %d, wrong data %d, repaired %d, not verified %d\n%s"
-        "ms: frame complete to stored max %d of %d, copy avg %d max %d, ",
-        res_x, res_y, BPP, f4k_used ? F4K_WIDTH : raw_info.width, f4k_used ? F4K_HEIGHT : raw_info.height, crop_x(), crop_y(),
-        avg / 1024, bpp100 / 100, bpp100 % 100,
-        crx_stat.frames, crx_stat.bad, crx_stat.too_big, crx_stat.late,
-        crx_stat.bad_frame, crx_stat.bad_reason ? crx_stat.bad_reason : "none", crx_error,
-        crx_stat.copy_failed[0], crx_stat.copy_failed[1], crx_stat.copy_recovered, crx_stat.unverified, crx_copy_error,
-        crx_stat.total_ms_max, 1000000 / MAX(fps_get_current_x1000(), 1),
-        crx_stat.copy_ms_sum / frames, crx_stat.copy_ms_max);
-    struct r8_strbuf sb;
-    r8_sb_init(&sb, log, (int)sizeof(log));
-    sb.len = MIN(MAX(len, 0), (int)sizeof(log) - 1);
-    sb.buf[sb.len] = '\0';
-    if (f4k_used)
-    {
-        r8_sb_append_str(&sb, "\n");
-        if (sb.cap - sb.len > 2)
-        {
-            int n = f4k_report(sb.buf + sb.len, sb.cap - sb.len);
-            if (n > 0) sb.len += n;
-        }
-    }
-    else
-    {
-        r8_sb_printf(&sb,
-            "\nRAW DMA interrupt: %s; %d buffers, %d frames, address used at once %d, one frame later %d, not written %d, dropped %d; "
-            "Canon memory %d KB, state %d %d\n",
-            synced ? "used" : crx_sync_why, crx_sync.n, crx_sync.seq, crx_sync.now, crx_sync.next,
-            crx_sync.missed, crx_sync.dropped, RAWP(RAWP_CHUNK_SIZE) >> 10, RAWP(RAWP_ACTIVE), RAWP(RAWP_RING));
-    }
-    if (sb.cap - sb.len > 2)
-    {
-        int n = craw_crx_report(sb.buf + sb.len, sb.cap - sb.len);
-        if (n > 0) sb.len += n;
-    }
-    if (crx_cpu_copy)
-    {
-        r8_sb_append_str(&sb, "EDMAC test failed, frames copied by the CPU\n");
-    }
-    len = sb.len;
-
-    clip_log_write(log, len);
-
-    if (crx_stat.frames + crx_stat.bad)
-    {
-        NotifyBox(8000, "%dx%d: %d frames, %d bad, %d late\n%s: %s",
-            res_x, res_y, crx_stat.frames, crx_stat.bad, crx_stat.late,
-            f4k_used ? "4K full width" : "RAW DMA interrupt", synced ? "used" : f4k_used ? f4k_why() : crx_sync_why);
-    }
-}
-
 extern thunk ErrCardForLVApp_handler;
 
 /* note: called from raw_video_rec_task */
@@ -5401,7 +3977,7 @@ void init_vsync_vars()
     skipped_frames = 0;
 }
 
-static REQUIRES(RawRecTask) EXCLUDES(settings_sem)
+REQUIRES(RawRecTask) EXCLUDES(settings_sem)
 void raw_video_rec_task(uint32_t card_index)
 {
     //~ console_show();
@@ -5550,7 +4126,7 @@ void raw_video_rec_task(uint32_t card_index)
         /* Repair the PREVIOUS clip's trailing partial VIDF here: this point is a user action
          * long after Canon's boot/sensor-init window, whereas running the same FIO from the
          * first shoot task hit an INT-10h crash right after boot (CRASH80..82). */
-        mlv_tail_repair();
+        mlv_r8_tail_repair();
         raw_movie_filename = get_next_raw_movie_file_name();
         if (raw_movie_filename && !crm_clip)
         {
@@ -6907,7 +5483,7 @@ static int raw_rec_should_preview(void)
     return 0;
 }
 
-static REQUIRES(LiveVHiPrioTask) EXCLUDES(settings_sem)
+REQUIRES(LiveVHiPrioTask) EXCLUDES(settings_sem)
 unsigned int raw_rec_update_preview(unsigned int ctx)
 {
     if (!compress_mq) return 0;
