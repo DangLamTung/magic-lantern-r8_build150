@@ -41,14 +41,23 @@
 #define MUI_HAS_TOUCH_INPUT 0
 #endif
 
+#if (defined(CONFIG_R) || defined(CONFIG_R8)) && !defined(MUI_HOST)
+#define MUI_HAS_TOUCH_LOG 1
+#else
+#define MUI_HAS_TOUCH_LOG 0
+#endif
+
 static CONFIG_INT("menu.style", menu_style, 1);     /* 0 = Classic, 1 = Sidebar, 2 = Touch (v5.113) */
 static CONFIG_INT("menu.colors", menu_colors, 1);   /* index into mui_schemes; v5.62: default Amber (riz's pick) */
 #if MUI_HAS_TOUCH_INPUT
 static CONFIG_INT("menu.touch", menu_touch, 1);     /* v5.113: taps act in the Touch style */
 static CONFIG_INT("menu.smooth", menu_smooth, 1);   /* v5.115: Touch style lists / tabs follow the finger and glide */
-static int mui_touch_log = 0;                       /* v5.113: Debug > Touch log (OFF at every power-on) */
 #else
+static int menu_touch = 0;
 static int menu_smooth = 1;
+#endif
+#if MUI_HAS_TOUCH_LOG
+static int mui_touch_log = 0;                       /* v5.113: Debug > Touch log (OFF at every power-on) */
 #endif
 
 /* palette slots (index = MUI_COLOR_FIRST + slot) */
@@ -1172,9 +1181,26 @@ static struct mui_hit mui_hit_test(int x, int y)
     return hit;
 }
 
+#if defined(CONFIG_R8)
+/* Verified in EOS R8 1.5.0 ROM gui_massive_event_loop (0xE06017B6) jump table (0xE0601890):
+ *   0xC8 -> 0x840 SINGLETOUCH_TOUCH
+ *   0xC9 -> 0x841 SINGLETOUCH_RELEASE
+ *   0xCA -> 0x842 SINGLETOUCH_MOVE
+ *   0xCB..0xD8 -> multi-touch / cancel / gesture touch block (17 entries)
+ * Record layout verified at DlgEnlarge (0xE0B4A4D4):
+ *   rec = *(ev->obj + 4), x0/y0 = s16 at +0x04/+0x06, x/y = s16 at +0x10/+0x12. */
+#define MUI_EV_TOUCH_DOWN   0xC8
+#define MUI_EV_TOUCH_UP     0xC9
+#define MUI_EV_TOUCH_MOVE   0xCA
+#define MUI_EV_TOUCH_FIRST  0xC8
+#define MUI_EV_TOUCH_LAST   0xD8
+#else
 #define MUI_EV_TOUCH_DOWN   0xA4    /* GUICMD_SINGLETOUCH_TOUCH (R camera key logs + ROM) */
 #define MUI_EV_TOUCH_UP     0xA5    /* GUICMD_SINGLETOUCH_RELEASE */
 #define MUI_EV_TOUCH_MOVE   0xA6    /* repeats while the finger moves */
+#define MUI_EV_TOUCH_FIRST  0xA4
+#define MUI_EV_TOUCH_LAST   0xA6
+#endif
 #define MUI_DRAG_PX         14      /* movement that turns a tap into a drag */
 #define MUI_CLOSE_GRACE_MS  1000    /* v5.114: touches that start this soon after the ML menu closed stay ML's */
 
@@ -1217,12 +1243,7 @@ static void mui_menu_closing(int start)
     }
 }
 
-#if MUI_HAS_TOUCH_INPUT
-static int mui_close_grace(void)
-{
-    return mui_closing || (mui_close_n && get_ms_clock() - mui_close_t < MUI_CLOSE_GRACE_MS);
-}
-
+#if MUI_HAS_TOUCH_LOG
 /* touch log ring (allocated when Debug > Touch log is first turned on) */
 struct mui_tlog
 {
@@ -1237,16 +1258,12 @@ struct mui_tlog
 static struct mui_tlog * mui_tlog_buf;
 static volatile uint32_t mui_tlog_n;            /* total logged; ring index = n % MUI_TLOG_N */
 static uint32_t mui_tlog_flushed;
+static volatile int mui_tlog_last_param;
+static volatile int mui_tlog_last_x, mui_tlog_last_y;
+static volatile int mui_tlog_min_x, mui_tlog_max_x;
+static volatile int mui_tlog_min_y, mui_tlog_max_y;
+static volatile int mui_tlog_have_xy;
 
-static void mui_key(int code)
-{
-    struct event e;
-    memset(&e, 0, sizeof(e));
-    e.param = code;
-    handle_ml_menu_keys(&e);
-}
-
-#ifndef MUI_HOST
 static int mui_ptr_ok(uint32_t p, uint32_t len)
 {
     /* cached RAM or its uncached alias, word aligned */
@@ -1256,7 +1273,7 @@ static int mui_ptr_ok(uint32_t p, uint32_t len)
     return 0;
 }
 
-/* Canon's touch record: rec = *(obj + 4), x = s16 at rec+0x10, y = s16 at rec+0x12 (hypothesis, see the top) */
+/* Canon's touch record: rec = *(obj + 4), x = s16 at rec+0x10, y = s16 at rec+0x12. */
 static int mui_touch_xy(struct event * ev, int * x, int * y)
 {
     uint32_t obj = (uint32_t) ev->obj;
@@ -1265,7 +1282,12 @@ static int mui_touch_xy(struct event * ev, int * x, int * y)
     if (!mui_ptr_ok(rec, 0x20)) return 0;
     *x = *(volatile int16_t *)(rec + 0x10);
     *y = *(volatile int16_t *)(rec + 0x12);
+#if MUI_HAS_TOUCH_INPUT
     return *x >= 0 && *x < 720 && *y >= 0 && *y < 480;
+#else
+    /* Passive probe on R8: keep raw (x, y) regardless of coordinate range. */
+    return 1;
+#endif
 }
 
 static int mui_evf_active(void)
@@ -1303,6 +1325,7 @@ static void mui_tlog_add(struct event * ev, int take, int act, int x, int y, int
 /* writes what was logged since the last flush to ML/LOGS/TOUCH.TXT (from the touch_log task, not the GUI task) */
 static void mui_tlog_flush(const char * head)
 {
+    if (RECORDING) return;
     uint32_t n = mui_tlog_n;
     int lost = 0;
     if (n - mui_tlog_flushed > MUI_TLOG_N) { lost = n - mui_tlog_flushed - MUI_TLOG_N; mui_tlog_flushed = n - MUI_TLOG_N; }
@@ -1319,12 +1342,17 @@ static void mui_tlog_flush(const char * head)
     for ( ; mui_tlog_flushed != n && len < cap - 400; mui_tlog_flushed++)
     {
         struct mui_tlog * k = &mui_tlog_buf[mui_tlog_flushed % MUI_TLOG_N];
-        const char * ev = k->param == MUI_EV_TOUCH_DOWN ? "DOWN" : k->param == MUI_EV_TOUCH_UP ? "UP  " : "MOVE";
+        const char * ev = k->param == MUI_EV_TOUCH_DOWN ? "DOWN" :
+                          k->param == MUI_EV_TOUCH_UP   ? "UP  " :
+                          k->param == MUI_EV_TOUCH_MOVE ? "MOVE" : "OTH ";
+        int x0 = (int16_t)(k->wr[1] & 0xFFFFu);
+        int y0 = (int16_t)(k->wr[1] >> 16);
         len += snprintf(b + len, cap - len,
-            "%d %s menu %d style %d take %d act %d evf %d lv %d disp %d gm %d xy %d %d ok %d obj %x arg %x\n"
+            "%d %s p=0x%02x menu %d style %d take %d act %d evf %d lv %d disp %d gm %d x0y0 %d %d xy %d %d ok %d obj %x arg %x\n"
             "  obj: %x %x %x %x %x %x %x %x\n"
             "  rec %x: %x %x %x %x %x %x %x %x %x %x\n",
-            k->t, ev, k->menu, k->style, k->take, k->act, k->evf, k->lv, k->disp, k->gmode, k->x, k->y, k->xy_ok,
+            k->t, ev, (unsigned)(k->param & 0xFFFF), k->menu, k->style, k->take, k->act, k->evf, k->lv, k->disp, k->gmode,
+            x0, y0, k->x, k->y, k->xy_ok,
             k->obj, k->arg,
             k->wo[0], k->wo[1], k->wo[2], k->wo[3], k->wo[4], k->wo[5], k->wo[6], k->wo[7],
             k->rec, k->wr[0], k->wr[1], k->wr[2], k->wr[3], k->wr[4], k->wr[5], k->wr[6], k->wr[7], k->wr[8], k->wr[9]);
@@ -1337,9 +1365,9 @@ static void mui_tlog_flush(const char * head)
 static volatile int mui_tlog_running;
 static void mui_tlog_task(void * unused)
 {
-    char head[160];
-    snprintf(head, sizeof(head), "=== Touch log on: %s, menu style %d, touch in menu %d, t %d ms\n",
-             build_version, menu_style, menu_touch, get_ms_clock());
+    char head[192];
+    snprintf(head, sizeof(head), "=== Touch log on: %s, menu style %d, touch in menu %d, ev 0x%02x..0x%02x, t %d ms\n",
+             build_version, menu_style, menu_touch, MUI_EV_TOUCH_FIRST, MUI_EV_TOUCH_LAST, get_ms_clock());
     mui_tlog_flush(head);
     int seen_n = mui_close_n, hb_until = 0, seen_ss = mui_ss_seq;
     while (mui_touch_log)
@@ -1368,29 +1396,77 @@ static void mui_tlog_task(void * unused)
                      CURRENT_GUI_MODE, lv ? 1 : 0, DISPLAY_IS_ON ? 1 : 0);
         mui_tlog_flush(line[0] ? line : 0);
     }
-    mui_tlog_flush("=== Touch log off\n");
+    char tail[160];
+    snprintf(tail, sizeof(tail), "=== Touch log off: n=%u range x=[%d..%d] y=[%d..%d] ===\n",
+             (unsigned)mui_tlog_n,
+             mui_tlog_have_xy ? mui_tlog_min_x : 0,
+             mui_tlog_have_xy ? mui_tlog_max_x : 0,
+             mui_tlog_have_xy ? mui_tlog_min_y : 0,
+             mui_tlog_have_xy ? mui_tlog_max_y : 0);
+    mui_tlog_flush(tail);
     mui_tlog_running = 0;
 }
 
 static void mui_touch_log_toggle(void * priv, int delta)
 {
     mui_touch_log = !mui_touch_log;
-    if (mui_touch_log && !mui_tlog_buf)
-        mui_tlog_buf = malloc(MUI_TLOG_N * sizeof(struct mui_tlog));
-    if (!mui_tlog_buf)
+    if (mui_touch_log)
     {
-        mui_touch_log = 0;
-        NotifyBox(2000, "Touch log: no memory");
-        return;
-    }
-    if (mui_touch_log && !mui_tlog_running)
-    {
-        mui_tlog_running = 1;
-        mui_tlog_flushed = mui_tlog_n;
-        task_create("touch_log", 0x1e, 0x1000, mui_tlog_task, 0);
+        mui_tlog_last_param = 0;
+        mui_tlog_last_x = mui_tlog_last_y = 0;
+        mui_tlog_min_x = mui_tlog_max_x = 0;
+        mui_tlog_min_y = mui_tlog_max_y = 0;
+        mui_tlog_have_xy = 0;
+        if (!mui_tlog_buf)
+            mui_tlog_buf = malloc(MUI_TLOG_N * sizeof(struct mui_tlog));
+        if (!mui_tlog_buf)
+        {
+            mui_touch_log = 0;
+            NotifyBox(2000, "Touch log: no memory");
+            return;
+        }
+        if (!mui_tlog_running)
+        {
+            mui_tlog_running = 1;
+            mui_tlog_flushed = mui_tlog_n;
+            task_create("touch_log", 0x1e, 0x1000, mui_tlog_task, 0);
+        }
     }
 }
-#endif /* MUI_HOST */
+
+static MENU_UPDATE_FUNC(mui_touch_log_update)
+{
+    if (!mui_touch_log)
+    {
+        MENU_SET_VALUE("OFF");
+    }
+    else if (mui_tlog_n == 0)
+    {
+        MENU_SET_VALUE("ON (0) tap LCD");
+    }
+    else
+    {
+        MENU_SET_VALUE("ON (%u) p=%x %d,%d",
+                       (unsigned)mui_tlog_n,
+                       (unsigned)(mui_tlog_last_param & 0xFF),
+                       mui_tlog_last_x, mui_tlog_last_y);
+    }
+}
+#endif /* MUI_HAS_TOUCH_LOG */
+
+#if MUI_HAS_TOUCH_INPUT
+static int mui_close_grace(void)
+{
+    return mui_closing || (mui_close_n && get_ms_clock() - mui_close_t < MUI_CLOSE_GRACE_MS);
+}
+
+static void mui_key(int code)
+{
+    struct event e;
+    memset(&e, 0, sizeof(e));
+    e.param = code;
+    handle_ml_menu_keys(&e);
+}
 
 /* select entry e in menu (moves the selection as the arrow keys do); 1 = done */
 static int mui_select_entry(struct menu * menu, struct menu_entry * e)
@@ -1638,8 +1714,40 @@ static int mui_touch_event(struct event * ev)
 #else
 static int mui_touch_event(struct event * ev)
 {
+#if MUI_HAS_TOUCH_LOG
+    if (mui_touch_log && ev)
+    {
+        int p = ev->param;
+        if (p >= MUI_EV_TOUCH_FIRST && p <= MUI_EV_TOUCH_LAST)
+        {
+            int x = -1, y = -1;
+            int xy_ok = mui_touch_xy(ev, &x, &y);
+            if (xy_ok)
+            {
+                if (!mui_tlog_have_xy)
+                {
+                    mui_tlog_min_x = mui_tlog_max_x = x;
+                    mui_tlog_min_y = mui_tlog_max_y = y;
+                    mui_tlog_have_xy = 1;
+                }
+                else
+                {
+                    if (x < mui_tlog_min_x) mui_tlog_min_x = x;
+                    if (x > mui_tlog_max_x) mui_tlog_max_x = x;
+                    if (y < mui_tlog_min_y) mui_tlog_min_y = y;
+                    if (y > mui_tlog_max_y) mui_tlog_max_y = y;
+                }
+                mui_tlog_last_x = x;
+                mui_tlog_last_y = y;
+            }
+            mui_tlog_last_param = p;
+            mui_tlog_add(ev, 0, 0, x, y, xy_ok);
+        }
+    }
+#else
     (void)ev;
-    return -1;
+#endif
+    return -1; /* passive probe on R8: never swallow or act on Canon touch events */
 }
 #endif /* MUI_HAS_TOUCH_INPUT */
 
@@ -1707,15 +1815,16 @@ static struct menu_entry mui_prefs_menu[] = {
 #endif
 };
 
-#if MUI_HAS_TOUCH_INPUT && !defined(MUI_HOST)
+#if MUI_HAS_TOUCH_LOG
 static struct menu_entry mui_debug_menu[] = {
     {
         .name       = "Touch log",
         .priv       = &mui_touch_log,
         .max        = 1,
         .select     = mui_touch_log_toggle,
-        .help       = "Logs every touch event to ML/LOGS/TOUCH.TXT (test tool).",
-        .help2      = "OFF at every power-on. Turn it off before you pull the card.",
+        .update     = mui_touch_log_update,
+        .help       = "Passive R8 touch probe -> ML/LOGS/TOUCH.TXT (no input taken).",
+        .help2      = "OFF at every power-on. Tap 4 corners + drag, then turn OFF.",
     },
 };
 #endif
@@ -1723,7 +1832,7 @@ static struct menu_entry mui_debug_menu[] = {
 static void mui_menu_init(void)
 {
     menu_add("Prefs", mui_prefs_menu, COUNT(mui_prefs_menu));
-#if MUI_HAS_TOUCH_INPUT && !defined(MUI_HOST)
+#if MUI_HAS_TOUCH_LOG
     menu_add("Debug", mui_debug_menu, COUNT(mui_debug_menu));
 #endif
 }
