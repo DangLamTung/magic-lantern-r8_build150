@@ -322,11 +322,14 @@ void fsgui_update_stock_meta(void)
         pal_brand = "Fujifilm";
     }
     else if (fsg_str_has(nm, "cinestill") || fsg_str_has(nm, "cinema") ||
-             fsg_str_has(nm, "800t") || fsg_str_has(nm, "tungsten"))
+             fsg_str_has(nm, "800t") || fsg_str_has(nm, "64t") ||
+             fsg_str_has(nm, "tungsten"))
     {
         brand = "CINESTILL";
         pal_brand = "CineStill";   /* spelling fs_brand_colour() matches */
-        kelvin = 3200;
+        if (fsg_str_has(nm, "800t") || fsg_str_has(nm, "64t") ||
+            fsg_str_has(nm, "tungsten"))
+            kelvin = 3200;
     }
     else if (fsg_str_has(nm, "tri-x") || fsg_str_has(nm, "b&w") ||
              fsg_str_has(nm, "t-rex") || fsg_str_has(nm, "ilford") ||
