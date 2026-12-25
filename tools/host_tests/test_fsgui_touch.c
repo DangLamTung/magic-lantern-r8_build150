@@ -31,11 +31,23 @@ typedef struct {
     int sel;
 } fsg_shelf_t;
 
+#define FSG_WB_MODE_KEEP     0
+#define FSG_WB_MODE_KELVIN   7
+#define FSG_WB_MODE_COUNT    8
+#define FSG_WB_K_MIN         2500
+#define FSG_WB_K_MAX         10000
+#define FSG_WB_K_STEP        100
+
 typedef struct {
     int r, b;
     int ba, gm;
     int moved;
     int applied;
+    int wb_mode;
+    int kelvin;
+    int stock_mode;
+    int stock_k;
+    int saved_rec;
 } fs_wb_t;
 
 typedef struct {
@@ -70,6 +82,7 @@ static volatile int fsg_sel_req;
 static volatile int fsg_apply_req;
 static volatile int fsg_apply_busy;
 static volatile int fsg_wb_req;
+static volatile int fsg_wb_save_req;
 static volatile int fsg_aspect_req;
 static volatile int fsg_tool_req;
 static volatile int fsg_cr_save_req;
@@ -123,6 +136,7 @@ static void reset_state(void)
     fsg_apply_req = 0;
     fsg_apply_busy = 0;
     fsg_wb_req = 0;
+    fsg_wb_save_req = 0;
     fsg_aspect_req = 0;
     fsg_tool_req = 0;
     fsg_cr_save_req = 0;
@@ -271,7 +285,7 @@ int main(void)
     tap(200, 60 + 2 * 46 + 15); /* row 2 */
     assert(fsg_aspect_sel == 2 && fsg_aspect_req == 3);
 
-    /* 4. Screen 2: WB 19x19 grid tap & drag + reset + apply */
+    /* 4. Screen 2: WB 19x19 grid tap & drag + mode + kelvin + reset + apply + save .REC */
     reset_state();
     fsg_screen = 2;
     /* Grid origin (71, 98), cell 15. Center cell (9,9) is r=0, b=0 */
@@ -282,11 +296,32 @@ int main(void)
     assert(send_c5(71 + 1 * 15, 98 + 1 * 15, 1, 0) == (int)FSGUI_KEY_EATEN);
     assert(send_c5(71 + 1 * 15, 98 + 1 * 15, 0, 0) == (int)FSGUI_KEY_EATEN);
     assert(fsg_wb.r == -8 && fsg_wb.b == 8);
-    /* Right panel reset (top) and apply (bottom) */
-    tap(500, 150);
+    /* WB Mode selector prev/next tap */
+    fsg_wb.wb_mode = 0;
+    tap(600, 100); /* next -> 1 */
+    assert(fsg_wb.wb_mode == 1 && fsg_wb.moved == 1);
+    tap(500, 100); /* prev -> 0 */
+    assert(fsg_wb.wb_mode == 0);
+    tap(500, 100); /* wrap -> 7 (KELVIN) */
+    assert(fsg_wb.wb_mode == FSG_WB_MODE_KELVIN && fsg_wb.kelvin == 5500);
+    /* Kelvin [-] / [+] tap and drag scrub */
+    fsg_wb.wb_mode = 1;
+    tap(465, 158); /* [-] -> 5400K, auto-switch to KELVIN */
+    assert(fsg_wb.wb_mode == FSG_WB_MODE_KELVIN && fsg_wb.kelvin == 5400);
+    tap(660, 158); /* [+] -> 5500K */
+    assert(fsg_wb.kelvin == 5500);
+    /* Drag across Kelvin bar to right edge -> 10000K */
+    assert(send_c5(550, 158, 1, 0) == (int)FSGUI_KEY_EATEN);
+    assert(send_c5(684, 158, 1, 0) == (int)FSGUI_KEY_EATEN);
+    assert(send_c5(684, 158, 0, 0) == (int)FSGUI_KEY_EATEN);
+    assert(fsg_wb.kelvin == 10000);
+    /* Right panel reset shift, apply, and save .REC */
+    tap(500, 215);
     assert(fsg_wb.r == 0 && fsg_wb.b == 0);
-    tap(500, 350);
+    tap(500, 336);
     assert(fsg_wb_req == 1);
+    tap(500, 382);
+    assert(fsg_wb_save_req == 1);
 
     /* 5. Screen 3: Tools tap-run */
     reset_state();

@@ -2,6 +2,7 @@
 #define FSGUI_INTERNAL_H
 
 #include <module.h>
+#include <config.h>
 #include <dryos.h>
 #include <bmp.h>
 #include <menu.h>
@@ -56,6 +57,8 @@ typedef struct {
     char brand[16];
     int  wb_ba;
     int  wb_gm;
+    int  wb_mode;
+    int  wb_k;
     int  aspect;
     int  valid;
 } fsg_rec_t;
@@ -84,6 +87,7 @@ extern volatile int   fsg_sel_req;
 extern volatile int   fsg_apply_req;
 extern volatile int   fsg_apply_busy;
 extern volatile int   fsg_wb_req;
+extern volatile int   fsg_wb_save_req;
 extern volatile int   fsg_aspect_req;
 extern volatile int   fsg_tool_req;
 extern volatile int   fsg_lens_req;
@@ -103,6 +107,10 @@ void fsgui_scan_films(void);
 void fsgui_update_stock_meta(void);
 int  fsgui_inject_test_lens(const char **out_name);
 void fsgui_apply_wb(void);
+void fsgui_sync_wb_from_camera(void);
+int  fsgui_save_wb_rec(int idx);
+int  fsg_wb_mode_from_canon(int canon_mode);
+int  fsg_wb_mode_to_canon(int mode);
 void fsgui_log_line(const char *fmt, ...);
 void fsgui_cfg_save(void);
 void fsgui_cfg_load(void);

@@ -96,14 +96,30 @@ static void panel_card(int x, int y, int w, int h)
     corners(x, y, w, h, FSG_AMBER_DIM, 14);
 }
 
+const char *fsg_wb_mode_name(int mode)
+{
+    static const char *const names[FSG_WB_MODE_COUNT] = {
+        "KEEP",
+        "AWB",
+        "DAYLIGHT",
+        "SHADE",
+        "CLOUDY",
+        "TUNGSTEN",
+        "FLUOR",
+        "KELVIN"
+    };
+    if (mode < 0 || mode >= FSG_WB_MODE_COUNT) return "KEEP";
+    return names[mode];
+}
+
 static void header(const char *right)
 {
     fsg_fill(0, 0, FSG_W, 44, FSG_RED_DEEP);
     fsg_fill(0, 42, FSG_W, 2, FSG_RED);
     fsg_fill(0, 0, 6, 44, FSG_AMBER);
-    fsg_text(18, 7, FSG_T_MED, FSG_AMBER, FSG_RED_DEEP, "FUJI WB SHIFT");
+    fsg_text(18, 7, FSG_T_MED, FSG_AMBER, FSG_RED_DEEP, "WB & KELVIN");
     fsg_text(18, 27, FSG_T_SMALL, FSG_GREY, FSG_RED_DEEP,
-             "RECIPE OFFSET ON TOP OF THE STOCK'S OWN BALANCE");
+             "MODE + KELVIN + FUJI SHIFT (R/B)");
     if (right && right[0]) {
         int rx = FSG_W - 18 - (int)strlen(right) * 11;
         fsg_text(rx, 13, FSG_T_MED, FSG_WHITE, FSG_RED_DEEP, "%s", right);
@@ -135,7 +151,7 @@ void fsg_draw_wb(const fs_wb_t *w)
     wb_register_palette();
 
     fsg_fill(0, 0, FSG_W, FSG_H, FSG_BG);
-    header(w->applied ? "IN CAMERA" : (w->moved ? "NOT APPLIED" : "NEUTRAL"));
+    header(w->applied ? "IN CAMERA" : (w->moved ? "NOT APPLIED" : "READY"));
 
     /* Left card: 19x19 Chromatic WB Grid */
     panel_card(sx, sy, sw, sh);
@@ -183,72 +199,112 @@ void fsg_draw_wb(const fs_wb_t *w)
         fsg_fill(ux + 5, uy + 5, 5, 5, c);
     }
 
-    /* Right card: Three-tier WB telemetry */
+    /* Right card: Mode + Kelvin + Fuji Shift + Apply + Save .REC */
     panel_card(px, py, pw, ph);
     {
-        int y = py + 16;
-        int abs_ba = w->stock_ba + w->ba;
-        int abs_gm = w->stock_gm + w->gm;
+        int ba = -w->b;
+        int gm = -w->r;
+        int k_disp = (w->kelvin >= FSG_WB_K_MIN && w->kelvin <= FSG_WB_K_MAX)
+                     ? w->kelvin : 5500;
+        int is_k = (w->wb_mode == FSG_WB_MODE_KELVIN);
+        int mode_col = (w->wb_mode > FSG_WB_MODE_KEEP) ? FSG_AMBER : FSG_GREY;
+        const char *mname = fsg_wb_mode_name(w->wb_mode);
 
-        if (abs_ba > 9) abs_ba = 9;
-        if (abs_ba < -9) abs_ba = -9;
-        if (abs_gm > 9) abs_gm = 9;
-        if (abs_gm < -9) abs_gm = -9;
+        /* 1. WB MODE box (y=66..116) */
+        fsg_text(ix, 66, FSG_T_SMALL, FSG_AMBER, FSG_PANEL, "WB MODE (THUMB WHEEL)");
+        fsg_fill(ix, 84, iw, 32, FSG_BG_DEEP);
+        rect_outline(ix, 84, iw, 32, mode_col);
+        fsg_text(ix + 10, 92, FSG_T_MED, FSG_GREY, FSG_BG_DEEP, "<");
+        fsg_text(ix + iw - 22, 92, FSG_T_MED, FSG_GREY, FSG_BG_DEEP, ">");
+        {
+            int mx = ix + (iw - (int)strlen(mname) * 11) / 2;
+            fsg_text(mx, 92, FSG_T_MED,
+                     (w->wb_mode > FSG_WB_MODE_KEEP) ? FSG_WHITE : FSG_GREY,
+                     FSG_BG_DEEP, "%s", mname);
+        }
 
-        fsg_text(ix, y, FSG_T_SMALL, FSG_AMBER, FSG_PANEL, "FUJI RECIPE OFFSET");
-        y += 20;
+        /* 2. KELVIN box (y=124..176) */
+        fsg_text(ix, 124, FSG_T_SMALL, is_k ? FSG_AMBER : FSG_GREY, FSG_PANEL,
+                 "KELVIN (TOP DIAL)");
+        fsg_fill(ix, 142, 50, 34, FSG_BG_DEEP);
+        rect_outline(ix, 142, 50, 34, is_k ? FSG_AMBER : FSG_LINE);
+        fsg_text(ix + 18, 150, FSG_T_MED, is_k ? FSG_AMBER : FSG_GREY, FSG_BG_DEEP, "-");
+
+        fsg_fill(ix + 51, 142, 140, 34, FSG_BG_DEEP);
+        rect_outline(ix + 51, 142, 140, 34, is_k ? FSG_AMBER : FSG_LINE_DIM);
+        snprintf(buf, sizeof buf, "%dK", k_disp);
+        {
+            int kx = ix + 51 + (140 - (int)strlen(buf) * 13) / 2;
+            fsg_text(kx, 146, FSG_T_LARGE, is_k ? FSG_AMBER : FSG_GREY,
+                     FSG_BG_DEEP, "%s", buf);
+        }
+
+        fsg_fill(ix + 192, 142, 50, 34, FSG_BG_DEEP);
+        rect_outline(ix + 192, 142, 50, 34, is_k ? FSG_AMBER : FSG_LINE);
+        fsg_text(ix + 210, 150, FSG_T_MED, is_k ? FSG_AMBER : FSG_GREY, FSG_BG_DEEP, "+");
+
+        /* 3. FUJI SHIFT box (y=188..244) */
+        fsg_text(ix, 188, FSG_T_SMALL, FSG_AMBER, FSG_PANEL, "FUJI SHIFT (D-PAD)");
+        fsg_text(ix + iw - 40, 188, FSG_T_SMALL, FSG_GREY, FSG_PANEL, "[0/0]");
         snprintf(buf, sizeof buf, (w->r > 0) ? "R +%d" : "R %d", w->r);
-        fsg_text(ix, y, FSG_T_LARGE, FSG_AMBER, FSG_PANEL, "%s", buf);
+        fsg_text(ix, 206, FSG_T_LARGE, FSG_AMBER, FSG_PANEL, "%s", buf);
         snprintf(buf, sizeof buf, (w->b > 0) ? "B +%d" : "B %d", w->b);
-        fsg_text(ix + 116, y, FSG_T_LARGE, FSG_AMBER, FSG_PANEL, "%s", buf);
-        y += 38;
+        fsg_text(ix + 124, 206, FSG_T_LARGE, FSG_AMBER, FSG_PANEL, "%s", buf);
 
-        fsg_fill(ix, y, iw, 1, FSG_LINE_DIM);
-        y += 14;
+        fsg_fill(ix, 244, iw, 1, FSG_LINE_DIM);
 
-        fsg_text(ix, y, FSG_T_SMALL, FSG_GREY, FSG_PANEL, "STOCK BASE (B/A, G/M)");
-        y += 20;
-        snprintf(buf, sizeof buf, (w->stock_ba > 0) ? "B/A +%d" : "B/A %d", w->stock_ba);
-        fsg_text(ix, y, FSG_T_MED, FSG_GREY, FSG_PANEL, "%s", buf);
-        snprintf(buf, sizeof buf, (w->stock_gm > 0) ? "G/M +%d" : "G/M %d", w->stock_gm);
-        fsg_text(ix + 116, y, FSG_T_MED, FSG_GREY, FSG_PANEL, "%s", buf);
-        y += 32;
+        /* 4. CAMERA TOTAL (y=252..306) */
+        snprintf(buf, sizeof buf, "PROP_WBS: B/A %s%d  G/M %s%d",
+                 (ba > 0) ? "+" : "", ba, (gm > 0) ? "+" : "", gm);
+        fsg_text(ix, 254, FSG_T_SMALL, FSG_WHITE, FSG_PANEL, "%s", buf);
+        snprintf(buf, sizeof buf, "SHIFT: %s%d MIRED",
+                 (ba > 0) ? "+" : "", ba * 5);
+        fsg_text(ix, 272, FSG_T_SMALL, FSG_GREY, FSG_PANEL, "%s", buf);
+        if (w->stock_mode > FSG_WB_MODE_KEEP || w->stock_k >= FSG_WB_K_MIN) {
+            if (w->stock_mode == FSG_WB_MODE_KELVIN && w->stock_k >= FSG_WB_K_MIN)
+                snprintf(buf, sizeof buf, "REC: %dK  B/A %d G/M %d",
+                         w->stock_k, w->stock_ba, w->stock_gm);
+            else
+                snprintf(buf, sizeof buf, "REC: %s  B/A %d G/M %d",
+                         fsg_wb_mode_name(w->stock_mode), w->stock_ba, w->stock_gm);
+            fsg_text(ix, 290, FSG_T_SMALL, FSG_GREY_DIM, FSG_PANEL, "%s", buf);
+        } else {
+            snprintf(buf, sizeof buf, "REC: B/A %d  G/M %d",
+                     w->stock_ba, w->stock_gm);
+            fsg_text(ix, 290, FSG_T_SMALL, FSG_GREY_DIM, FSG_PANEL, "%s", buf);
+        }
 
-        fsg_fill(ix, y, iw, 1, FSG_LINE_DIM);
-        y += 14;
-
-        fsg_text(ix, y, FSG_T_SMALL, FSG_WHITE, FSG_PANEL, "CAMERA TOTAL (PROP_WBS)");
-        y += 20;
-        snprintf(buf, sizeof buf, (abs_ba > 0) ? "B/A +%d" : "B/A %d", abs_ba);
-        fsg_text(ix, y, FSG_T_MED, FSG_WHITE, FSG_PANEL, "%s", buf);
-        snprintf(buf, sizeof buf, (abs_gm > 0) ? "G/M +%d" : "G/M %d", abs_gm);
-        fsg_text(ix + 116, y, FSG_T_MED, FSG_WHITE, FSG_PANEL, "%s", buf);
-        y += 28;
-
-        fsg_text(ix, y, FSG_T_SMALL, FSG_GREY_DIM, FSG_PANEL, "THERMAL SHIFT");
-        snprintf(buf, sizeof buf, (abs_ba > 0) ? "+%d MIRED" : "%d MIRED", abs_ba * 5);
-        fsg_text(ix + iw - (int)strlen(buf) * 8, y, FSG_T_SMALL,
-                 FSG_GREY, FSG_PANEL, "%s", buf);
-        y += 32;
-
-        /* Status pill */
+        /* 5. APPLY button (y=318..354) */
         if (w->applied) {
-            fsg_fill(ix, y, iw, 26, FSG_GREEN_DARK);
-            rect_outline(ix, y, iw, 26, FSG_GREEN);
-            fsg_text(ix + 10, y + 7, FSG_T_SMALL, FSG_GREEN, FSG_GREEN_DARK,
+            fsg_fill(ix, 318, iw, 36, FSG_GREEN_DARK);
+            rect_outline(ix, 318, iw, 36, FSG_GREEN);
+            fsg_text(ix + 16, 329, FSG_T_SMALL, FSG_GREEN, FSG_GREEN_DARK,
                      "APPLIED TO CAMERA WB");
         } else if (w->moved) {
-            fsg_fill(ix, y, iw, 26, FSG_RED_DEEP);
-            rect_outline(ix, y, iw, 26, FSG_AMBER);
-            fsg_text(ix + 10, y + 7, FSG_T_SMALL, FSG_AMBER, FSG_RED_DEEP,
-                     "PRESS SET TO WRITE WB");
+            fsg_fill(ix, 318, iw, 36, FSG_RED_DEEP);
+            rect_outline(ix, 318, iw, 36, FSG_AMBER);
+            fsg_text(ix + 24, 329, FSG_T_SMALL, FSG_AMBER, FSG_RED_DEEP,
+                     "SET: APPLY TO CAMERA");
         } else {
-            fsg_fill(ix, y, iw, 26, FSG_BG_DEEP);
-            rect_outline(ix, y, iw, 26, FSG_LINE_DIM);
-            fsg_text(ix + 10, y + 7, FSG_T_SMALL, FSG_GREY_DIM, FSG_BG_DEEP,
-                     "OFFSET ZERO (STOCK ONLY)");
+            fsg_fill(ix, 318, iw, 36, FSG_BG_DEEP);
+            rect_outline(ix, 318, iw, 36, FSG_LINE);
+            fsg_text(ix + 24, 329, FSG_T_SMALL, FSG_GREY, FSG_BG_DEEP,
+                     "SET: APPLY TO CAMERA");
+        }
+
+        /* 6. SAVE TO .REC button (y=364..400) */
+        if (w->saved_rec) {
+            fsg_fill(ix, 364, iw, 36, FSG_GREEN_DARK);
+            rect_outline(ix, 364, iw, 36, FSG_GREEN);
+            fsg_text(ix + 30, 375, FSG_T_SMALL, FSG_GREEN, FSG_GREEN_DARK,
+                     "SAVED TO FILM .REC");
+        } else {
+            fsg_fill(ix, 364, iw, 36, FSG_BG_DEEP);
+            rect_outline(ix, 364, iw, 36, FSG_LINE);
+            fsg_text(ix + 18, 375, FSG_T_SMALL, FSG_WHITE, FSG_BG_DEEP,
+                     "PLAY: SAVE TO FILM .REC");
         }
     }
 
-    footer("DIAL/ARROWS move   SET apply to camera", "Q zero   MENU back");
+    footer("D-PAD:Shift  TOP:K  THUMB:Mode  SET:Apply", "PLAY:Save  MENU:Back");
 }

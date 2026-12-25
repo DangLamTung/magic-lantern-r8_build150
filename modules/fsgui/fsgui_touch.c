@@ -43,6 +43,7 @@ enum {
     Z_NONE = 0,
     Z_SHELF_BODY,
     Z_WB_GRID,
+    Z_WB_KELVIN,
     Z_CR_WHEEL,
     Z_CR_SLIDER0,
     Z_CR_SLIDER1,
@@ -193,6 +194,17 @@ static void fsg_wb_set_xy(int x, int y)
     fsg_wb.b = 9 - row;
     fsg_wb.moved = 1;
     fsg_wb.applied = 0;
+    fsg_wb.saved_rec = 0;
+}
+
+static void fsg_wb_set_kelvin_x(int x)
+{
+    fsg_wb.kelvin = map_range_step(x, 500, 126, FSG_WB_K_MIN, FSG_WB_K_MAX,
+                                   FSG_WB_K_STEP);
+    fsg_wb.wb_mode = FSG_WB_MODE_KELVIN;
+    fsg_wb.moved = 1;
+    fsg_wb.applied = 0;
+    fsg_wb.saved_rec = 0;
 }
 
 static void fsg_cr_set_slider(int tab, int x)
@@ -302,6 +314,8 @@ static int fsg_zone_at(int scr, int cr_scr, int x, int y)
         if (x >= FSG_WB_GX - 15 && x <= FSG_WB_GX + FSG_WB_GRID_PX + 15 &&
             y >= FSG_WB_GY - 15 && y <= FSG_WB_GY + FSG_WB_GRID_PX + 15)
             return Z_WB_GRID;
+        if (x >= 500 && x <= 626 && y >= 140 && y <= 178)
+            return Z_WB_KELVIN;
         return Z_NONE;
     }
     if (scr == 4)
@@ -352,6 +366,11 @@ static void fsg_apply_live_zone(int zone, int x, int y)
     if (zone == Z_WB_GRID)
     {
         fsg_wb_set_xy(x, y);
+        return;
+    }
+    if (zone == Z_WB_KELVIN)
+    {
+        fsg_wb_set_kelvin_x(x);
         return;
     }
     if (zone >= Z_CR_SLIDER0 && zone <= Z_CR_SLIDER2)
@@ -517,16 +536,52 @@ static void fsg_handle_tap(int x, int y)
         }
         if (x >= 424 && y >= 54 && y <= 439)
         {
-            if (y < 270)
+            if (y >= 80 && y <= 120)
+            {
+                int m = fsg_wb.wb_mode + ((x < 563) ? -1 : 1);
+                if (m < 0) m = FSG_WB_MODE_COUNT - 1;
+                if (m >= FSG_WB_MODE_COUNT) m = 0;
+                fsg_wb.wb_mode = m;
+                if (m == FSG_WB_MODE_KELVIN &&
+                    (fsg_wb.kelvin < FSG_WB_K_MIN || fsg_wb.kelvin > FSG_WB_K_MAX))
+                    fsg_wb.kelvin = 5500;
+                fsg_wb.moved = 1;
+                fsg_wb.applied = 0;
+                fsg_wb.saved_rec = 0;
+            }
+            else if (y >= 136 && y <= 182)
+            {
+                if (x < 500 || x > 626)
+                {
+                    int k = (fsg_wb.kelvin >= FSG_WB_K_MIN && fsg_wb.kelvin <= FSG_WB_K_MAX)
+                            ? fsg_wb.kelvin : 5500;
+                    k += (x > 626) ? FSG_WB_K_STEP : -FSG_WB_K_STEP;
+                    fsg_wb.kelvin = clamp_i(k, FSG_WB_K_MIN, FSG_WB_K_MAX);
+                    fsg_wb.wb_mode = FSG_WB_MODE_KELVIN;
+                    fsg_wb.moved = 1;
+                    fsg_wb.applied = 0;
+                    fsg_wb.saved_rec = 0;
+                }
+                else
+                {
+                    fsg_wb_set_kelvin_x(x);
+                }
+            }
+            else if (y >= 188 && y <= 250)
             {
                 fsg_wb.r = 0;
                 fsg_wb.b = 0;
                 fsg_wb.moved = 1;
                 fsg_wb.applied = 0;
+                fsg_wb.saved_rec = 0;
             }
-            else
+            else if (y >= 314 && y <= 358)
             {
                 fsg_wb_req = 1;
+            }
+            else if (y >= 360 && y <= 410)
+            {
+                fsg_wb_save_req = 1;
             }
         }
         return;
