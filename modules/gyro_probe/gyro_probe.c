@@ -56,6 +56,10 @@ extern int mmu_reserve_pages_for_patches(const struct patch *patches, uint32_t c
 #define OFF_GYRO_YAW    0x48
 #define OFF_GYRO_ROLL   0x4C
 
+#include "../r8_common/r8_mem.h"
+#include "../r8_common/r8_strbuf.h"
+#include "../r8_common/r8_fio.h"
+
 #define PROBE_LOG       "ML/LOGS/GYRO_PROBE.LOG"
 
 static CONFIG_INT("gyro_probe.sync_us", gp_sync_us, 500); /* HPTimer IMU sample period (us) */
@@ -83,8 +87,11 @@ static void gp_logf(const char *fmt, ...)
     char buf[512];
     va_list ap;
     va_start(ap, fmt);
-    vsnprintf(buf, sizeof(buf), fmt, ap);
+    int n = vsnprintf(buf, sizeof(buf) - 1, fmt, ap);
     va_end(ap);
+    if (n < 0) return;
+    if (n >= (int)sizeof(buf) - 1) n = (int)sizeof(buf) - 1;
+    buf[n] = '\0';
     logf_append(PROBE_LOG, buf);
 }
 
@@ -282,20 +289,25 @@ static volatile uint32_t sync_clock_seq;      /* even = stable, odd = updating *
 
 static inline uint32_t sync_now_us(uint32_t tv)
 {
-    uint32_t last = 0, acc = 0;
+    uint32_t last = sync_imu_last_timer;
+    uint32_t acc = sync_imu_us_acc;
     for (int tries = 0; tries < 4; tries++)
     {
         uint32_t s1 = sync_clock_seq;
         if (s1 & 1u) continue;
-        GP_DMB();
-        last = sync_imu_last_timer;
-        acc = sync_imu_us_acc;
-        GP_DMB();
-        if (sync_clock_seq == s1) break;
+        r8_dmb();
+        uint32_t l_try = sync_imu_last_timer;
+        uint32_t a_try = sync_imu_us_acc;
+        r8_dmb();
+        if (sync_clock_seq == s1)
+        {
+            last = l_try;
+            acc = a_try;
+            break;
+        }
     }
     /* Mask first so a legitimate 20-bit timer wrap stays a small positive
-     * delta.  If the ISR advanced `last` past our pre-read `tv`, the masked
-     * delta is ~1.048 s (> half range) and is clamped to 0. */
+     * delta.  If the ISR advanced `last` past our pre-read `tv`, clamp to 0. */
     uint32_t delta = (tv - last) & (DIGIC_TIMER_MAX - 1);
     if (delta > DIGIC_TIMER_MAX / 2) delta = 0;
     return sync_imu_t0 + acc + delta;
@@ -336,7 +348,7 @@ eis_timer_capture_c(int id, uint32_t last_expiry, uint32_t arg, uint32_t lr)
 
 /* Called from the 0xE0A3A1A4 hook with original caller LR (r0, loaded from
  * [sp,#4] after push {r4,lr}).  Reads frame counter 0x92D0+0x14; no FIO. */
-static void __attribute__((used, noinline)) eis_sync_caller_c(uint32_t lr)
+static void __attribute__((used, noinline, target("arm"))) eis_sync_caller_c(uint32_t lr)
 {
     if (!sync_active || !sync_caller) return;
     uint32_t h = sync_caller_head;
@@ -356,8 +368,10 @@ static void __attribute__((naked, target("arm"))) eis_sync_caller_hook_arm(void)
 {
     __asm__ volatile(
         "push {r4, lr}\n"
-        "ldr r0, [sp, #4]\n"          /* original caller LR ([sp]=r4) */
+        "push {r0-r3}\n"
+        "ldr r0, [sp, #20]\n"         /* original caller LR (past r0-r3 + r4) */
         "bl eis_sync_caller_c\n"
+        "pop {r0-r3}\n"
         "mov r4, #0x00009000\n"
         "orr r4, r4, #0x00000200\n"
         "orr r4, r4, #0x000000D0\n"   /* 0x92D0 */
@@ -632,7 +646,7 @@ static int FAST sensor_spy(void *self, void *x, uint32_t input, void *z, void *t
     uint32_t old = sensor_obj ? (uint32_t)*(volatile uint32_t *)((uint8_t *)sensor_obj + 0x1c) : 0;
     int ret = sensor_orig ? sensor_orig(self, x, input, z, t) : 0;
 
-    if (sync_active && sensor_installed && self == (void *)sensor_obj && old == 5 &&
+    if (sync_active && sensor_installed && sync_sens && self == (void *)sensor_obj && old == 5 &&
         (input == 9 || input == 10 || input == 13 || input == 14))
     {
         uint32_t h = sync_sens_head;
@@ -663,7 +677,9 @@ static int sensor_install(void)
     if (!orig || orig == (void *)sensor_spy) return 0;
     sensor_obj = o;
     sensor_orig = (r8_state_transition_fn)orig;
+    r8_dmb();
     sensor_installed = 1;
+    r8_dmb();
     *(void **)((uint8_t *)o + 0x0c) = (void *)sensor_spy;
     return 1;
 }
@@ -757,7 +773,8 @@ static void gyro_dcim_dir(char *out, size_t cap, int with_drive)
 {
     struct card_info *card = get_shooting_card();
     const char *suffix = get_dcim_dir_suffix();
-    if (card && card->drive_letter[0] && card->folder_number > 0 && suffix)
+    /* Guard suffix[0]: get_dcim_dir_suffix() returns static "" before prop fires. */
+    if (card && card->drive_letter[0] && card->folder_number > 0 && suffix && suffix[0])
     {
         if (with_drive)
             snprintf(out, cap, "%s:/DCIM/%03d%s", card->drive_letter, card->folder_number, suffix);
@@ -766,45 +783,25 @@ static void gyro_dcim_dir(char *out, size_t cap, int with_drive)
     }
     else
     {
-        snprintf(out, cap, with_drive ? "B:/DCIM/100CANON" : "DCIM/100CANON");
+        char full[64];
+        r8_dcim_latest_dir(full, (int)sizeof(full));
+        if (with_drive)
+            snprintf(out, cap, "%s", full);
+        else if (full[1] == ':' && full[2] == '/')
+            snprintf(out, cap, "%s", full + 3);
+        else
+            snprintf(out, cap, "%s", full);
     }
 }
 
 static int gcs_find_latest_mp4(char *out, size_t cap)
 {
-    struct fio_file *file = alloc_fio_file();
-    char best[32] = "";
-    char dir[48];
-    if (!file) return -1;
+    char dir[64];
+    char best[64];
     gyro_dcim_dir(dir, sizeof(dir), 1);
-    struct fio_dirent *dirent = FIO_FindFirstEx(dir, file);
-    if (!IS_ERROR(dirent))
-    {
-        do
-        {
-            struct file_info fi = convert_fio_file_info(file);
-            if (fi.mode & ATTR_DIRECTORY) continue;
-            const char *n = fi.name;
-            size_t len = strlen(n);
-            if (len >= 8 && len < sizeof(best) &&
-                n[0]=='M' && n[1]=='V' && n[2]=='I' &&
-                n[len-4]=='.' && (n[len-3]=='M'||n[len-3]=='m') &&
-                (n[len-2]=='P'||n[len-2]=='p') && (n[len-1]=='4'))
-            {
-                if (strcmp(n, best) > 0)
-                {
-                    strncpy(best, n, sizeof(best)-1);
-                    best[sizeof(best)-1] = 0;
-                }
-            }
-        }
-        while (FIO_FindNextEx(dirent, file) == 0);
-        FIO_FindClose(dirent);
-    }
-    free(file);
-    if (!best[0]) return -2;
-    strncpy(out, best, cap-1);
-    out[cap-1] = 0;
+    if (!r8_find_latest_dcim_file(dir, ".MP4", best, (int)sizeof(best)))
+        return -2;
+    snprintf(out, cap, "%s", best);
     return 0;
 }
 
@@ -1258,8 +1255,11 @@ static int raw_because(struct sync_anchor_info *out, const char *fmt, ...)
 {
     va_list ap;
     va_start(ap, fmt);
-    vsnprintf(out->reason, sizeof(out->reason), fmt, ap);
+    int n = vsnprintf(out->reason, sizeof(out->reason) - 1, fmt, ap);
     va_end(ap);
+    if (n < 0) n = 0;
+    if (n >= (int)sizeof(out->reason) - 1) n = (int)sizeof(out->reason) - 1;
+    out->reason[n] = '\0';
     return 0;
 }
 
@@ -1385,7 +1385,7 @@ static int gate_frames(struct sync_anchor_info *out, const struct mp4_info *mi)
         if (s->input == 9)
         {
             uint32_t lag = s->t_us - ct;
-            uint32_t exif = mi->exif_exposure_us;
+            uint32_t exif = mi->exif_exposure_us ? mi->exif_exposure_us : (uint32_t)gp_exposure_us;
             if (!exif) return raw_because(out, "no EXIF exposure for lag check");
             uint32_t expect = 3492u + exif / 2u;     /* T1 3.49 ms + exposure/2 */
             if (have_vd || s->t_us < ct || lag + 500u < expect || lag > expect + 500u)
@@ -1812,7 +1812,7 @@ static void gyro_save_clip(int is_auto)
     if (gcs_clip_base[0])
         snprintf(sync_path, sizeof(sync_path), "ML/LOGS/%s.SYNC", gcs_clip_base);
     else
-        strcpy(sync_path, "ML/LOGS/SYNC.LOG");
+        snprintf(sync_path, sizeof(sync_path), "ML/LOGS/SYNC.LOG");
 
     if (!synced_n || gp_save_sync)
     {
@@ -1962,13 +1962,21 @@ static void gyro_save_clip(int is_auto)
     (void)gcs_find_latest_mp4(gcs_mp4_before, sizeof(gcs_mp4_before));
 }
 
+static volatile int auto_stop;
+static volatile int auto_running;
+static volatile int auto_saving;
+
 static void gyro_sync_start(void *priv, int delta)
 {
     (void)priv; (void)delta;
     if (!lv) { NotifyBox(2500, "Go to LiveView first"); return; }
     if (sync_manual && sync_active) { NotifyBox(2500, "Sync already active"); return; }
-    if (sync_active) gyro_disarm(); /* take over from auto-armed standby */
+    /* Wait for any in-progress auto-save to finish before resetting rings. */
+    for (int w = 0; w < 100 && auto_saving; w++) msleep(50);
+    if (auto_saving) { NotifyBox(2500, "Busy saving previous clip"); return; }
+    /* Claim manual ownership BEFORE disarming so auto_rec_task cannot re-arm in between. */
     sync_manual = 1;
+    if (sync_active) gyro_disarm();
     gcs_mp4_before[0] = 0;
     (void)gcs_find_latest_mp4(gcs_mp4_before, sizeof(gcs_mp4_before));
     if (!gyro_arm(0))
@@ -2016,13 +2024,21 @@ static void auto_rec_task(void *arg)
     int last_state = -1;
     uint32_t last_rec_t = 0;
 
-    while (!sync_alloc()) msleep(1000);
-    while (1)
+    auto_running = 1;
+    while (!auto_stop && !sync_alloc()) msleep(100);
+    while (!auto_stop)
     {
         if (sync_manual || cal_busy)
         {
+            if (auto_in_rec)
+            {
+                if (sync_active) gyro_disarm();
+                auto_saving = 1;
+                gyro_save_clip(1);
+                auto_saving = 0;
+                auto_in_rec = 0;
+            }
             lv_stable = 0;
-            auto_in_rec = 0;
             rec_idle_ticks = 0;
             msleep(100);
             continue;
@@ -2040,7 +2056,7 @@ static void auto_rec_task(void *arg)
 
             if (!sync_active)
             {
-                if (++lv_stable < 20)   /* ~1.0 s stable Movie LV before arming */
+                if (++lv_stable < 20)
                 {
                     msleep(50);
                     continue;
@@ -2061,13 +2077,12 @@ static void auto_rec_task(void *arg)
                 continue;
             }
 
-            /* Armed & idle: poll single property every 50 ms, ZERO FIO. */
             int v33 = 0;
             int ok33 = prop_read_int(PROP_MVR_REC_START, &v33);
             if (ok33 && v33 != 0)
             {
                 uint32_t t = (uint32_t)(get_us_clock() - sync_t0);
-                gate_track_rec(1, 0);   /* confirm idle baseline right before REC */
+                gate_track_rec(1, 0);
                 gate_track_rec(1, v33);
                 if (sync_rec_n < SYNC_REC_MAX)
                 {
@@ -2082,24 +2097,25 @@ static void auto_rec_task(void *arg)
             }
             else if (sync_imu_us_acc > 1800000000u)
             {
-                /* Re-arm after 30 min idle so 32-bit t_us never wraps. */
                 gyro_disarm();
                 lv_stable = 20;
             }
             else if (ok33 && v33 == 0 && sync_mvrtc_n > SYNC_MVRTC_MAX / 2u && sync_mp4tc_n == 0)
             {
-                /* Prevent Free-Run MVRTC from filling before REC starts. */
-                sync_mvrtc_n = 0;
+                /* Disarm cleanly to reset free-run MVRTC instead of racing mvrtc_hook_c. */
+                gyro_disarm();
+                lv_stable = 20;
             }
             msleep(50);
             continue;
         }
 
-        /* Active recording (auto_in_rec == 1). */
         if (!lv || !is_movie_mode())
         {
             if (sync_active) gyro_disarm();
+            auto_saving = 1;
             gyro_save_clip(1);
+            auto_saving = 0;
             auto_in_rec = 0;
             rec_idle_ticks = 0;
             lv_stable = 0;
@@ -2123,22 +2139,36 @@ static void auto_rec_task(void *arg)
 
         if (ok33 && v33 != 0)
         {
-            rec_idle_ticks = 0;
-            gate_track_clip();
+            if (!sync_active)
+            {
+                /* Back-to-back clip started during the post-REC window: save clip 1 and re-arm. */
+                auto_saving = 1;
+                gyro_save_clip(1);
+                auto_saving = 0;
+                rec_idle_ticks = 0;
+                (void)gyro_arm(1);
+                gate_track_rec(1, 0);
+                gate_track_rec(1, v33);
+            }
+            else
+            {
+                rec_idle_ticks = 0;
+                gate_track_clip();
+            }
         }
         else if (ok33 && v33 == 0)
         {
             rec_idle_ticks++;
             if (rec_idle_ticks == 5 && sync_active)
             {
-                /* ~250 ms after stop: keeps full clip_end_us + 500 us readout tail. */
                 gyro_disarm();
             }
             if (rec_idle_ticks >= 25)
             {
-                /* ~1.25 s after stop: MP4 is finalizing, safe to save & re-arm. */
                 if (sync_active) gyro_disarm();
+                auto_saving = 1;
                 gyro_save_clip(1);
+                auto_saving = 0;
                 auto_in_rec = 0;
                 rec_idle_ticks = 0;
                 lv_stable = 20;
@@ -2146,14 +2176,26 @@ static void auto_rec_task(void *arg)
         }
         msleep(50);
     }
+    auto_running = 0;
 }
 
 static unsigned int auto_rec_cbr(unsigned int ctx)
 {
     (void)ctx;
-    if (gp_auto_rec && lv && is_movie_mode() && !auto_task_id)
-        auto_task_id = (void *)(uintptr_t)task_create("gyroauto", 0x1e, 0x4000,
-                                                       (void *)auto_rec_task, (void *)0);
+    if (gp_auto_rec && lv && is_movie_mode() && !auto_task_id && !auto_stop)
+    {
+        uint32_t fl = cli();
+        if (!auto_task_id)
+        {
+            auto_running = 1;
+            sei(fl);
+            auto_task_id = (void *)(uintptr_t)task_create("gyroauto", 0x1e, 0x4000,
+                                                           (void *)auto_rec_task, (void *)0);
+            if (!auto_task_id) auto_running = 0;
+            return 0;
+        }
+        sei(fl);
+    }
     return 0;
 }
 
@@ -2164,6 +2206,8 @@ static void gyro_cal_bias(void *priv, int delta)
 {
     (void)priv; (void)delta;
     if (sync_manual && sync_active) { NotifyBox(2500, "Stop Gyro log first"); return; }
+    for (int w = 0; w < 100 && auto_saving; w++) msleep(50);
+    if (auto_saving) { NotifyBox(2500, "Busy saving previous clip"); return; }
     cal_busy = 1;
     if (sync_active) gyro_disarm();
     NotifyBox(3000, "Keep camera still 10 s...");
@@ -2197,6 +2241,8 @@ static void gyro_cal_accel_pose(void *priv, int delta)
 {
     (void)priv; (void)delta;
     if (sync_manual && sync_active) { NotifyBox(2500, "Stop Gyro log first"); return; }
+    for (int w = 0; w < 100 && auto_saving; w++) msleep(50);
+    if (auto_saving) { NotifyBox(2500, "Busy saving previous clip"); return; }
     cal_busy = 1;
     if (sync_active) gyro_disarm();
     const int n = 400;          /* 2 s at 5 ms */
@@ -2276,6 +2322,40 @@ static unsigned int gyro_init(void)
 
 static unsigned int gyro_deinit(void)
 {
+    auto_stop = 1;
+    sync_stop = 1;
+    gyro_disarm();
+    for (int i = 0; i < 60 && auto_running; i++) msleep(50);
+    for (int i = 0; i < 60 && sync_task_id && !sync_done; i++) msleep(50);
+    if (eis_hook_rc == 1)
+    {
+        unpatch_memory((uintptr_t)EIS0_HOOK_ADDR);
+        unpatch_memory((uintptr_t)(EIS0_HOOK_ADDR + 4));
+        unpatch_memory((uintptr_t)EIS1_HOOK_ADDR);
+        unpatch_memory((uintptr_t)(EIS1_HOOK_ADDR + 4));
+        unpatch_memory((uintptr_t)EIS_CALLER_HOOK_ADDR);
+        unpatch_memory((uintptr_t)(EIS_CALLER_HOOK_ADDR + 4));
+        eis_hook_rc = -99;
+    }
+    if (mp4tc_hook_rc == 1)
+    {
+        unpatch_memory((uintptr_t)MP4TC_HOOK_ADDR);
+        unpatch_memory((uintptr_t)(MP4TC_HOOK_ADDR + 4));
+        unpatch_memory((uintptr_t)MVRTC_HOOK_ADDR);
+        unpatch_memory((uintptr_t)(MVRTC_HOOK_ADDR + 4));
+        mp4tc_hook_rc = -99;
+    }
+    if (!auto_running)
+    {
+        if (sync_imu) { free(sync_imu); sync_imu = NULL; }
+        if (sync_rec) { free(sync_rec); sync_rec = NULL; }
+        if (sync_vsync) { free(sync_vsync); sync_vsync = NULL; }
+        if (sync_sens) { free(sync_sens); sync_sens = NULL; }
+        if (sync_eis) { free(sync_eis); sync_eis = NULL; }
+        if (sync_caller) { free(sync_caller); sync_caller = NULL; }
+        if (sync_mp4tc) { free(sync_mp4tc); sync_mp4tc = NULL; }
+        if (sync_mvrtc) { free(sync_mvrtc); sync_mvrtc = NULL; }
+    }
     return 0;
 }
 
