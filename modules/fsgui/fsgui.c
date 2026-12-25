@@ -985,25 +985,25 @@ static unsigned int fsgui_keypress_raw(unsigned int ctx)
     {
         if (p == 0x3E || p == 0x08 || p == 0x01)
         {
-            if (fsg_wb.b > -9) fsg_wb.b--;
+            if (fsg_wb.r > -9) fsg_wb.r--;
             fsg_wb.moved = 1;
             return FSGUI_KEY_EATEN;
         }
         if (p == 0x3C || p == 0x09 || p == 0x00)
         {
-            if (fsg_wb.b < 9) fsg_wb.b++;
+            if (fsg_wb.r < 9) fsg_wb.r++;
             fsg_wb.moved = 1;
             return FSGUI_KEY_EATEN;
         }
         if (p == 0x40)
         {
-            if (fsg_wb.r < 9) fsg_wb.r++;
+            if (fsg_wb.b < 9) fsg_wb.b++;
             fsg_wb.moved = 1;
             return FSGUI_KEY_EATEN;
         }
         if (p == 0x42)
         {
-            if (fsg_wb.r > -9) fsg_wb.r--;
+            if (fsg_wb.b > -9) fsg_wb.b--;
             fsg_wb.moved = 1;
             return FSGUI_KEY_EATEN;
         }

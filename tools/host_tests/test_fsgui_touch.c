@@ -204,6 +204,22 @@ int main(void)
     tap(360, 400); /* center gate -> apply */
     assert(fsg_apply_req == 1 && fsg_set_count == 1);
 
+    /* R3: tap on main card body ignores taps; only ACTIVE LOOK pill, center gate, or footer applies */
+    fsg_apply_req = 0;
+    fsg_set_count = 0;
+    tap(260, 200);
+    assert(fsg_apply_req == 0 && fsg_set_count == 0);
+    tap(420, 305); /* ACTIVE LOOK pill */
+    assert(fsg_apply_req == 1 && fsg_set_count == 1);
+
+    /* R4: short 40px horizontal flick on Film Shelf steps selection by +1 */
+    fsg_sel_req = -1;
+    fsg_shelf.sel = 4;
+    assert(send_c5(500, 220, 1, 0) == (int)FSGUI_KEY_EATEN);
+    assert(send_c5(460, 220, 1, 0) == (int)FSGUI_KEY_EATEN); /* -40px flick */
+    assert(send_c5(460, 220, 0, 0) == (int)FSGUI_KEY_EATEN);
+    assert(fsg_sel_req == 5);
+
     /* Horizontal swipe left across body advances selection */
     fsg_sel_req = -1;
     fsg_shelf.sel = 4;
@@ -228,6 +244,20 @@ int main(void)
     assert(send_c5(300, 200, 1, 0) == (int)FSGUI_KEY_EATEN);
     assert(send_c5(300, 200, 0, 0) == (int)FSGUI_KEY_EATEN);
     mock_ms += 400; /* past 600ms grace -> pass to Canon, NO free */
+    {
+        int f0 = mock_frees;
+        assert(send_c5(300, 200, 1, 0) == (int)FSGUI_KEY_PASS);
+        assert(send_c5(300, 200, 0, 0) == (int)FSGUI_KEY_PASS);
+        assert(mock_frees == f0);
+    }
+
+    /* R2: finger down during grace, then ML Menu opens & grace expires without UP ->
+     * next Canon LV touch MUST pass untouched with 0 frees! */
+    fsg_run = 1;
+    fsg_close_now();
+    mock_ms += 200; /* inside 600ms grace */
+    assert(send_c5(300, 200, 1, 0) == (int)FSGUI_KEY_EATEN); /* owner = 3, down = 1 */
+    mock_ms += 800; /* grace expired (ML Menu ate UP) */
     {
         int f0 = mock_frees;
         assert(send_c5(300, 200, 1, 0) == (int)FSGUI_KEY_PASS);
@@ -289,17 +319,36 @@ int main(void)
     tap(500, 380);
     assert(fsg_cr_save_req == 1);
 
+    /* R4: short 40px horizontal flick on Colour Wheel steps wedge +1 */
+    fsg_cr.sel = 0;
+    assert(send_c5(194 + 80, 252, 1, 0) == (int)FSGUI_KEY_EATEN);
+    assert(send_c5(194 + 40, 252, 1, 0) == (int)FSGUI_KEY_EATEN);
+    assert(send_c5(194 + 40, 252, 0, 0) == (int)FSGUI_KEY_EATEN);
+    assert(fsg_cr.sel == 1);
+    fsg_cr.sel = 0;
+
     /* Tone screen (sub 1) */
     fsg_cr.screen = 1;
     tap(446 + 238, 150); /* shadow max +60 */
     assert(fsg_cr.field == 0 && fsg_cr.shadow == 60);
     tap(446, 230); /* highlight min -60 */
     assert(fsg_cr.field == 1 && fsg_cr.highlight == -60);
-    /* Curve graph: right half above mid -> negative highlight */
-    tap(300, 96); /* top of right half -> highlight = -60 */
-    assert(fsg_cr.field == 1 && fsg_cr.highlight == -60);
-    tap(100, 96); /* top of left half -> shadow = +60 */
-    assert(fsg_cr.field == 0 && fsg_cr.shadow == 60);
+    /* R1: curve graph relative to neutral diagonal knots (in=51 -> y~341, in=204 -> y~159) */
+    {
+        const int gy = 96, gh = 308;
+        int y_sh0 = gy + gh - 2 - (51 * (gh - 4)) / 255;
+        int y_hi0 = gy + gh - 2 - (204 * (gh - 4)) / 255;
+        tap(100, y_sh0); /* neutral shadow knot -> 0 */
+        assert(fsg_cr.field == 0 && fsg_cr.shadow == 0);
+        tap(100, y_sh0 - 90); /* above neutral -> positive shadow lift +60 */
+        assert(fsg_cr.field == 0 && fsg_cr.shadow == 60);
+        tap(300, y_hi0); /* neutral highlight knot -> 0 */
+        assert(fsg_cr.field == 1 && fsg_cr.highlight == 0);
+        tap(300, y_hi0 + 90); /* below neutral -> positive highlight pull-down +60 */
+        assert(fsg_cr.field == 1 && fsg_cr.highlight == 60);
+        tap(300, 96); /* top of right half -> negative highlight lift */
+        assert(fsg_cr.field == 1 && fsg_cr.highlight < 0);
+    }
 
     /* FX screen (sub 2) */
     fsg_cr.screen = 2;

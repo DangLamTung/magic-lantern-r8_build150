@@ -67,6 +67,7 @@ static struct {
     int     zone;
     int     screen0;
     int     cr_screen0;
+    int     drag_steps;
     int     close_ms;
     int     close_n;
 } fsg_t;
@@ -135,7 +136,7 @@ static int fsg_decode_c5(struct event *ev, int *x, int *y, int *is_touch,
 static int fsg_touch_grace(void)
 {
     if (fsg_t.close_n == 0) return 0;
-    return (int)(get_ms_clock() - fsg_t.close_ms) < FSG_TOUCH_GRACE_MS;
+    return (uint32_t)(get_ms_clock() - fsg_t.close_ms) < (uint32_t)FSG_TOUCH_GRACE_MS;
 }
 
 void fsgui_touch_reset(void)
@@ -144,6 +145,7 @@ void fsgui_touch_reset(void)
     fsg_t.fid = 0;
     fsg_t.owner = 0;
     fsg_t.drag = 0;
+    fsg_t.drag_steps = 0;
     fsg_t.zone = Z_NONE;
 }
 
@@ -220,20 +222,22 @@ static void fsg_cr_set_tone_bar(int is_hi, int x)
 static void fsg_cr_set_graph(int x, int y)
 {
     const int gx = 42, gy = 96, gw = 348, gh = 308;
-    int mid_y = gy + gh / 2;
-    int dy = mid_y - y; /* positive when finger is above midpoint */
-    int v = round_step((dy * 60) / (gh / 2), 2, -60, 60);
+    const int span = 90;
     if (x < gx + gw / 2)
     {
-        /* Shadow: higher value lifts curve UP */
+        /* Shadow (in = 51): higher value lifts curve UP */
+        int y_neutral = gy + gh - 2 - (51 * (gh - 4)) / 255;
+        int dy = y_neutral - y;
         fsg_cr.field = 0;
-        fsg_cr.shadow = v;
+        fsg_cr.shadow = round_step((dy * 60) / span, 2, -60, 60);
     }
     else
     {
-        /* Highlight: higher value pulls curve DOWN */
+        /* Highlight (in = 204): higher value pulls curve DOWN */
+        int y_neutral = gy + gh - 2 - (204 * (gh - 4)) / 255;
+        int dy = y - y_neutral;
         fsg_cr.field = 1;
-        fsg_cr.highlight = -v;
+        fsg_cr.highlight = round_step((dy * 60) / span, 2, -60, 60);
     }
     fsg_cr.dirty = 1;
     fsg_cr.saved = 0;
@@ -384,11 +388,13 @@ static void fsg_handle_drag(int x, int y)
         {
             fsg_shelf_step(1);
             fsg_t.lx -= FSG_SHELF_STEP_PX;
+            fsg_t.drag_steps++;
         }
         while (x - fsg_t.lx >= FSG_SHELF_STEP_PX)
         {
             fsg_shelf_step(-1);
             fsg_t.lx += FSG_SHELF_STEP_PX;
+            fsg_t.drag_steps++;
         }
         return;
     }
@@ -399,11 +405,13 @@ static void fsg_handle_drag(int x, int y)
         {
             fsg_cr.sel = (fsg_cr.sel + 1) % FS_CREATOR_WEDGES;
             fsg_t.lx -= FSG_WHEEL_STEP_PX;
+            fsg_t.drag_steps++;
         }
         while (x - fsg_t.lx >= FSG_WHEEL_STEP_PX)
         {
             fsg_cr.sel = (fsg_cr.sel + FS_CREATOR_WEDGES - 1) % FS_CREATOR_WEDGES;
             fsg_t.lx += FSG_WHEEL_STEP_PX;
+            fsg_t.drag_steps++;
         }
         return;
     }
@@ -445,10 +453,13 @@ static void fsg_handle_tap(int x, int y)
             }
             return;
         }
-        /* Main card */
-        if (x < 140)      fsg_shelf_step(-1);
-        else if (x > 580) fsg_shelf_step(1);
-        else              fsg_shelf_apply();
+        /* Main card: only the ACTIVE LOOK pill applies; margins browse; body ignores taps */
+        if (x >= 336 && x <= 502 && y >= 276 && y <= 340)
+            fsg_shelf_apply();
+        else if (x < 220)
+            fsg_shelf_step(-1);
+        else if (x > 502)
+            fsg_shelf_step(1);
         return;
     }
 
@@ -672,6 +683,16 @@ int fsgui_touch_c5(struct event *ev)
     if (!fsg_decode_c5(ev, &x, &y, &is_touch, &fid))
         return FSGUI_KEY_PASS; /* malformed: pass untouched, never free */
 
+    /* Clear stale close-grace ownership if ML Menu intervened before UP */
+    if (!fsg_run && !fsg_touch_grace() && fsg_t.owner == 3)
+    {
+        fsg_t.owner = 0;
+        fsg_t.down = 0;
+    }
+    /* Never track Canon LiveView touches when fsgui is closed and past grace */
+    if (!fsg_run && !fsg_touch_grace() && fsg_t.owner == 0)
+        return FSGUI_KEY_PASS;
+
     if (is_touch)
     {
         if (!fsg_t.down)
@@ -722,6 +743,7 @@ int fsgui_touch_c5(struct event *ev)
         if (kind == 1)
         {
             fsg_t.drag = 0;
+            fsg_t.drag_steps = 0;
             fsg_t.x0 = x;
             fsg_t.y0 = y;
             fsg_t.lx = x;
@@ -751,11 +773,29 @@ int fsgui_touch_c5(struct event *ev)
         {
             if (!fsg_t.drag)
                 fsg_handle_tap(x, y);
+            else if (fsg_t.drag_steps == 0 &&
+                     (fsg_t.zone == Z_SHELF_BODY || fsg_t.zone == Z_CR_WHEEL) &&
+                     abs_i(x - fsg_t.x0) >= 24 &&
+                     abs_i(x - fsg_t.x0) > abs_i(y - fsg_t.y0))
+            {
+                if (fsg_t.zone == Z_SHELF_BODY)
+                {
+                    fsg_shelf_step(x < fsg_t.x0 ? 1 : -1);
+                }
+                else
+                {
+                    fsgui_creator_ensure();
+                    fsg_cr.sel = (fsg_cr.sel +
+                                  (x < fsg_t.x0 ? 1 : FS_CREATOR_WEDGES - 1)) %
+                                 FS_CREATOR_WEDGES;
+                }
+            }
             else if (fsg_t.zone != Z_SHELF_BODY && fsg_t.zone != Z_CR_WHEEL &&
                      fsg_t.zone != Z_NONE)
                 fsg_apply_live_zone(fsg_t.zone, x, y);
             fsg_t.zone = Z_NONE;
             fsg_t.drag = 0;
+            fsg_t.drag_steps = 0;
         }
     }
 
