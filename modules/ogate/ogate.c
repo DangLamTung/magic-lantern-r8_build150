@@ -117,33 +117,28 @@ static uint32_t ogate_encode_movw(uint32_t rd, uint32_t imm) {
   return ((uint32_t)hw2 << 16) | hw1;
 }
 
+#include "../r8_common/r8_mem.h"
+#include "../r8_common/r8_strbuf.h"
+
 static char ogate_buf[16384];
+static struct r8_strbuf ogate_sb = { ogate_buf, (int)sizeof(ogate_buf), 0, 0 };
 
 static int og_log_rotated;
 static volatile int og_log_dirty;
 
 static void ogate_log_ram(const char *s) {
-  size_t slen = strlen(s);
+  if (!s) return;
   uint32_t fl = cli();
-  size_t used = strlen(ogate_buf);
-  if (used + slen + 1 >= sizeof(ogate_buf)) {
-    /* Never silently drop the rest of the run (this hid the aspect lines in
-     * round 114): roll the buffer over and leave a visible marker. */
-    static const char mark[] = "log truncated, continuing\n";
-    size_t m = sizeof(mark) - 1;
-    memcpy(ogate_buf, mark, m);
-    ogate_buf[m] = '\0';
-    used = m;
-  }
-  if (used + slen + 1 < sizeof(ogate_buf))
-    memcpy(ogate_buf + used, s, slen + 1);
+  r8_sb_append_str(&ogate_sb, s);
   og_log_dirty = 1;
   sei(fl);
 }
 
 static void ogate_log_flush(int allow_rec) {
   FILE *f;
-  if (!og_log_dirty || (RECORDING && !allow_rec))
+  (void)allow_rec;
+  /* Never perform SD card FIO while recording. */
+  if (!og_log_dirty || RECORDING)
     return;
   if (!og_log_rotated) {
     uint32_t sz = 0;
@@ -156,9 +151,13 @@ static void ogate_log_flush(int allow_rec) {
   f = FIO_CreateFile("ML/LOGS/OGATE.LOG");
   if (!f)
     return;
-  FIO_WriteFile(f, ogate_buf, (int)strlen(ogate_buf));
-  FIO_CloseFile(f);
+  uint32_t fl = cli();
+  int len = ogate_sb.len;
   og_log_dirty = 0;
+  sei(fl);
+  if (len > 0)
+    FIO_WriteFile(f, ogate_buf, len);
+  FIO_CloseFile(f);
 }
 
 static void ogate_log(const char *s) {
@@ -222,10 +221,8 @@ static CONFIG_INT("ogate.slot_mode", og_slot_mode, 1);
  * Default 0 (OFF) so proven 4K25p behavior stays untouched unless enabled in
  * ogate.cfg. */
 static CONFIG_INT("ogate.orca_disp", og_orca_disp, 0);
-/* Capture Canon DryosDebugMsg (MovRec/CodecMgr/SensorDriver/Orca/BUF_A) in RAM
- * via dmstore/dmstart (zero SD I/O while recording) and dump via dumpf after
- * REC stops. */
-static CONFIG_INT("ogate.dmlog", og_dmlog, 1);
+/* Capture Canon DryosDebugMsg in RAM (default OFF for production). */
+static CONFIG_INT("ogate.dmlog", og_dmlog, 0);
 /* Optional continuous 1 Hz SD flush while RECORDING (default OFF because
  * FAT32 writes during REC can trigger tearing/INT-10h misses; turn ON only
  * to diagnose a hard freeze that produces no CRASHxx.LOG). */
@@ -905,6 +902,10 @@ extern int num_patches;
 #define OG_ENC_KBPS_4K 120000u
 
 static int og_lvl_applied;
+static uint32_t og_enclevel_paddrs[OG_ENC_N];
+static int og_enclevel_np;
+static int og_shditg_skipped;
+static int og_cshd_skipped;
 static int og_scaler_applied;
 /* Set when ogate_scaler_apply() really patched the inH-1 word, so revert() does
  * not depend on the CURRENT value of ogate.inh. */
@@ -1314,11 +1315,19 @@ static void ogate_enclevel_apply(void *priv, int delta) {
     return;
   }
   rc_res = mmu_reserve_pages_for_patches(p, (unsigned)n);
+  if (rc_res != 0) {
+    ogate_log("enclevel: mmu_reserve_pages_for_patches failed\n");
+    NotifyBox(3500, "OG lvl: MMU reserve failed");
+    return;
+  }
   rc = apply_patches(p, (unsigned)n);
   snprintf(b, sizeof(b), "enclevel apply n=%d rc_res=%d rc=%d\n", n, rc_res,
            rc);
   ogate_log(b);
   if (rc == E_PATCH_OK) {
+    for (i = 0; i < n; i++)
+      og_enclevel_paddrs[i] = (uint32_t)(uintptr_t)p[i].addr;
+    og_enclevel_np = n;
     og_lvl_applied = 1;
     NotifyBox(4000, "OG lvl: %d rec -> level %d", n, target);
   } else if (rc == E_PATCH_TOO_MANY_PATCHES) {
@@ -2019,6 +2028,12 @@ static void ogate_hfrflag_apply(void *priv, int delta) {
   int rc, rc_res;
   (void)priv;
   (void)delta;
+  if (ogate_refuse_recording("hfrflag"))
+    return;
+  if (!ogate_safe_point()) {
+    NotifyBox(3000, "OG: enter menu / stop LV first");
+    return;
+  }
   if (og_hfr_flag_applied) {
     NotifyBox(2500, "OG: hfr flag already patched");
     return;
@@ -2028,9 +2043,14 @@ static void ogate_hfrflag_apply(void *priv, int delta) {
   p[0].old_value = 0x2067E003u; /* b.n + movs r0,#0x67 */
   p[0].new_value = 0x2000E003u; /* b.n + movs r0,#0    */
   p[0].size = 4;
+  p[0].is_instruction = 1;
   p[0].keep_rom_memtype = 1;
   p[0].description = "ogate hfr encode flag 0x67 -> 0";
   rc_res = mmu_reserve_pages_for_patches(p, 1);
+  if (rc_res != 0) {
+    NotifyBox(3500, "OG: hfr flag reserve failed");
+    return;
+  }
   rc = apply_patches(p, 1);
   {
     char b[128];
@@ -2113,8 +2133,15 @@ static unsigned int ogate_repatch_cbr(unsigned int ctx) {
   /* ~4 s after boot: run the .RUN-file hooks that used to run in MODULE_INIT.
    */
   if (ogate_boot_hooks_pending && ++ogate_boot_hook_ticks >= 4) {
+#ifdef OGATE_DIAG
+    uint32_t fl = cli();
+    int run_hooks = ogate_boot_hooks_pending;
     ogate_boot_hooks_pending = 0;
-    ogate_run_boot_hooks();
+    sei(fl);
+    if (run_hooks) ogate_run_boot_hooks();
+#else
+    ogate_boot_hooks_pending = 0;
+#endif
   }
   if (og_armed_valid && is_movie_mode() &&
       (video_mode_crop != 0 || video_mode_resolution != 0 ||
@@ -2169,10 +2196,11 @@ static unsigned int ogate_repatch_cbr(unsigned int ctx) {
   }
   if (og_mnav_applied && ogate_safe_point())
     ogate_mnav_recheck();
-  /* The 40 ms watchdog takes the RS0 snapshot and runs the CVFULL detector; make sure it
-   * runs in movie LiveView even for a stock REC (plan step B0 measures b5sz on stock). */
-  if (is_movie_mode() && lv)
+  /* Only run the diagnostic watchdog in OGATE_DIAG builds when Open Gate is actually active. */
+#ifdef OGATE_DIAG
+  if (is_movie_mode() && lv && (og_slot_applied || og_sblob_applied || og_encpool_applied))
     ogate_wd_ensure();
+#endif
   ogate_rec_track();
   if (RECORDING) {
     if (!og_was_rec) {
@@ -2260,8 +2288,15 @@ static unsigned int ogate_keypress_cbr(unsigned int ctx) {
    * the QEMU harness delivers (CBR_SECONDS_CLOCK never ticks there, so the
    * ~4 s fallback alone makes the hooks untestable). */
   if (ogate_boot_hooks_pending) {
+#ifdef OGATE_DIAG
+    uint32_t fl = cli();
+    int run_hooks = ogate_boot_hooks_pending;
     ogate_boot_hooks_pending = 0;
-    ogate_run_boot_hooks();
+    sei(fl);
+    if (run_hooks) ogate_run_boot_hooks();
+#else
+    ogate_boot_hooks_pending = 0;
+#endif
   }
 
   if (ev && ev->param == OG_BGMT_REC) {
@@ -2728,9 +2763,9 @@ static int ogate_rawpipe_apply(int with_timing) {
   }
   if (og_shd_off && !og_shditg_applied) {
     ogate_log("shditg: SKIPPED (ogate.shd_off=1)\n");
-    og_shditg_applied = 1;
+    og_shditg_skipped = 1;
   }
-  if (!og_shditg_applied) {
+  if (!og_shditg_applied && !og_shditg_skipped) {
     ogate_shditg_apply(0, 0);
     if (!og_shditg_applied) {
       ogate_log("rawpipe: aborted - ShadingItg patch failed\n");
@@ -2741,9 +2776,9 @@ static int ogate_rawpipe_apply(int with_timing) {
   }
   if (og_shd_off && !og_cshd_applied) {
     ogate_log("cshd: SKIPPED (ogate.shd_off=1)\n");
-    og_cshd_applied = 1;
+    og_cshd_skipped = 1;
   }
-  if (!og_cshd_applied) {
+  if (!og_cshd_applied && !og_cshd_skipped) {
     ogate_cshd_apply(0, 0);
     if (!og_cshd_applied) {
       ogate_log("rawpipe: aborted - ColorCshd patch failed\n");
@@ -2981,7 +3016,10 @@ static int ogate_apply_cells(const struct og_ae_cell *cells, int count,
     rc_res = mmu_reserve_pages_for_patches(p, (unsigned)np);
     if (rc_res_out)
       *rc_res_out = rc_res;
-    err = apply_patches(p, (unsigned)np);
+    if (rc_res != 0)
+      err = E_PATCH_UNKNOWN_ERROR;
+    else
+      err = apply_patches(p, (unsigned)np);
   }
   for (i = 0; i < nbuf; i++)
     free(bufs[i]);
@@ -3020,6 +3058,11 @@ static void ogate_apply_lit_patch(uint32_t lit_addr, uint32_t stock,
   p[0].keep_rom_memtype = 1;
   p[0].description = desc;
   rc_res = mmu_reserve_pages_for_patches(p, 1u);
+  if (rc_res != 0) {
+    snprintf(b, sizeof(b), "%s: mmu reserve failed rc_res=%d\n", tag, rc_res);
+    ogate_log(b);
+    return;
+  }
   rc = apply_patches(p, 1u);
   snprintf(b, sizeof(b), "%s apply lit=0x%08X rc_res=%d rc=%d dst=0x%08X\n",
            tag, (unsigned)lit_addr, rc_res, rc,
@@ -3820,10 +3863,13 @@ static void ogate_timing_apply(void *priv, int delta) {
                 (hfr_cells[0].val & 0xFFFF0000u) | (uint32_t)og_hfr60_t2;
             hfr_cells[1].val =
                 (hfr_cells[1].val & 0xFFFF0000u) | (uint32_t)og_hfr60_t6;
-            snprintf(b2, sizeof(b2),
-                     "hfr60 override: T2=%d T6=%d us (%.2f us/row)\n",
-                     (int)og_hfr60_t2, (int)og_hfr60_t6,
-                     (double)og_hfr60_t6 / (double)og_hfr60_t2);
+            {
+              int rate100 = (og_hfr60_t2 > 0) ? (int)((uint32_t)og_hfr60_t6 * 100u / (uint32_t)og_hfr60_t2) : 0;
+              snprintf(b2, sizeof(b2),
+                       "hfr60 override: T2=%d T6=%d us (%d.%02d us/row)\n",
+                       (int)og_hfr60_t2, (int)og_hfr60_t6,
+                       rate100 / 100, rate100 % 100);
+            }
           }
           ogate_log(b2);
         }
@@ -3832,6 +3878,15 @@ static void ogate_timing_apply(void *priv, int delta) {
             &og_timing_paddrs[og_timing_np], &hfr_n, &hfr_res, 0);
         if (hrc == E_PATCH_OK)
           og_timing_np += hfr_n;
+        else {
+          ogate_unpatch_addrs(og_timing_paddrs, og_timing_np);
+          og_timing_np = 0;
+          snprintf(b, sizeof(b),
+                   "timing: col6->slot0 50/60p FAILED rc=%d(res=%d) - rolled back\n",
+                   hrc, hfr_res);
+          ogate_log(b);
+          return;
+        }
         snprintf(b, sizeof(b),
                  "timing: col6->slot0 50/60p rc=%d(res=%d,n=%d)\n", hrc,
                  hfr_res, hfr_n);
@@ -4399,6 +4454,7 @@ static void ogate_sblob_rollback(int did_imgh, int did_ae, int did_timing,
       og_hivtbl_np = 0;
       og_hivtbl_applied = 0;
     }
+    ogate_hivshd_bypass_revert();
     ogate_orbit_ram_revert();
     ogate_unpatch_addrs(og_sapall_paddrs, og_sapall_np);
     og_sapall_np = 0;
@@ -5856,7 +5912,7 @@ static void ogate_rec_watch_poll(void) {
       snprintf(rl, sizeof(rl), "RSTART beat r=%d t=%d fps=%d\n", (int)og_rec_idx,
                (int)get_ms_clock(), (int)video_mode_fps);
       ogate_log_ram(rl);
-      ogate_log_flush(1);
+      /* Never flush SD card on RECORDING rising edge. */
     }
   }
   if (og_cvf_rec != og_rec_idx)
@@ -5886,21 +5942,26 @@ static void ogate_rec_watch_poll(void) {
       og_cvf_state = 2;
     }
   } else if (og_cvf_state == 2) {
-    /* The 2 s "clip is lost anyway" write is skipped while the 0-SD HUD is on: then the
-     * file is written only once RECORDING is down (the HUD already shows CvFull). */
-    if (!RECORDING || (!og_hud_active && now - og_cvf_hit_ms >= 2000u))
+    if (!RECORDING)
       ogate_cvf_write();
   }
 }
 
 static void ogate_wd_ensure(void) {
-  if (og_wd_running)
+#ifdef OGATE_DIAG
+  uint32_t fl = cli();
+  if (og_wd_running || og_wd_stop) {
+    sei(fl);
     return;
-  og_wd_stop = 0;
+  }
   og_wd_running = 1;
-  task_create("ogate_wd", 0x1c, 0x1000, ogate_wd_task, 0);
+  sei(fl);
+  if (!task_create("ogate_wd", 0x1c, 0x2000, ogate_wd_task, 0))
+    og_wd_running = 0;
+#endif
 }
 
+#ifdef OGATE_DIAG
 static void ogate_wd_task(void *unused) {
   uint32_t last_vd = 0u, last_rec_seq = 0u;
   int stale_ticks = 0, miss_ticks = 0, hb_ticks = 0, freeze_dumped = 0;
@@ -6069,7 +6130,7 @@ static void ogate_wd_task(void *unused) {
         miss_ticks++;
       else
         miss_ticks = 0;
-      if (!freeze_dumped && (stale_ticks >= 2 || miss_ticks >= 2)) {
+      if (!freeze_dumped && !RECORDING && (stale_ticks >= 2 || miss_ticks >= 2)) {
         freeze_dumped = 1;
         ogate_livedm_flush(stale_ticks >= 2 ? "FREEZE_VD" : "ISP_MISS", 200,
                            80);
@@ -6078,9 +6139,9 @@ static void ogate_wd_task(void *unused) {
       if (stale_ticks == 0 && miss_ticks == 0)
         freeze_dumped = 0;
       hb_ticks++;
-      if (hb_ticks >= 3 && (!RECORDING || og_livelog)) {
+      if (hb_ticks >= 3 && !RECORDING && og_dmlog) {
         hb_ticks = 0;
-        ogate_livedm_flush(RECORDING ? "REC_LIVE" : "LV_LIVE", 100, 40);
+        ogate_livedm_flush("LV_LIVE", 100, 40);
       }
     } else {
       stale_ticks = 0;
@@ -6092,6 +6153,7 @@ static void ogate_wd_task(void *unused) {
   }
   og_wd_running = 0;
 }
+#endif
 
 static void ogate_verify(void *priv, int delta) {
   char b[256];
@@ -6712,11 +6774,8 @@ static void ogate_revert_impl(int force_ram) {
     ok++;
   }
   if (og_lvl_applied) {
-    int i;
-    for (i = 0; i < (int)OG_ENC_N; i++) {
-      uint32_t rec = OG_ENC_TBL + (uint32_t)i * OG_ENC_REC;
-      ogate_unpatch((uintptr_t)(rec + OG_ENC_LEVEL_OFS));
-    }
+    ogate_unpatch_addrs(og_enclevel_paddrs, og_enclevel_np);
+    og_enclevel_np = 0;
     og_lvl_applied = 0;
     ogate_log("revert enclevel done\n");
     ok++;
@@ -6742,6 +6801,14 @@ static void ogate_revert_impl(int force_ram) {
     ogate_log(b);
   }
 
+  if (og_hfr_flag_applied) {
+    ogate_unpatch((uintptr_t)0xE05AD030u);
+    og_hfr_flag_applied = 0;
+    ogate_log("revert hfrflag done\n");
+    ok++;
+  }
+  og_shditg_skipped = 0;
+  og_cshd_skipped = 0;
   if (og_cshd_applied) {
     ogate_unpatch_addrs(og_cshd_paddrs, og_cshd_np);
     og_cshd_np = 0;
@@ -6788,6 +6855,7 @@ static void ogate_revert_impl(int force_ram) {
   }
 
   if (og_sapall_applied) {
+    ogate_hivshd_bypass_revert();
     ogate_hivshd_bypass_revert();
     ogate_orbit_ram_revert();
     ogate_unpatch_addrs(og_sapall_paddrs, og_sapall_np);
@@ -6972,8 +7040,6 @@ static void ogate_revert(void *priv, int delta) {
   ogate_revert_impl(0);
 }
 
-static MENU_UPDATE_FUNC(ogate_upd) { MENU_SET_VALUE("%s", ogate_msg); }
-
 static MENU_UPDATE_FUNC(ogate_status_upd) {
   int n = (og_pbidx_applied ? 1 : 0) + (og_enccls_applied ? 1 : 0) +
           (og_imgh_applied ? 1 : 0) + (og_tbl_applied ? 1 : 0) +
@@ -7034,15 +7100,6 @@ static void ogate_apply_preset(int idx) {
     idx = 0;
   og_video_ar = idx;
   ogate_apply_height(og_video_ar_heights[idx]);
-}
-
-static void ogate_video_ar_select(void *priv, int delta) {
-  int idx = og_video_ar;
-  (void)priv;
-  idx = (idx + (delta < 0 ? 4 : 1)) % 5;
-  og_video_ar = idx;
-  og_th = og_video_ar_heights[idx];
-  NotifyBox(2500, "Video Aspect: %s", og_video_ar_names[idx]);
 }
 
 static void ogate_apply_xpan_video(void *priv, int delta) {
@@ -7295,15 +7352,13 @@ static void ogate_enable_all(void *priv, int delta) {
     if (og_defer_revert)
       return;
   }
-  if (og_th > 2160) {
-    if (!ogate_safe_point()) {
-      og_apply_pending = 1;
-      og_auto_return_lv = 1;
-      ogate_log("enable-all: auto-cycling Canon MENU to enter safe point\n");
-      NotifyBox(2500, "Open Gate: switching sensor...");
-      ogate_auto_cycle_lv();
-      return;
-    }
+  if (!ogate_safe_point()) {
+    og_apply_pending = 1;
+    og_auto_return_lv = 1;
+    ogate_log("enable-all: auto-cycling Canon MENU to enter safe point\n");
+    NotifyBox(2500, "Open Gate: switching sensor...");
+    ogate_auto_cycle_lv();
+    return;
   }
   og_apply_pending = 0;
   ogate_log("enable-all: start\n");
@@ -7389,25 +7444,6 @@ static void ogate_enable_all(void *priv, int delta) {
     else
       NotifyBox(3500, "Video Aspect partial - check OGATE.LOG");
   }
-}
-
-/* 1-click fallback if REC hits Err70 / H.264 MaxFS limit: bump level
- * to 6.1. Frees the 7-slot 0xE1F80BAC table first if needed to stay under
- * MAX_PATCHES.
- */
-static void ogate_level61_quick(void *priv, int delta) {
-  (void)priv;
-  (void)delta;
-  if (og_tbl_applied && num_patches + 15 > MAX_PATCHES) {
-    ogate_unpatch_addrs(og_tbl_paddrs, og_tbl_np);
-    og_tbl_np = 0;
-    og_tbl_applied = 0;
-    ogate_log("level61: freed table slot to fit MAX_PATCHES\n");
-  }
-  if (og_lvl < 61)
-    og_lvl = 61;
-  ogate_enclevel_apply(0, 0);
-  ogate_verify(0, 0);
 }
 
 static struct menu_entry ogate_top_menu[] = {
@@ -7609,6 +7645,7 @@ static struct menu_entry ogate_top_menu[] = {
     },
 };
 
+#ifdef OGATE_DIAG
 static void ogate_run_boot_hooks(void) {
   uint32_t sz = 0;
   if (FIO_GetFileSize("ML/SETTINGS/OGATE.RUN", &sz) == 0) {
@@ -7734,25 +7771,20 @@ static void ogate_run_boot_hooks(void) {
     ogate_log("aspect-test: done\n");
   }
 }
+#endif
 
 static unsigned int ogate_init(void) {
   menu_add("Movie", ogate_top_menu, COUNT(ogate_top_menu));
 
-  /* The .RUN hooks below patch ROM and write ML/LOGS/OGATE.LOG, i.e. SD
-   * I/O. The dangerous window is BOOT, while Canon is still initialising
-   * the sensor (INT-10h, Prima::SensorDriverState.c:2858) - and at boot lv
-   * == 0. So the hooks run inline only when LiveView is ALREADY streaming
-   * (SD I/O next to a running LV is what mlv_lite does all the time); at
-   * boot they are deferred to ogate_repatch_cbr (CBR_SECONDS_CLOCK) or the
-   * first keypress. An earlier version had this test inverted and therefore
-   * ran everything in MODULE_INIT.
-   */
+  /* Run boot .RUN hooks ONLY in OGATE_DIAG builds, never in production init. */
+#ifdef OGATE_DIAG
   if (lv && !RECORDING) {
     ogate_run_boot_hooks();
   } else {
     ogate_boot_hooks_pending = 1;
     ogate_boot_hook_ticks = 0;
   }
+#endif
   return 0;
 }
 
@@ -7760,7 +7792,7 @@ static unsigned int ogate_deinit(void) {
   if (og_wd_running) {
     int w;
     og_wd_stop = 1;
-    for (w = 0; w < 6 && og_wd_running; w++)
+    for (w = 0; w < 40 && og_wd_running; w++)
       msleep(50);
   }
   /* Never yank 64 ROM/RAM patches out from under an active recording or
@@ -7781,6 +7813,14 @@ static unsigned int ogate_deinit(void) {
       og_apply_pending || og_defer_revert || og_orcadisp_applied) {
     ogate_revert_impl(1);
   }
+  if (og_dev_copy) { free(og_dev_copy); og_dev_copy = NULL; }
+  if (og_md_copy) { free(og_md_copy); og_md_copy = NULL; }
+  if (og_devpath_copy) { free(og_devpath_copy); og_devpath_copy = NULL; }
+  if (og_mvraw_copy) { free(og_mvraw_copy); og_mvraw_copy = NULL; }
+  if (og_post_copy) { free(og_post_copy); og_post_copy = NULL; }
+  if (og_crop_copy) { free(og_crop_copy); og_crop_copy = NULL; }
+  if (og_sapio_copy) { free(og_sapio_copy); og_sapio_copy = NULL; }
+  if (og_obi_copy) { free(og_obi_copy); og_obi_copy = NULL; }
   return 0;
 }
 
