@@ -134,15 +134,17 @@ struct mui_hitmap
     struct menu * tab_m[8];
     int tab_y[8];
     struct mui_rect ctab_r[8];      /* Canon top category tabs */
+    int has_tab_prev, has_tab_next;
+    struct mui_rect tab_prev_r, tab_next_r;
     struct mui_rect back_r, info_r; /* Canon header buttons */
     int npages, cur_page, total_pages;
-    int page_idx[8];
-    struct mui_rect page_r[8];      /* Canon numbered page pills */
-    int nrows;                      /* up to 6: a scrolling list shows parts of 6 rows */
+    int page_idx[9];
+    struct mui_rect page_r[9];      /* Canon numbered page slots */
+    int nrows;                      /* up to 7 (Canon) or 6 (Touch smooth scroll) */
     int row_x0, row_x1, row_h, sw_hit_x, sub_x;
-    struct menu_entry * row_e[6];
-    int row_y[6];
-    int row_flags[6];               /* 1 = switch, 2 = submenu strip */
+    struct menu_entry * row_e[7];
+    int row_y[7];
+    int row_flags[7];               /* 1 = switch, 2 = submenu strip */
     int panel;                      /* choice panel open */
     struct mui_rect pan;
     int nopt, opt_h;
@@ -153,7 +155,7 @@ struct mui_hitmap
 };
 static struct mui_hitmap mui_hm, mui_hm_next;
 
-enum { MH_NONE, MH_BACK, MH_INFO, MH_TAB, MH_PAGE, MH_ROW, MH_SWITCH, MH_SUB, MH_CHOICE, MH_PANEL, MH_OUTSIDE, MH_MINUS,
+enum { MH_NONE, MH_BACK, MH_INFO, MH_TAB, MH_TAB_PREV, MH_TAB_NEXT, MH_PAGE, MH_ROW, MH_SWITCH, MH_SUB, MH_CHOICE, MH_PANEL, MH_OUTSIDE, MH_MINUS,
        MH_PLUS, MH_LIST };
 struct mui_hit { int kind; int v; void * p; };
 
@@ -571,7 +573,7 @@ static void mui_draw_choices(struct menu_entry * entry, int row_y, struct mui_hi
     int oh = T ? MUI_OPT_H : 34;
     int h = 34 + oh * (hi - lo + 1) + 6;
     int x = 712 - w;
-    int y = COERCE(row_y, C ? 84 : MUI_HDR_H, (C ? 422 : MUI_FOOT_Y) - 4 - h);
+    int y = COERCE(row_y, C ? 104 : MUI_HDR_H, (C ? 440 : MUI_FOOT_Y) - 4 - h);
 
     bmp_fill(MUI_PANEL, x, y, w, h);
     bmp_draw_rect(MUI_ACCENT, x, y, w, h);
@@ -840,64 +842,62 @@ static void mui_draw_header(struct menu * menu, struct menu * submenu, int count
     }
 }
 
-/* ---------------------------------------------------------------- Canon EOS R8-inspired menu style (menu_style == 3) */
-#define MC_RED      0xB0
-#define MC_MAGENTA  0xB1
-#define MC_GREEN    0xB2
-#define MC_BLUE     0xB3
-#define MC_YELLOW   0xB4
-#define MC_ORANGE   0xB5
-#define MC_CYAN     0xB6
-#define MC_ROW_SEL  0xB7
-#define MC_BAR_BG   0xB8
-#define MC_BORDER   0xB9
-#define MC_BG       0xBA
-#define MC_WHITE    0xBB
-#define MC_MUTED    0xBC
+/* ---------------------------------------------------------------- Canon EOS R8 authentic menu style (menu_style == 3)
+ * Colors & geometry measured directly from official Canon EOS R8 manual screens (cam.start.canon):
+ *   UG-04_s0160.png (Shoot red), UG-08_s0100.png (Set-up gold), CFn_UG-09_s0080.png (C.Fn orange). */
+#define MC_TAB0     0xB0    /* 6 main tab fills: 0xB0..0xB5 */
+#define MC_SUB0     0xB6    /* 6 darker active sub-page fills: 0xB6..0xBB */
+#define MC_CAP0     0xBC    /* 6 selected-row end-cap/frame fills: 0xBC..0xC1 */
+#define MC_BLACK    0xC2
+#define MC_ROW_BG   0xC3
+#define MC_ROW_DIV  0xC4
+#define MC_WHITE    0xC5
+#define MC_ICON_OFF 0xC6
+#define MC_SUB_OFF  0xC7
+#define MC_BTN_BD   0xC8
 
-#define MC_TOP_H    46
-#define MC_SUB_Y    46
-#define MC_SUB_H    36
-#define MC_LIST_Y   84
-#define MC_ROW_H    56
-#define MC_ROWS     6
-#define MC_FOOT_Y   422
+#define MC_TOP_H    48      /* y = 0..47 */
+#define MC_BAR_Y    48      /* y = 48..51 (4 px solid accent bar) */
+#define MC_SUB_Y    52      /* y = 52..91 (40 px pure black sub-page strip) */
+#define MC_SUB_H    40
+#define MC_LIST_Y   104     /* y = 104..439 (7 x 48 px = 336 px) */
+#define MC_ROW_H    48      /* 46 px row + 2 px MC_ROW_DIV divider */
+#define MC_ROWS     7
+#define MC_FOOT_Y   440     /* y = 440..479 (40 px pure black help strip) */
 
 static void mui_set_canon_palette(int night_red)
 {
-    static const uint32_t norm[13] = {
-        0xFFD92B2Bu, /* MC_RED     */
-        0xFFC83C84u, /* MC_MAGENTA */
-        0xFF28A75Au, /* MC_GREEN   */
-        0xFF2E7CE6u, /* MC_BLUE    */
-        0xFFD9A326u, /* MC_YELLOW  */
-        0xFFE67E22u, /* MC_ORANGE  */
-        0xFF24A8B8u, /* MC_CYAN    */
-        0xFF1A1D24u, /* MC_ROW_SEL */
-        0xFF1D2026u, /* MC_BAR_BG  */
-        0xFF383C45u, /* MC_BORDER  */
-        0xFF0C0D10u, /* MC_BG      */
-        0xFFF5F6F8u, /* MC_WHITE   */
-        0xFF969CA8u, /* MC_MUTED   */
+    static const uint32_t norm[25] = {
+        /* MC_TAB0..5: Shoot/Red, AF/Magenta, Play/Blue, Setup/Gold, CFn/Orange, MyMenu/Green */
+        0xFF9B000Du, 0xFF8D1258u, 0xFF0D529Cu, 0xFF9B7E00u, 0xFF9F4400u, 0xFF167832u,
+        /* MC_SUB0..5: matching darker active sub-page rectangle */
+        0xFF550007u, 0xFF4E0A31u, 0xFF072D56u, 0xFF554500u, 0xFF5B2700u, 0xFF0C421Cu,
+        /* MC_CAP0..5: selected row bold left/right end-caps & 3 px frame */
+        0xFFB80010u, 0xFFB21870u, 0xFF146CC8u, 0xFFBC9900u, 0xFFBF5100u, 0xFF1E9840u,
+        /* Neutrals measured from UG-04_s0160.png */
+        0xFF000000u, /* MC_BLACK    */
+        0xFF1E1E1Eu, /* MC_ROW_BG   */
+        0xFF0A0A0Au, /* MC_ROW_DIV  */
+        0xFFF4F4F4u, /* MC_WHITE    */
+        0xFF909090u, /* MC_ICON_OFF */
+        0xFFB4B4B4u, /* MC_SUB_OFF  */
+        0xFF484848u, /* MC_BTN_BD   */
     };
-    static const uint32_t red[13] = {
-        0xFFD02820u, /* MC_RED     */
-        0xFFAA2018u, /* MC_MAGENTA */
-        0xFF982018u, /* MC_GREEN   */
-        0xFFB0241Cu, /* MC_BLUE    */
-        0xFFC0281Eu, /* MC_YELLOW  */
-        0xFFD03020u, /* MC_ORANGE  */
-        0xFF902018u, /* MC_CYAN    */
-        0xFF320806u, /* MC_ROW_SEL */
-        0xFF140000u, /* MC_BAR_BG  */
-        0xFF4A1210u, /* MC_BORDER  */
-        0xFF000000u, /* MC_BG      */
-        0xFFFF6858u, /* MC_WHITE   */
-        0xFFA0382Eu, /* MC_MUTED   */
+    static const uint32_t red[25] = {
+        0xFF700008u, 0xFF660008u, 0xFF5E0006u, 0xFF700008u, 0xFF680008u, 0xFF5A0006u,
+        0xFF380004u, 0xFF340004u, 0xFF300003u, 0xFF380004u, 0xFF340004u, 0xFF2E0003u,
+        0xFF98000Cu, 0xFF8C000Cu, 0xFF84000Au, 0xFF98000Cu, 0xFF90000Cu, 0xFF80000Au,
+        0xFF000000u, /* MC_BLACK    */
+        0xFF160404u, /* MC_ROW_BG   */
+        0xFF080000u, /* MC_ROW_DIV  */
+        0xFFFF6858u, /* MC_WHITE    */
+        0xFF782820u, /* MC_ICON_OFF */
+        0xFFA03830u, /* MC_SUB_OFF  */
+        0xFF48100Cu, /* MC_BTN_BD   */
     };
     const uint32_t * p = night_red ? red : norm;
-    for (int i = 0; i < 13; i++)
-        bmp_set_palette_rgba((uint8_t)(MC_RED + i), p[i]);
+    for (int i = 0; i < 25; i++)
+        bmp_set_palette_rgba((uint8_t)(MC_TAB0 + i), p[i]);
 }
 
 static int mui_ci_has(const char * s, const char * sub)
@@ -919,59 +919,162 @@ static int mui_ci_has(const char * s, const char * sub)
     return 0;
 }
 
-static int mui_canon_tab_color(const char * name)
+/* 0=Red (Shoot/Movie/RAW), 1=Magenta (Focus/Overlay), 2=Blue (Audio/Display/Film/Play),
+ * 3=Gold (Prefs/Config), 4=Orange (Modules/Modified), 5=Green (MyMenu/Debug/Help/Gyro) */
+static int mui_canon_tab_group(const char * name)
 {
-    if (mui_ci_has(name, "shoot") || mui_ci_has(name, "expo")) return MC_RED;
-    if (mui_ci_has(name, "focus") || mui_ci_has(name, "overlay")) return MC_MAGENTA;
-    if (mui_ci_has(name, "movie") || mui_ci_has(name, "raw") || mui_ci_has(name, "open gate") || mui_ci_has(name, "ogate")) return MC_GREEN;
-    if (mui_ci_has(name, "audio") || mui_ci_has(name, "display") || mui_ci_has(name, "film") || mui_ci_has(name, "live") || mui_ci_has(name, "play")) return MC_BLUE;
-    if (mui_ci_has(name, "pref") || mui_ci_has(name, "config")) return MC_YELLOW;
-    if (mui_ci_has(name, "mod") || mui_ci_has(name, "my")) return MC_ORANGE;
-    return MC_CYAN;
+    if (mui_ci_has(name, "shoot") || mui_ci_has(name, "expo") || mui_ci_has(name, "movie") ||
+        mui_ci_has(name, "raw") || mui_ci_has(name, "open gate") || mui_ci_has(name, "ogate"))
+        return 0;
+    if (mui_ci_has(name, "focus") || mui_ci_has(name, "overlay"))
+        return 1;
+    if (mui_ci_has(name, "audio") || mui_ci_has(name, "display") || mui_ci_has(name, "film") ||
+        mui_ci_has(name, "live") || mui_ci_has(name, "play"))
+        return 2;
+    if (mui_ci_has(name, "pref") || mui_ci_has(name, "config"))
+        return 3;
+    if (mui_ci_has(name, "mod"))
+        return 4;
+    return 5;
 }
 
 static void mui_canon_tab_short(const char * name, char * out, int sz, int fnt)
 {
     const char * s = name ? name : "";
-    if (mui_ci_has(s, "modules")) s = "Mods";
-    else if (mui_ci_has(s, "overlay")) s = "Over";
-    else if (mui_ci_has(s, "display")) s = "Disp";
-    else if (mui_ci_has(s, "modified")) s = "Modif";
-    else if (mui_ci_has(s, "open gate")) s = "OGate";
-    else if (mui_ci_has(s, "liveview")) s = "LV";
-    mui_clip(out, sz, fnt, s, 78);
+    if (mui_ci_has(s, "modules")) s = "Modules";
+    else if (mui_ci_has(s, "overlay")) s = "Overlay";
+    else if (mui_ci_has(s, "display")) s = "Display";
+    else if (mui_ci_has(s, "modified")) s = "Modified";
+    else if (mui_ci_has(s, "open gate")) s = "Open Gate";
+    else if (mui_ci_has(s, "liveview")) s = "LiveView";
+    mui_clip(out, sz, fnt, s, 92);
 }
 
-static void mui_canon_switch(int x, int y, int on, int dim, int on_col)
+/* Crisp Canon EOS R8 solid geometric icons (~26x17 px) centered at (cx, cy). */
+static void mui_canon_draw_icon(int cx, int cy, const char * name, int fg, int bg)
 {
-    const int w = 52, h = 28, r = 14;
-    int track = !on ? MUI_TRACK_OFF : dim ? MUI_DIM : on_col;
-    bmp_fill(track, x + r, y, w - 2 * r, h);
-    fill_circle(x + r, y + r, r - 1, track);
-    fill_circle(x + w - r, y + r, r - 1, track);
-    fill_circle(on ? x + w - r : x + r, y + r, r - 4, on && !dim ? MC_WHITE : MUI_KNOB_OFF);
+    if (mui_ci_has(name, "movie") || mui_ci_has(name, "raw") || mui_ci_has(name, "open gate") || mui_ci_has(name, "ogate"))
+    {
+        /* Canon movie camera: body + lens cone + 2 small top reels */
+        bmp_fill(fg, cx - 12, cy - 3, 17, 11);
+        fill_circle(cx - 8, cy - 6, 3, fg);
+        fill_circle(cx + 0, cy - 6, 3, fg);
+        bmp_fill(fg, cx + 6, cy + 0, 2, 5);
+        bmp_fill(fg, cx + 8, cy - 1, 2, 7);
+        bmp_fill(fg, cx + 10, cy - 2, 3, 9);
+    }
+    else if (mui_ci_has(name, "shoot") || mui_ci_has(name, "expo"))
+    {
+        /* Canon still camera body (UG-04_s0160.png) */
+        bmp_fill(fg, cx - 13, cy - 5, 26, 14);
+        bmp_fill(fg, cx - 6, cy - 9, 12, 4);
+        bmp_fill(bg, cx - 11, cy - 7, 3, 1);
+        fill_circle(cx, cy + 2, 5, bg);
+        fill_circle(cx, cy + 2, 2, fg);
+    }
+    else if (mui_ci_has(name, "focus") || mui_ci_has(name, "overlay"))
+    {
+        /* Bold Canon "AF" glyph (UG-04_s0160.png) */
+        /* A */
+        draw_line(cx - 12, cy + 7, cx - 7, cy - 7, fg);
+        draw_line(cx - 11, cy + 7, cx - 6, cy - 7, fg);
+        draw_line(cx - 2, cy + 7, cx - 6, cy - 7, fg);
+        draw_line(cx - 1, cy + 7, cx - 5, cy - 7, fg);
+        bmp_fill(fg, cx - 10, cy + 1, 7, 2);
+        /* F */
+        bmp_fill(fg, cx + 2, cy - 7, 2, 15);
+        bmp_fill(fg, cx + 2, cy - 7, 10, 2);
+        bmp_fill(fg, cx + 2, cy - 1, 8, 2);
+    }
+    else if (mui_ci_has(name, "audio"))
+    {
+        /* Speaker + 2 wave bars */
+        bmp_fill(fg, cx - 11, cy - 3, 5, 7);
+        bmp_fill(fg, cx - 6, cy - 4, 2, 9);
+        bmp_fill(fg, cx - 4, cy - 6, 2, 13);
+        bmp_fill(fg, cx - 2, cy - 8, 2, 17);
+        bmp_fill(fg, cx + 3, cy - 4, 2, 9);
+        bmp_fill(fg, cx + 7, cy - 7, 2, 15);
+    }
+    else if (mui_ci_has(name, "display") || mui_ci_has(name, "film") || mui_ci_has(name, "live") || mui_ci_has(name, "play"))
+    {
+        /* Hollow frame + filled play triangle (UG-04_s0160.png) */
+        bmp_fill(fg, cx - 13, cy - 8, 26, 17);
+        bmp_fill(bg, cx - 11, cy - 6, 22, 13);
+        for (int i = 0; i < 6; i++)
+            bmp_fill(fg, cx - 4 + i, cy - 4 + i / 1 - (i > 4 ? 0 : 0), 2, MAX(1, 9 - i * 2 + (i > 0 ? 1 : 0)));
+        /* Clean right-pointing play triangle */
+        bmp_fill(bg, cx - 4, cy - 5, 10, 11);
+        for (int i = 0; i <= 5; i++)
+            bmp_fill(fg, cx - 3 + i, cy - (5 - i), 1, 2 * (5 - i) + 1);
+    }
+    else if (mui_ci_has(name, "pref") || mui_ci_has(name, "config"))
+    {
+        /* Canon Set-up wrench (UG-08_s0100.png) */
+        bmp_fill(fg, cx - 3, cy - 1, 6, 10);
+        fill_circle(cx, cy - 4, 6, fg);
+        bmp_fill(bg, cx - 2, cy - 10, 5, 6);
+        bmp_fill(fg, cx - 1, cy + 8, 2, 1);
+    }
+    else if (mui_ci_has(name, "mod"))
+    {
+        /* Canon C.Fn camera with bottom tick marks (CFn_UG-09_s0080.png) */
+        bmp_fill(fg, cx - 10, cy - 5, 20, 9);
+        bmp_fill(fg, cx - 4, cy - 8, 8, 3);
+        fill_circle(cx, cy - 1, 3, bg);
+        bmp_fill(fg, cx - 9, cy + 6, 2, 3);
+        bmp_fill(fg, cx - 5, cy + 6, 2, 2);
+        bmp_fill(fg, cx - 1, cy + 6, 2, 3);
+        bmp_fill(fg, cx + 3, cy + 6, 2, 2);
+        bmp_fill(fg, cx + 7, cy + 6, 2, 3);
+    }
+    else
+    {
+        /* Crisp 5-point Canon MyMenu Star (UG-04_s0160.png) */
+        static const int8_t star_hw[16] = {
+            1, 1, 2, 2, 3, 9, 8, 6, 5, 4, 5, 6, 6, 4, 2, 1
+        };
+        for (int r = 0; r < 16; r++)
+        {
+            int y = cy - 8 + r;
+            if (r == 10 || r == 11)
+            {
+                /* Notch between bottom legs */
+                bmp_fill(fg, cx - star_hw[r], y, star_hw[r] - 1, 1);
+                bmp_fill(fg, cx + 2, y, star_hw[r] - 1, 1);
+            }
+            else if (r >= 12)
+            {
+                bmp_fill(fg, cx - 6 - (r - 12), y, MAX(1, 5 - (r - 12)), 1);
+                bmp_fill(fg, cx + 2 + (r - 12), y, MAX(1, 5 - (r - 12)), 1);
+            }
+            else
+            {
+                bmp_fill(fg, cx - star_hw[r], y, 2 * star_hw[r] + 1, 1);
+            }
+        }
+    }
 }
 
 static void mui_canon_pm_button(int x, int y, int w, int h, int plus, int acc)
 {
     bmp_fill(acc, x, y, w, h);
-    mui_round(x, y, w, h, MC_ROW_SEL);
     int cx = x + w / 2, cy = y + h / 2;
-    bmp_fill(MC_WHITE, cx - 9, cy - 2, 18, 4);
+    bmp_fill(MC_WHITE, cx - 8, cy - 1, 16, 3);
     if (plus)
-        bmp_fill(MC_WHITE, cx - 2, cy - 9, 4, 18);
+        bmp_fill(MC_WHITE, cx - 1, cy - 8, 3, 16);
 }
 
 static void mui_canon_footer_line(int color, int y, const char * msg, int maxw)
 {
     char buf[MENU_MAX_HELP_LEN + 4];
-    int fnt = FONT(FONT_MED, color, MC_BAR_BG);
+    int fnt = FONT(FONT_MED, color, MC_BLACK);
     snprintf(buf, sizeof(buf), "%s", msg);
     if (bmp_string_width(fnt, buf) > maxw + 40)
         mui_clip(buf, sizeof(buf), fnt, msg, maxw);
     if (bmp_string_width(fnt, buf) > maxw)
         fnt |= FONT_ALIGN_JUSTIFIED | FONT_TEXT_WIDTH(maxw);
-    bmp_printf(fnt, 14, y, "%s", buf);
+    bmp_printf(fnt, 16, y, "%s", buf);
 }
 
 static int mui_display_canon(struct menu * root, struct menu * submenu, struct menu * menu, struct mui_hitmap * hm)
@@ -980,16 +1083,19 @@ static int mui_display_canon(struct menu * root, struct menu * submenu, struct m
     mui_set_canon_palette(night_red);
 
     struct menu * top = get_selected_toplevel_menu();
-    int active_tc = mui_canon_tab_color(top ? top->name : menu->name);
+    int grp = mui_canon_tab_group(top ? top->name : menu->name);
+    int tab_col = MC_TAB0 + grp;
+    int sub_col = MC_SUB0 + grp;
+    int cap_col = MC_CAP0 + grp;
 
-    /* Keep choice-panel accent aligned with the active Canon category tab. */
-    bmp_set_palette_rgba(MUI_ACCENT, indexed2rgb(active_tc));
-    bmp_set_palette_rgba(MUI_SEL_VALUE, indexed2rgb(active_tc));
-    bmp_set_palette_rgba(MUI_PANEL, indexed2rgb(MC_BAR_BG));
-    bmp_set_palette_rgba(MUI_SEL, indexed2rgb(MC_ROW_SEL));
+    /* Align choice panel palette with pure-black Canon look + active tab cap color. */
+    bmp_set_palette_rgba(MUI_ACCENT, indexed2rgb(cap_col));
+    bmp_set_palette_rgba(MUI_SEL_VALUE, indexed2rgb(cap_col));
+    bmp_set_palette_rgba(MUI_PANEL, indexed2rgb(MC_BLACK));
+    bmp_set_palette_rgba(MUI_SEL, indexed2rgb(MC_ROW_BG));
     bmp_set_palette_rgba(MUI_SEL_TEXT, indexed2rgb(MC_WHITE));
     bmp_set_palette_rgba(MUI_TEXT, indexed2rgb(MC_WHITE));
-    bmp_set_palette_rgba(MUI_MUTED, indexed2rgb(MC_MUTED));
+    bmp_set_palette_rgba(MUI_MUTED, indexed2rgb(MC_ICON_OFF));
 
     /* Collect visible top-level tabs */
     struct menu * tabs[24];
@@ -1001,64 +1107,58 @@ static int mui_display_canon(struct menu * root, struct menu * submenu, struct m
         tabs[total_tabs++] = m;
     }
 
-    /* Zone 1: Top category tab bar (y = 0..45) */
-    bmp_fill(MC_BAR_BG, 0, 0, 720, 42);
+    /* Full pure-black canvas */
+    bmp_fill(MC_BLACK, 0, 0, 720, 480);
+
+    /* Zone 1: Top Category Icon Bar (y = 0..47, up to 7 tabs x 102 px) */
     int vis = MIN(total_tabs, 7);
     int win_start = (total_tabs > vis) ? COERCE(sel_idx - vis / 2, 0, total_tabs - vis) : 0;
-    if (win_start > 0)
-        mui_chev(1, 15, 5, 2, -1, MC_MUTED);
-    if (win_start + vis < total_tabs)
-        mui_chev(636, 15, 5, 2, 1, MC_MUTED);
+    hm->has_tab_prev = (win_start > 0);
+    hm->has_tab_next = (win_start + vis < total_tabs);
+    if (hm->has_tab_prev)
+    {
+        mui_chev(2, 18, 5, 2, -1, MC_ICON_OFF);
+        hm->tab_prev_r = (struct mui_rect) { 0, 0, 24, MC_TOP_H };
+    }
+    if (hm->has_tab_next)
+    {
+        mui_chev(710, 18, 5, 2, 1, MC_ICON_OFF);
+        hm->tab_next_r = (struct mui_rect) { 696, 0, 24, MC_TOP_H };
+    }
 
     hm->ntabs = 0;
     for (int i = 0; i < vis; i++)
     {
         struct menu * m = tabs[win_start + i];
-        int tx = 8 + i * 90;
-        int tc = mui_canon_tab_color(m->name);
+        int tx = 3 + i * 102;
+        int fx = (i == 0) ? 0 : tx;
+        int fw = (i == 0) ? 105 : (i == vis - 1 && win_start + vis == total_tabs) ? (720 - tx) : 102;
         int is_sel = (m == top);
-        int tbg = is_sel ? tc : MC_BAR_BG;
-        int tfg = is_sel ? MC_WHITE : MC_MUTED;
+        int bg = is_sel ? tab_col : MC_BLACK;
+        int fg = is_sel ? MC_WHITE : MC_ICON_OFF;
         if (is_sel)
-        {
-            bmp_fill(tc, tx, 4, 86, 38);
-            /* Round top corners only so the bottom merges into the accent bar */
-            bmp_fill(MC_BAR_BG, tx, 4, 3, 1);
-            bmp_fill(MC_BAR_BG, tx + 83, 4, 3, 1);
-            bmp_fill(MC_BAR_BG, tx, 5, 1, 1);
-            bmp_fill(MC_BAR_BG, tx + 85, 5, 1, 1);
-        }
-        else
-        {
-            bmp_fill(tc, tx + 22, 6, 42, 4);
-        }
+            bmp_fill(tab_col, fx, 0, fw, MC_TOP_H);
+
+        mui_canon_draw_icon(tx + 51, 17, m->name, fg, bg);
+
         char lbl[24];
-        int fnt_tab = FONT(FONT_MED, tfg, tbg);
-        mui_canon_tab_short(m->name, lbl, sizeof(lbl), fnt_tab);
-        int lw = bmp_string_width(fnt_tab, lbl);
-        int ly = is_sel ? (4 + (38 - (int)font_med.height) / 2) : (12 + (28 - (int)font_med.height) / 2);
-        bmp_printf(fnt_tab, tx + (86 - lw) / 2, ly, "%s", lbl);
+        int fnt_lbl = FONT(FONT_SMALL, fg, bg);
+        mui_canon_tab_short(m->name, lbl, sizeof(lbl), fnt_lbl);
+        int lw = bmp_string_width(fnt_lbl, lbl);
+        bmp_printf(fnt_lbl, tx + (102 - lw) / 2, 31, "%s", lbl);
+
         if (hm->ntabs < COUNT(hm->tab_m))
         {
             hm->tab_m[hm->ntabs] = m;
-            hm->ctab_r[hm->ntabs] = (struct mui_rect) { tx, 0, 88, 45 };
+            hm->ctab_r[hm->ntabs] = (struct mui_rect) { fx, 0, fw, MC_TOP_H };
             hm->ntabs++;
         }
     }
 
-    /* Full-width Canon accent bar below tabs */
-    bmp_fill(active_tc, 0, 42, 720, 4);
+    /* Full-width 4 px signature Canon accent bar (y = 48..51) */
+    bmp_fill(tab_col, 0, MC_BAR_Y, 720, 4);
 
-    /* Top-right Close/Back/Done button */
-    const char * back_lbl = edit_mode ? "Done" : submenu_level ? "Back" : "MENU";
-    bmp_fill(MC_BORDER, 644, 5, 70, 33);
-    bmp_fill(MC_BG, 646, 7, 66, 29);
-    mui_round(644, 5, 70, 33, MC_BAR_BG);
-    int fnt_bk = FONT(FONT_MED, MC_WHITE, MC_BG);
-    bmp_printf(fnt_bk, 644 + (70 - bmp_string_width(fnt_bk, back_lbl)) / 2, 5 + (33 - (int)font_med.height) / 2, "%s", back_lbl);
-    hm->back_r = (struct mui_rect) { 644, 2, 74, 40 };
-
-    /* Compute page metrics */
+    /* Compute page metrics (7 rows per page, matching EOS R8) */
     int count = get_menu_visible_count(menu);
     int pos = get_menu_selected_pos(menu);
     int total_pages = MAX(1, (count + MC_ROWS - 1) / MC_ROWS);
@@ -1067,180 +1167,192 @@ static int mui_display_canon(struct menu * root, struct menu * submenu, struct m
     int first = cur_page * MC_ROWS;
     menu->scroll_pos = first;
 
-    /* Zone 2: Sub-page bar (y = 46..81) */
-    bmp_fill(MC_BG, 0, MC_SUB_Y, 720, MC_SUB_H);
-    draw_line(0, MC_SUB_Y + MC_SUB_H - 1, 719, MC_SUB_Y + MC_SUB_H - 1, MC_BORDER);
-
-    char hdr[80], hbuf[90];
-    if (submenu)
-        snprintf(hdr, sizeof(hdr), "%s > %s", top ? top->name : "", submenu->name);
-    else
-        snprintf(hdr, sizeof(hdr), "%s", menu->name);
-    int fnt_title = FONT(FONT_MED_LARGE, MC_WHITE, MC_BG);
-    int title_h = fontspec_font(FONT_MED_LARGE)->height;
-    mui_clip(hbuf, sizeof(hbuf), fnt_title, hdr, 232);
-    bmp_printf(fnt_title, 14, MC_SUB_Y + (MC_SUB_H - 1 - title_h) / 2, "%s", hbuf);
-
-    /* Numbered page pills (up to 8 visible, centered around cur_page) */
-    int pvis = MIN(total_pages, 8);
+    /* Zone 2: Sub-page number strip (y = 52..91, pure black) */
+    int pvis = MIN(total_pages, 9);
     int pstart = (total_pages > pvis) ? COERCE(cur_page - pvis / 2, 0, total_pages - pvis) : 0;
     hm->npages = 0;
     hm->cur_page = cur_page;
     hm->total_pages = total_pages;
-    if (pstart > 0)
-        mui_chev(247, 60, 4, 2, -1, MC_MUTED);
     for (int k = 0; k < pvis; k++)
     {
         int p = pstart + k;
-        int px = 256 + k * 40;
-        int py = 51;
+        int px = k * 50;
         int is_cur = (p == cur_page);
         if (is_cur)
-        {
-            bmp_fill(active_tc, px, py, 34, 26);
-            mui_round(px, py, 34, 26, MC_BG);
-        }
-        else
-        {
-            bmp_fill(MC_BORDER, px, py, 34, 26);
-            bmp_fill(MC_BAR_BG, px + 1, py + 1, 32, 24);
-            mui_round(px, py, 34, 26, MC_BG);
-        }
+            bmp_fill(sub_col, px, MC_SUB_Y, 50, MC_SUB_H);
+
         char pstr[8];
         snprintf(pstr, sizeof(pstr), "%d", p + 1);
-        int fp = FONT(FONT_MED, is_cur ? MC_WHITE : MC_MUTED, is_cur ? active_tc : MC_BAR_BG);
-        bmp_printf(fp, px + (34 - bmp_string_width(fp, pstr)) / 2, py + (26 - (int)font_med.height) / 2, "%s", pstr);
+        int fp = FONT(FONT_MED_LARGE, is_cur ? MC_WHITE : MC_SUB_OFF, is_cur ? sub_col : MC_BLACK);
+        int ph = fontspec_font(FONT_MED_LARGE)->height;
+        bmp_printf(fp, px + (50 - bmp_string_width(fp, pstr)) / 2, MC_SUB_Y + (MC_SUB_H - ph) / 2, "%s", pstr);
         if (hm->npages < COUNT(hm->page_idx))
         {
             hm->page_idx[hm->npages] = p;
-            hm->page_r[hm->npages] = (struct mui_rect) { px - 1, 47, 36, 34 };
+            hm->page_r[hm->npages] = (struct mui_rect) { px, MC_SUB_Y, 50, MC_SUB_H + 2 };
             hm->npages++;
         }
     }
-    if (pstart + pvis < total_pages)
-        mui_chev(256 + pvis * 40 + 2, 60, 4, 2, 1, MC_MUTED);
 
-    /* Right INFO button */
-    bmp_fill(MC_BORDER, 644, 50, 70, 27);
-    bmp_fill(MC_BAR_BG, 645, 51, 68, 25);
-    mui_round(644, 50, 70, 27, MC_BG);
-    int fnt_in = FONT(FONT_MED, MC_WHITE, MC_BAR_BG);
-    bmp_printf(fnt_in, 644 + (70 - bmp_string_width(fnt_in, "INFO")) / 2, 50 + (27 - (int)font_med.height) / 2, "INFO");
-    hm->info_r = (struct mui_rect) { 644, 47, 74, 34 };
+    /* Compact submenu/tab title if room between last page slot and INFO button */
+    int title_l = pvis * 50 + 10;
+    if (title_l < 564)
+    {
+        char hdr[64], hbuf[64];
+        if (submenu)
+            snprintf(hdr, sizeof(hdr), "%s", submenu->name);
+        else
+            snprintf(hdr, sizeof(hdr), "%s", menu->name);
+        int fnt_t = FONT(FONT_MED, MC_ICON_OFF, MC_BLACK);
+        mui_clip(hbuf, sizeof(hbuf), fnt_t, hdr, 574 - title_l);
+        int tw = bmp_string_width(fnt_t, hbuf);
+        bmp_printf(fnt_t, 574 - tw, MC_SUB_Y + (MC_SUB_H - (int)font_med.height) / 2, "%s", hbuf);
+    }
 
-    /* Zone 3: Paged settings list (y = 84..419, 6 rows x 56 px) */
-    bmp_fill(MC_BG, 0, MC_SUB_Y + MC_SUB_H, 720, MC_FOOT_Y - (MC_SUB_Y + MC_SUB_H));
+    /* Discreet flat Canon soft-key touch buttons on right of sub-page strip */
+    bmp_fill(MC_BTN_BD, 582, 58, 58, 28);
+    bmp_fill(MC_ROW_BG, 583, 59, 56, 26);
+    int fnt_in = FONT(FONT_MED, MC_WHITE, MC_ROW_BG);
+    bmp_printf(fnt_in, 582 + (58 - bmp_string_width(fnt_in, "INFO")) / 2, 58 + (28 - (int)font_med.height) / 2, "INFO");
+    hm->info_r = (struct mui_rect) { 578, MC_SUB_Y, 64, MC_SUB_H };
 
+    const char * back_lbl = edit_mode ? "Done" : submenu_level ? "Back" : "MENU";
+    bmp_fill(MC_BTN_BD, 646, 58, 68, 28);
+    bmp_fill(MC_ROW_BG, 647, 59, 66, 26);
+    int fnt_bk = FONT(FONT_MED, MC_WHITE, MC_ROW_BG);
+    bmp_printf(fnt_bk, 646 + (68 - bmp_string_width(fnt_bk, back_lbl)) / 2, 58 + (28 - (int)font_med.height) / 2, "%s", back_lbl);
+    hm->back_r = (struct mui_rect) { 644, MC_SUB_Y, 76, MC_SUB_H };
+
+    /* Collect up to 7 visible entries for the current page */
+    struct menu_entry * page_e[MC_ROWS];
+    memset(page_e, 0, sizeof(page_e));
+    int skipped = 0, got = 0;
+    for (struct menu_entry * entry = menu->children; entry && got < MC_ROWS; entry = entry->next)
+    {
+        if (!is_visible(entry)) continue;
+        if (skipped < first) { skipped++; continue; }
+        page_e[got++] = entry;
+    }
+
+    /* Zone 3: Signature Canon 7-row list box (y = 104..439, 7 x 48 px) */
     static struct menu_display_info info;
     char help1[MENU_MAX_HELP_LEN] = "";
-    char help2[MENU_MAX_HELP_LEN] = "";
     char warning[MENU_MAX_WARNING_LEN] = "";
     int warning_level = MENU_WARN_NONE;
     int sel_row_y = -1;
     struct menu_entry * sel_entry = 0;
 
-    int skipped = 0, drawn = 0;
     hm->nrows = 0;
-    for (struct menu_entry * entry = menu->children; entry && drawn < MC_ROWS; entry = entry->next)
+    for (int r = 0; r < MC_ROWS; r++)
     {
-        if (!is_visible(entry)) continue;
-        if (skipped < first) { skipped++; continue; }
+        int ry = MC_LIST_Y + r * MC_ROW_H;
+        bmp_fill(MC_ROW_DIV, 0, ry + 46, 720, 2);
 
-        int ry = MC_LIST_Y + drawn * MC_ROW_H;
+        struct menu_entry * entry = page_e[r];
+        if (!entry)
+        {
+            /* Keep Canon's symmetrical 7-row #1E1E1E block */
+            bmp_fill(MC_ROW_BG, 0, ry, 720, 46);
+            continue;
+        }
+
         int cd = mui_entry_info(menu, entry, &info, 0, ry);
         if (cd == CUSTOM_DRAW_DO_NOT_DRAW)
             menu_redraw_cancel = 1;
 
         int sel = entry->selected;
         int bad = info.warning_level == MENU_WARN_NOT_WORKING;
-        int row_bg = sel ? MC_ROW_SEL : MC_BG;
+        int row_bg = sel ? MC_BLACK : MC_ROW_BG;
         int flags = 0;
 
         if (sel)
         {
-            bmp_fill(MC_ROW_SEL, 12, ry + 2, 696, 50);
-            bmp_fill(active_tc, 12, ry + 2, 696, 2);
-            bmp_fill(active_tc, 12, ry + 50, 696, 2);
-            bmp_fill(active_tc, 12, ry + 2, 2, 50);
-            bmp_fill(active_tc, 706, ry + 2, 2, 50);
-            bmp_fill(active_tc, 12, ry + 2, 5, 50);
+            /* Exact EOS R8 selected row: 36 px bold end-caps + 3 px top/bottom frame + pure black interior */
+            bmp_fill(cap_col, 0, ry, 36, 46);
+            bmp_fill(cap_col, 684, ry, 36, 46);
+            bmp_fill(cap_col, 36, ry, 648, 3);
+            bmp_fill(cap_col, 36, ry + 43, 648, 3);
+            bmp_fill(MC_BLACK, 36, ry + 3, 648, 40);
             sel_entry = entry;
             sel_row_y = ry;
-            mui_footer_info(entry, &info, help1, help2, warning, &warning_level);
+            char dummy_h2[MENU_MAX_HELP_LEN];
+            mui_footer_info(entry, &info, help1, dummy_h2, warning, &warning_level);
         }
         else
         {
-            draw_line(16, ry + 53, 703, ry + 53, MC_BORDER);
+            bmp_fill(MC_ROW_BG, 0, ry, 720, 46);
         }
 
         int has_sub = entry->children || entry->icon_type == IT_SUBMENU;
-        int right_edge = has_sub ? 654 : 696;
         if (has_sub)
         {
-            draw_line(660, ry + 12, 660, ry + 42, sel ? active_tc : MC_BORDER);
-            mui_chev(678, ry + 19, 8, 2, 1, sel ? MC_WHITE : MC_MUTED);
+            mui_chev(697, ry + 16, 7, 2, 1, sel ? MC_WHITE : MC_ICON_OFF);
             flags |= 2;
         }
 
         int editing = sel && edit_mode;
         int offish = mui_offish(entry);
-        int is_switch = IS_BOOL(entry) && offish && entry->icon_type != IT_DICE && entry->icon_type != IT_ACTION;
+        int is_bool = IS_BOOL(entry) && offish && entry->icon_type != IT_DICE && entry->icon_type != IT_ACTION;
 
-        int name_fg = bad ? MUI_DIM : MC_WHITE;
-        int fnt_n = FONT(FONT_MED_LARGE, name_fg, row_bg);
-        int nh = fontspec_font(FONT_MED_LARGE)->height;
-        int ny = ry + 2 + (50 - nh) / 2;
-
-        char val[MENU_MAX_VALUE_LEN + MENU_MAX_RINFO_LEN + 4];
+        char val[MENU_MAX_VALUE_LEN + MENU_MAX_RINFO_LEN + 8];
         snprintf(val, sizeof(val), "%s", info.value);
+        if (!val[0] && is_bool)
+            snprintf(val, sizeof(val), "%s", info.enabled ? "ON" : "OFF");
         if (info.rinfo[0])
             STR_APPEND(val, "%s%s", val[0] ? "  " : "", info.rinfo);
 
+        int right_edge = 668;
         int val_w_used = 0;
         if (editing && !CAN_HAVE_PICKBOX(entry))
         {
-            int bw = 48, bh = 38;
+            int bw = 38, bh = 32;
             hm->pm = 1;
-            hm->minus = (struct mui_rect) { right_edge - 2 * bw - 8, ry + 8, bw, bh };
-            hm->plus  = (struct mui_rect) { right_edge - bw, ry + 8, bw, bh };
-            mui_canon_pm_button(hm->minus.x, hm->minus.y, bw, bh, 0, active_tc);
-            mui_canon_pm_button(hm->plus.x, hm->plus.y, bw, bh, 1, active_tc);
-            val_w_used = 2 * bw + 18;
-        }
-        else if (is_switch)
-        {
-            mui_canon_switch(right_edge - 52, ry + 13, info.enabled, bad, active_tc);
-            val_w_used = 64;
-            flags |= 1;
+            hm->minus = (struct mui_rect) { right_edge - 2 * bw - 4, ry + 7, bw, bh };
+            hm->plus  = (struct mui_rect) { right_edge - bw, ry + 7, bw, bh };
+            mui_canon_pm_button(hm->minus.x, hm->minus.y, bw, bh, 0, cap_col);
+            mui_canon_pm_button(hm->plus.x, hm->plus.y, bw, bh, 1, cap_col);
+            val_w_used = 2 * bw + 14;
         }
 
-        if ((!is_switch && val[0]) || (editing && !CAN_HAVE_PICKBOX(entry)))
+        if (val[0] || (editing && !CAN_HAVE_PICKBOX(entry)))
         {
             char vbuf[MENU_MAX_VALUE_LEN + 16];
-            int max_vw = (editing && !CAN_HAVE_PICKBOX(entry)) ? 180 : 260;
-            int vfg = bad ? MUI_DIM : (info.enabled || !offish || editing) ? active_tc : MC_MUTED;
-            int fnt_v = FONT(FONT_MED_LARGE, vfg, row_bg);
+            int vfont_id = FONT_LARGE;
+            int vfg = bad ? MC_ICON_OFF : (info.enabled || !offish || sel || editing) ? MC_WHITE : MC_SUB_OFF;
+            int fnt_v = FONT(vfont_id, vfg, row_bg);
+            int max_vw = (editing && !CAN_HAVE_PICKBOX(entry)) ? 180 : 250;
+            if (bmp_string_width(fnt_v, val) > max_vw)
+            {
+                vfont_id = FONT_MED_LARGE;
+                fnt_v = FONT(vfont_id, vfg, row_bg);
+            }
             mui_clip(vbuf, sizeof(vbuf), fnt_v, val, max_vw);
             int vw = bmp_string_width(fnt_v, vbuf);
+            int vh = fontspec_font(vfont_id)->height;
+            int vy = ry + (46 - vh) / 2;
             if (editing && !CAN_HAVE_PICKBOX(entry))
             {
-                int px = right_edge - val_w_used - vw - 16;
-                bmp_fill(active_tc, px, ny - 2, vw + 16, nh + 4);
-                int fe = FONT(FONT_MED_LARGE, MC_WHITE, active_tc);
-                bmp_printf(fe, px + 8, ny, "%s", vbuf);
-                val_w_used += vw + 26;
+                int px = right_edge - val_w_used - vw - 14;
+                bmp_fill(cap_col, px, vy - 2, vw + 14, vh + 4);
+                int fe = FONT(vfont_id, MC_WHITE, cap_col);
+                bmp_printf(fe, px + 7, vy, "%s", vbuf);
+                val_w_used += vw + 24;
             }
-            else if (!is_switch)
+            else
             {
-                bmp_printf(fnt_v, right_edge - vw, ny, "%s", vbuf);
+                bmp_printf(fnt_v, right_edge - vw, vy, "%s", vbuf);
                 val_w_used = vw + 16;
             }
         }
 
+        /* Left label in crisp FONT_LARGE, vertically centered in 46 px row */
+        int nfg = bad ? MC_ICON_OFF : MC_WHITE;
+        int fnt_n = FONT(FONT_LARGE, nfg, row_bg);
+        int nh = fontspec_font(FONT_LARGE)->height;
         char nbuf[MENU_MAX_NAME_LEN + 8];
-        int max_nw = MAX(80, right_edge - val_w_used - 26);
+        int max_nw = MAX(80, right_edge - val_w_used - 50);
         mui_clip(nbuf, sizeof(nbuf), fnt_n, info.name, max_nw);
-        bmp_printf(fnt_n, 26, ny, "%s", nbuf);
+        bmp_printf(fnt_n, 50, ry + (46 - nh) / 2, "%s", nbuf);
 
         if (hm->nrows < COUNT(hm->row_e))
         {
@@ -1249,36 +1361,22 @@ static int mui_display_canon(struct menu * root, struct menu * submenu, struct m
             hm->row_flags[hm->nrows] = flags;
             hm->nrows++;
         }
-        drawn++;
     }
 
-    if (!drawn)
+    if (!got)
     {
-        int fnt = FONT(FONT_MED_LARGE, MC_MUTED, MC_BG);
-        bmp_printf(fnt, 26, MC_LIST_Y + 14, "%s", "(empty)");
+        int fnt = FONT(FONT_LARGE, MC_ICON_OFF, MC_ROW_BG);
+        bmp_printf(fnt, 50, MC_LIST_Y + (46 - (int)fontspec_font(FONT_LARGE)->height) / 2, "%s", "(empty)");
     }
 
-    /* Zone 4: Canon footer bar (y = 422..479) */
-    bmp_fill(MC_BAR_BG, 0, MC_FOOT_Y, 720, 480 - MC_FOOT_Y);
-    draw_line(0, MC_FOOT_Y, 719, MC_FOOT_Y, MC_BORDER);
-
+    /* Zone 4: Pure-black single-line help strip (y = 440..479) */
+    bmp_fill(MC_BLACK, 0, MC_FOOT_Y, 720, 480 - MC_FOOT_Y);
     if (sel_entry)
     {
         if (warning[0])
-            mui_canon_footer_line(warning_level == MENU_WARN_INFO ? active_tc : MUI_WARN, MC_FOOT_Y + 5, warning, 692);
+            mui_canon_footer_line(warning_level == MENU_WARN_INFO ? cap_col : MUI_WARN, MC_FOOT_Y + 9, warning, 688);
         else if (help1[0])
-            mui_canon_footer_line(MC_WHITE, MC_FOOT_Y + 5, help1, 692);
-
-        int y2 = MC_FOOT_Y + 5 + font_med.height + 3;
-        char pg[24];
-        snprintf(pg, sizeof(pg), "Page %d/%d", cur_page + 1, total_pages);
-        int fp = FONT(FONT_MED, MC_MUTED, MC_BAR_BG);
-        int pgw = bmp_string_width(fp, pg);
-        if (help2[0] && !audio_meters_are_drawn())
-            mui_canon_footer_line(MC_MUTED, y2, help2, 692 - pgw - 14);
-        else
-            mui_canon_footer_line(MC_MUTED, y2, "SET Select   INFO Help   MENU Close", 692 - pgw - 14);
-        bmp_printf(fp, 706 - pgw, y2, "%s", pg);
+            mui_canon_footer_line(MC_SUB_OFF, MC_FOOT_Y + 9, help1, 688);
 
         if (edit_mode && CAN_HAVE_PICKBOX(sel_entry))
             mui_draw_choices(sel_entry, sel_row_y, hm);
@@ -1291,11 +1389,11 @@ static int mui_display_canon(struct menu * root, struct menu * submenu, struct m
         mui_boot_state = 2;
     }
     hm->canon = 1;
-    hm->row_x0 = 12;
-    hm->row_x1 = 708;
+    hm->row_x0 = 0;
+    hm->row_x1 = 720;
     hm->row_h = MC_ROW_H;
-    hm->sw_hit_x = 590;
-    hm->sub_x = 660;
+    hm->sw_hit_x = 720;
+    hm->sub_x = 680;
     hm->valid = 1;
     mui_hm = *hm;
     mui_last_frame = 1;
@@ -1624,6 +1722,8 @@ static struct mui_hit mui_hit_test(int x, int y)
             if (mui_in(m, x, y)) { hit.kind = MH_MINUS; return hit; }
             if (mui_in(p, x, y)) { hit.kind = MH_PLUS; return hit; }
         }
+        if (h->has_tab_prev && mui_in(h->tab_prev_r, x, y)) { hit.kind = MH_TAB_PREV; return hit; }
+        if (h->has_tab_next && mui_in(h->tab_next_r, x, y)) { hit.kind = MH_TAB_NEXT; return hit; }
         for (int i = 0; i < h->ntabs; i++)
         {
             if (mui_in(h->ctab_r[i], x, y))
@@ -1700,6 +1800,8 @@ static struct mui_hit mui_hit_test(int x, int y)
 
     if (x < MUI_SB_W)
     {
+        if (h->has_tab_prev && mui_in(h->tab_prev_r, x, y)) { hit.kind = MH_TAB_PREV; return hit; }
+        if (h->has_tab_next && mui_in(h->tab_next_r, x, y)) { hit.kind = MH_TAB_NEXT; return hit; }
         for (int i = 0; i < h->ntabs; i++)
         {
             if (y >= h->tab_y[i] && y < h->tab_y[i] + h->tab_h)
@@ -2166,10 +2268,12 @@ static void mui_touch_act(struct mui_hit hit)
     struct menu * menu = get_current_menu_or_submenu();
     switch (hit.kind)
     {
-        case MH_BACK:   mui_key(BGMT_MENU); break;
-        case MH_INFO:   mui_key(BGMT_INFO); break;
-        case MH_TAB:    mui_goto_tab(hit.p); break;
-        case MH_PAGE:   if (!edit_mode) mui_goto_page(menu, hit.v); break;
+        case MH_BACK:     mui_key(BGMT_MENU); break;
+        case MH_INFO:     mui_key(BGMT_INFO); break;
+        case MH_TAB:      mui_goto_tab(hit.p); break;
+        case MH_TAB_PREV: submenu_level = 0; edit_mode = 0; menu_move(get_selected_toplevel_menu(), -1); menu_redraw_full(); break;
+        case MH_TAB_NEXT: submenu_level = 0; edit_mode = 0; menu_move(get_selected_toplevel_menu(), 1); menu_redraw_full(); break;
+        case MH_PAGE:     if (!edit_mode) mui_goto_page(menu, hit.v); break;
         case MH_ROW:
         case MH_SWITCH:
         case MH_SUB:
