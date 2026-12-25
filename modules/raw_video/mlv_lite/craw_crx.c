@@ -16,8 +16,8 @@
  *
  * Descriptor (22 words): 0 type, 1 width, 2 height, 5 bit depth OF THE SOURCE DATA,
  * 6/7 source IBus address, 8 source pitch in pixels, the rest 0. Type 0 is the
- * plain lossless profile (encoder id 0). It takes any depth >= 8 (0xE088F5C4);
- * only the lossy C-RAW profile insists on 14 bits (0xE088F5A2). The encoder
+ * plain lossless profile (encoder id 0). Types 0 and 13 take any depth >= 8 (0xE088F556);
+ * only the movie types 0x12 and 0x13 insist on 14 bits (0xE088F596). The encoder
  * computes its read pitch as line * depth / 8, so word 5 must be the depth the
  * sensor data is really packed with.
  */
@@ -43,11 +43,38 @@
 #define ALG_FN_HDR          0xE0A2D656u
 #define ALG_FN_RING         0xE0A2D59Cu
 #define ALG_FN_FREE         0xE0A2D6A2u
-#define ALG_INIT_FLAG_OFS   0x1A8u          /* + 4 * encoder id; id 0 for type 0 */
+#define ALG_INIT_FLAG_OFS   0x1A8u          /* + 4 * encoder id */
+
+/* Canon keeps the CMP1 main header of each encoder id (u32 address, u32 size) and builds
+ * a new one only while the size is 0 (0xE0881514). Only a change of the encoder mode
+ * clears it (0xE088279E), not the init flag. So without this, a clip gets the header of
+ * the last clip, with its size in pixels, and Canon's lossless photos would get ours. */
+#define ALG_HEADER_SIZE_OFS 0x2C4u          /* + 8 * encoder id */
+
+/* Word 0 of the descriptor and the encoder id that Canon derives from it (0xE088263A).
+ * Both are below 0x10, so algsmgr stays in its still mode (0xE088279E) and uses the
+ * same StartDEncode. The R6 records its .CRM movies with codec 13 as well. */
+#define CODEC_LOSSLESS      0
+#define ENCODER_LOSSLESS    0
+#define CODEC_LOSSY         13
+#define ENCODER_LOSSY       22
 
 #define CRX_DESC_WORDS      22
 #define CRX_MAX_CHUNK       (64u * 1024u * 1024u)
-#define CRX_MAX_RING        64
+#define CRX_MAX_RING        128             /* sanity limit, with unused entries */
+
+/* The encoders share a 128 KB workspace (*0x2BEC4). Every init takes a piece of it and
+ * never checks the end (0xE088F1E6); only a change of the encoder mode empties it
+ * (0xE088D498). One clip takes 2880 bytes lossless and 12416 lossy, so without giving
+ * it back the 10th lossy clip after power-on would write past the end. */
+#define ENC_DRIVER          0x0002BEC4u
+#define DRV_BASE            0x08u
+#define DRV_BYTES           0x0Cu
+#define DRV_MODE            0x10u
+#define DRV_CURSOR          0x14u
+#define ENC_WORKSPACE       0x20000u
+#define ENC_MODE_STILL      0x1001u
+#define ENC_WORK_RESERVE    0x9000u         /* our init and one of Canon's, two tiles each */
 
 /* FreeEncBuffer is confirmed within 3 ms on the camera */
 #define CRX_FREE_TIMEOUT_MS 200
@@ -75,14 +102,19 @@ static int      crx_issued;                 /* our first job was queued: the ini
 static int      crx_free_pending;
 static uint32_t crx_flag_addr;
 static uint32_t crx_flag_old;
-static int      crx_w, crx_h, crx_bpp, crx_line_px;
+static uint32_t crx_header_addr;            /* size of the main header that Canon keeps */
+static uint32_t crx_header_old;
+static uint32_t crx_work_old, crx_work_new; /* workspace cursor before and after our init */
+static int      crx_w, crx_h, crx_bpp, crx_line_px, crx_lossy;
 
 static const char *crx_error = "none";
+static char crx_error_text[48];             /* for reasons with numbers */
 
 static struct
 {
     int ok, ms_max, ms_sum;                 /* times without the first, slow one */
     int free_timeouts, orphans, orphans_lost;
+    int work_clip, work_left;               /* encoder workspace: taken by the clip, left after it */
 } crx_stat;
 
 const char *craw_crx_error(void)
@@ -165,6 +197,28 @@ void craw_crx_release(void)
     if (h) crx_free(h);
 }
 
+/* ---- encoder workspace --------------------------------------------------- */
+
+/* The end of the used part, or 0 if the workspace does not look as expected. */
+static uint32_t crx_work_cursor(uint32_t *end)
+{
+    uint32_t drv = RD32(ENC_DRIVER);
+    if (!drv || (drv & 3)) return 0;
+    uint32_t base = RD32(drv + DRV_BASE), cursor = RD32(drv + DRV_CURSOR);
+    if (RD32(drv + DRV_BYTES) != ENC_WORKSPACE || RD32(drv + DRV_MODE) != ENC_MODE_STILL ||
+        cursor < base || cursor > base + ENC_WORKSPACE) return 0;
+    if (end) *end = base + ENC_WORKSPACE;
+    return cursor;
+}
+
+/* Gives our piece back, if nothing was set up after it. The encoder must be idle. */
+static void crx_work_restore(void)
+{
+    if (crx_work_old && crx_work_new > crx_work_old && crx_work_cursor(0) == crx_work_new)
+        RD32(RD32(ENC_DRIVER) + DRV_CURSOR) = crx_work_old;
+    crx_work_old = crx_work_new = 0;
+}
+
 /* ---- start / stop -------------------------------------------------------- */
 
 static void crx_drain(struct semaphore *sem)
@@ -172,12 +226,13 @@ static void crx_drain(struct semaphore *sem)
     for (int i = 0; i < 16 && take_semaphore_now(sem) == 0; i++) { }
 }
 
-int craw_crx_start(int w, int h, int bpp, int line_px)
+int craw_crx_start(int w, int h, int bpp, int line_px, int lossy)
 {
     if (crx_started) craw_crx_stop();
     memset(&crx_stat, 0, sizeof(crx_stat));
 
-    if (w <= 0 || h <= 0 || line_px < w || (w & 1) || (h & 1) || bpp < 10 || bpp > 14)
+    if (w <= 0 || h <= 0 || line_px < w || (w & 1) || (h & 1) ||
+        bpp < 10 || bpp > 14 || (lossy && bpp != 12))
     {
         crx_error = "bad geometry";
         return -1;
@@ -191,11 +246,23 @@ int craw_crx_start(int w, int h, int bpp, int line_px)
     }
 
     /* the flag must look like a boolean, else we have the wrong address */
-    uint32_t flag_addr = mgr + ALG_INIT_FLAG_OFS;
+    uint32_t id = lossy ? ENCODER_LOSSY : ENCODER_LOSSLESS;
+    uint32_t flag_addr = mgr + ALG_INIT_FLAG_OFS + 4 * id;
     uint32_t flag = RD32(flag_addr);
-    if (flag > 1)
+    uint32_t header_addr = mgr + ALG_HEADER_SIZE_OFS + 8 * id;
+    uint32_t header_size = RD32(header_addr);
+    if (flag > 1 || header_size > CRAW_CRX_MAX_CMP1)
     {
         crx_error = "unexpected init flag";
+        return -1;
+    }
+
+    uint32_t work_end = 0;
+    crx_work_new = 0;
+    crx_work_old = crx_work_cursor(&work_end);
+    if (crx_work_old && work_end - crx_work_old < ENC_WORK_RESERVE)
+    {
+        crx_error = "encoder memory used up, restart the camera";
         return -1;
     }
 
@@ -213,6 +280,7 @@ int craw_crx_start(int w, int h, int bpp, int line_px)
     crx_h = h;
     crx_bpp = bpp;
     crx_line_px = line_px;
+    crx_lossy = lossy;
     crx_handle = 0;
     crx_free_pending = 0;
     crx_issued = 0;
@@ -220,7 +288,10 @@ int craw_crx_start(int w, int h, int bpp, int line_px)
 
     crx_flag_addr = flag_addr;
     crx_flag_old  = flag;
+    crx_header_addr = header_addr;
+    crx_header_old  = header_size;
     RD32(flag_addr) = 0;
+    RD32(header_addr) = 0;
     crx_started = 1;
     return 0;
 }
@@ -236,13 +307,16 @@ void craw_crx_stop(void)
         /* let a late job finish, then free what it left behind */
         msleep(100);
         crx_free_orphans();
-        crx_wait_free();
+        int idle = crx_wait_free();
         /* the encoder is configured for our frames: make Canon set it up again */
         RD32(crx_flag_addr) = 0;
+        RD32(crx_header_addr) = 0;
+        if (idle) crx_work_restore();
     }
     else
     {
         RD32(crx_flag_addr) = crx_flag_old;
+        RD32(crx_header_addr) = crx_header_old;
     }
 }
 
@@ -280,7 +354,8 @@ static int crx_read_result(struct craw_crx_frame *out)
 
     if (!hs || hs > CRAW_CRX_MAX_CMP1 || !n || n > CRX_MAX_RING || !addrs || !sizes)
     {
-        crx_error = "empty result";
+        snprintf(crx_error_text, sizeof(crx_error_text), "bad result, header %d, list %d", hs, n);
+        crx_error = crx_error_text;
         return 0;
     }
 
@@ -293,7 +368,8 @@ static int crx_read_result(struct craw_crx_frame *out)
         if (!sizes[i]) continue;            /* unused ring entry */
         if (out->n == CRAW_CRX_MAX_CHUNKS || sizes[i] > CRX_MAX_CHUNK)
         {
-            crx_error = "too much data";
+            snprintf(crx_error_text, sizeof(crx_error_text), "piece %d of %d has %d bytes", i, n, sizes[i]);
+            crx_error = crx_error_text;
             return 0;
         }
         out->chunk_ibus[out->n] = crx_to_ibus(addrs[i]);
@@ -307,6 +383,7 @@ static int crx_read_result(struct craw_crx_frame *out)
         crx_error = "bad result address";
         return 0;
     }
+
     return 1;
 }
 
@@ -335,6 +412,7 @@ int craw_crx_encode(uint64_t src_ibus, struct craw_crx_frame *out, int timeout_m
 
     uint32_t desc[CRX_DESC_WORDS];
     memset(desc, 0, sizeof(desc));
+    desc[0] = crx_lossy ? CODEC_LOSSY : CODEC_LOSSLESS;
     desc[1] = crx_w;
     desc[2] = crx_h;
     desc[5] = crx_bpp;
@@ -360,12 +438,20 @@ int craw_crx_encode(uint64_t src_ibus, struct craw_crx_frame *out, int timeout_m
     if (!crx_handle)
     {
         /* Do not reset algsmgr's ring here: it also holds Canon's own buffers,
-         * and doing so froze the camera. */
+         * and doing so froze the camera. The job may still run: keep its workspace. */
+        crx_work_new = crx_work_old = 0;
         crx_error = "encoder timeout";
         return CRAW_CRX_DEAD;
     }
 
     int ms = get_ms_clock() - t0;
+    if (!crx_work_new)
+    {
+        uint32_t end = 0;
+        crx_work_new = crx_work_cursor(&end);
+        crx_stat.work_clip = crx_work_new - crx_work_old;
+        crx_stat.work_left = end - crx_work_new;
+    }
 
     if (!crx_read_result(out))
     {
@@ -388,7 +474,7 @@ static uint32_t be32(const uint8_t *p)
 
 int craw_crx_check_cmp1(const uint8_t *cmp1, uint32_t hs)
 {
-    return hs >= 28 && cmp1[0] == 0xFF && cmp1[1] == 0x00 &&
+    return hs >= 28 && cmp1[0] == 0xFF && cmp1[1] == (crx_lossy ? 0x10 : 0x00) &&
            be32(cmp1 + 8) == (uint32_t)crx_w && be32(cmp1 + 12) == (uint32_t)crx_h &&
            cmp1[24] == crx_bpp;
 }
@@ -406,8 +492,10 @@ void craw_crx_pack_header(const struct craw_crx_frame *f, uint32_t *dst)
 
 int craw_crx_report(char *buf, int size)
 {
-    int len = snprintf(buf, size, "encode avg %d max %d; encoder buffers: not freed %d, late %d, lost %d\n",
+    int len = snprintf(buf, size, "encode avg %d max %d; encoder buffers: not freed %d, late %d, lost %d; "
+                       "workspace: clip %d, left %d\n",
                        crx_stat.ms_sum / MAX(crx_stat.ok - 1, 1), crx_stat.ms_max,
-                       crx_stat.free_timeouts, crx_stat.orphans, crx_stat.orphans_lost);
+                       crx_stat.free_timeouts, crx_stat.orphans, crx_stat.orphans_lost,
+                       crx_stat.work_clip, crx_stat.work_left);
     return MIN(len, size - 1);
 }

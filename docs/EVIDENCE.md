@@ -20,7 +20,7 @@ The files in `docs/` (images/GIF/MP4) were generated from the recordings in §2 
 
 ## 2. Source recordings on the card (`DCIM/100CANON/`)
 
-All are **HEVC 10-bit 4:2:2** (`codec_name=hevc`, `profile=Rext`, `pix_fmt=yuv422p10le`), 50 fps.
+The clips in this table are **HEVC 10-bit 4:2:2** (`codec_name=hevc`, `profile=Rext`, `pix_fmt=yuv422p10le`), 50 fps except `MVI_7696`.
 
 | File | Mode | Video | Frames / duration | Bitrate | Size (bytes) | mtime (2026-12-14) | SHA-256 |
 |---|---|---|---|---|---|---|---|
@@ -30,6 +30,10 @@ All are **HEVC 10-bit 4:2:2** (`codec_name=hevc`, `profile=Rext`, `pix_fmt=yuv42
 | `MVI_7701.MP4` | Open Gate 4K 10-bit 50p | 3840×2560 | 5136 / 102.72 s | 323.4 Mbit/s | 4 156 601 412 | 23:35 | `9c9773c5c84433db7922410deba103a8021bc4aa4c13874bc17e9eda06df90c9` |
 | `MVI_7702.MP4` | Open Gate 4K 10-bit 50p | 3840×2560 | 1426 / 28.52 s | 323.6 Mbit/s | 1 155 322 656 | 23:35 | `8e4e58a0b690cf5cc6688f219dff2c8946317f615e24b87cb8467434bc725de1` |
 | `MVI_7703.MP4` | **stock** Canon 4K 50p 10-bit (no Open Gate) | 3840×2160 | 400 / 8.00 s | 324.8 Mbit/s | 325 644 200 | 23:46 | `1be943397c580c6d42fec7e637877721663c8bf045b18b6ce25bb64e8934254f` |
+
+The 8-bit Open Gate clip shown in the README is `MVI_7734.MP4` (2026-12-15): H.264 High, `yuvj420p`, 3840×2560,
+50 fps, 658 frames / 13.16 s, 221.7 Mbit/s, 365 744 560 bytes,
+SHA-256 `d5a4e299feaa252a9477254c3891cf7f16e1f838b8f647cfe9dfdb441f77b67a`.
 
 Commands used to read the metadata:
 
@@ -75,26 +79,16 @@ Memory layout and known issues: [OPEN_GATE.md](OPEN_GATE.md).
 
 | File | Derived from | What it is | SHA-256 |
 |---|---|---|---|
-| `img/craw_1080p_ob_strip.jpg` | `M13-2346.MLV` frame 2 (decoded, 1920×1080) | shows the left optical-black strip (154 columns) | `f2a9d30b1e0df33c70b1a72d895c819acd22272234d68b37754cee750de02e39` |
-| `img/craw_1080p_cropped.jpg` | same frame, columns 154..1920 | after `craw.skip_x = 154` | `eba9c8bdc0cbf8e1fbc7c866f64bc57276021f1ddde39b552f668767a34267a5` |
-| `craw_1080p_6s.mp4` | C-RAW 1080p 149-frame preview (decoded `.MLV`) | 960×540 H.264, 25 fps, 149 frames | `8862bf128950c4350a84d53c7157d0b8996ac8760a41af8b22f2778c81656b23` |
-| `craw_1080p_6s.gif` | same, fps=6, 360 px | inline preview | `1e5c2072739c829dc7d369ba5fa2fc47bc2d3b6c6ef9299ba06417ff4bec1baf` |
+| `img/crm_6k_lantern.jpg` | `M24-1750.CRM` frame 129 | 6016×3400, +3 EV, scaled to 2400 px, recording data added below | `000e465f3866f242e91be48e32af238c27785de56c51de4fb0e600c09f8a0bf9` |
+| `img/crm_6k_tree.jpg` | `M24-1752.CRM` frame 0 | columns 0-3776, rows 1000-3130, +3.6 EV, scaled to 2400 px | `df03bc347d632469297dfa165d00d8a73bf6c9fb1d36f195e0d044c9f9ef58f2` |
+| `img/og_4k50_3x2.jpg` | `MVI_7734.MP4` at 8.0 s | 3840×2560 scaled to 2400 px, recording data added below | `426d50ae75459de68ea60526ca23afd3d5b375a19eaa330d8ab5ee0708056037` |
+| `img/og_4k50_preview.mp4` | `MVI_7734.MP4`, 7-13 s | 960×640, 50p, H.264, no sound | `79d8f7bae7aabbe4585b4e55bd3e696703b42cd5f95817618c7a07266341d156` |
 
 The 1080p C-RAW clip is `M13-2346.MLV` on the card (1920×1080, CRXV, 14-bit, 149 frames); the
 6K C-RAW clip used in the status doc is `M13-2344.MLV` (6016×3400, 11 frames,
 `sha256 69ec9c1bf48ab1aad88d3d51824fc1c9378a29e4e52e28656fb110b6c517991e`).
 
 ## 5. Reproduce
-
-```bash
-# C-RAW frame + OB crop (decode the MLV with analysis/craw_hw/M13-2346_dng/crxdec.cpp first)
-ffmpeg -ss 2 -i M13-2346_preview.mp4 -frames:v 1 -pix_fmt rgb24 craw_full.png
-python3 - <<'PY'
-from PIL import Image
-im = Image.open("craw_full.png"); w, h = im.size
-im.crop((154, 0, w, h)).save("craw_1080p_cropped.jpg", quality=88)
-PY
-```
 
 On the camera: `Open Gate ▸ Enable OG 50/60p 10-bit` (cold boot first), 4K 50p, HEVC 10-bit +
 C-Log3, REC; `Open Gate ▸ Enable Open Gate 50/60p` for 8-bit H.264.

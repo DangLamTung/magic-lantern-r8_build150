@@ -1,60 +1,19 @@
-/** gyroprb — LSM6DSR gyro/accelerometer probe for Canon EOS R8 1.5.0
+/** gyroprb: gyro and accelerometer log for Gyroflow, EOS R8 1.5.0. See docs/GYRO.md.
  *
- * Read-only sensor probe + optional trigger of Canon's hidden GyroRec CSV logger.
+ * Between "start" and "stop" an HPTimer interrupt reads the IMU block (0xD9005000) every
+ * 125 us and keeps the samples that changed in RAM. A task writes them to the card. What is
+ * needed to align them with the video comes from hooks on Canon's own functions:
  *
- * Sensor data (shared IS block, 0xD9005000):
- *   accel  X/Y/Z : 0xD90050AE / B0 / B2   (int16, raw LSM6DSR)
- *   gyro   Pitch : 0xD9005044             (int32, clamped to int16 by Canon getter)
- *          Yaw   : 0xD9005048
- *          Roll  : 0xD900504C
- *   Getters: GetAccelDataX/Y/Z 0xE0475ADF/E7/EF
- *            GetGyroDataPitch/Yaw/Roll 0xE0475F43/57/6B -> 0xE04FB488/49A/4AC
- *   (0xE04C5216 clamps the int32 to [-32767,32767]; raw LSM6DSR is int16 anyway.)
+ *   SensorDriverState transitions (*0x16030)   (5,9) start and (5,10) end of the readout timer
+ *   EISSyncTimer0/1, their caller 0xE0A3A1A4   once per frame, with Canon's frame counter
+ *   MP4W_AppendTimeCode, MVR_TimeCodeCountCBR  timecode of each recorded frame
  *
- * Canon's own logger (ISManager command table 0xE2319C00):
- *   StartGyroRec     0xE0476C0D  (RAM)
- *   StartGyroCardRec 0xE0476C41  (CSV to B:/GyroRec_<n>.csv)
- *   payload = { mode(1=Gyro,2=Accel), dumpnum, freqdiv(default 2), sh_flag }
- *   CSV headers: Num,Pitch,Yaw,Roll,SH1,SH2 | Num,X,Y,Z,SH1,SH2
- *   The call is EXPERIMENTAL and must be tested on the body; it auto-stops after
- *   dumpnum samples. Run from LiveView; file appears on the SD card as
- *   GyroRec_<n>.csv (canonical path B:/GyroRec_%ld.csv).
+ * After "stop", sync_compute_anchor() checks all of it. Only if every check passes (4K25, one
+ * REC, real readout, known exposure) MVI_xxxx.GCSV is written with t = 0 at frame 0. In all
+ * other cases MVI_xxxx_RAW.GCSV is kept, and the reason goes to ML/LOGS/MVI_xxxx.SYNC.
  *
- * The probe writes:
- *   ML/LOGS/GYRO_PROBE.CSV  us,gx,gy,gz,ax,ay,az,axr,ayr,azr  (raw counts)
- *       gx = Pitch (+0x44), gy = Yaw (+0x48), gz = Roll (+0x4C)
- *       ax/ay/az = +0xAE/B0/B2, axr/ayr/azr = AccelRaw +0xB4/B6/B8
- *   ML/LOGS/GYRO_PROBE.LOG  summary + change-rate analysis
- *   ML/LOGS/ISBLK.BIN       0xD9005000..+0x600 raw snapshot
- *
- * Sync mode (menu: Sync start/stop) — for Gyroflow ms-level alignment:
- *   - BEST source: minimal SensorDriverState spy (global *0x16030 -> state_object;
- *     events (5,9)=srdvLvCvobVD [readout start] and (5,10)=readout done, measured
- *     13.9 ms at 24/25/30p, 12.2 ms at 50/60p, 3.1 ms at 120p, 2.6 ms at 180p).
- *     Runs in INT-10h; only raw timer + ring, then calls the original transition;
- *     no cli/sti, no FIO, no vsync_func().  Logged as SENS,<t>,<old>,<input>,<new>.
- *     Disable with gyro_probe.sync_sensor=0 if the body asserts.
- *   - fallback: CBR_VSYNC (R8 software tick, needs ml_lv_tick_start; see below).
- *   - an HPTimer ISR at 125 us stores IMU change samples
- *     (SENS/EIS/IMU use sync_now_us; VSYNC/REC keep independent get_us_clock());
- *   - fallback CBR_VSYNC tick timestamps every LiveView frame tick (same clock).
- *     NOTE: on R8 CBR_VSYNC is a SOFTWARE tick (state-object.c ml_lv_tick_task:
- *     msleep(2) + fps accumulator), not hardware VSYNC; it only starts if
- *     ml_lv_tick_start() ran (raw LV or us).  Diagnostic only.
- *   - the real hardware frame events come from the SensorDriverState spy above;
- *     see analysis/SENSOR_STATE_SYNC.md and GYRO_VIDEO_SYNC.md.
- *   - the task also reads REC state every few ms via prop_read_int():
- *       PROP_MVR_REC_START 0x80030033 (0/1/2), PROP_REC_TIME 0x80030005,
- *       PROP_MVR_REC 0x80030002, PROP_SHOOTING_TYPE 0x80040004.
- *     (R8 ML's RECORDING is shooting_type==4 = Movie mode, NOT recording;
- *      see propvalues.c:338-345, so it cannot be used as a REC anchor.)
- *   - stop writes MVI_xxxx.GCSV only if every gate in sync_compute_anchor()
- *     holds (4K25, one REC, real VD/readout, exposure); otherwise it keeps
- *     MVI_xxxx_RAW.GCSV and logs the reason.  ML/LOGS/MVI_xxxx.SYNC always.
- *   No FIO in CBR/task; all logging is RAM-only until the menu dump.
- *   SYNC.LOG format: VSYNC,<t_us> and REC,<t_us>,<ok33>,<v33>,<ok05>,<v05>,<ok02>,<v02>,<st>
- *   (t_us relative to sync start; VSYNC/REC use get_us_clock(), while
- *   GYRO_SYNC.CSV/EIS/SENS use sync_now_us() -- two clocks by design).
+ * Two clocks: SENS/EIS/IMU rows use sync_now_us(), VSYNC/REC rows get_us_clock().
+ * Hooks and interrupts only read registers and write to RAM; files are written by tasks.
  */
 
 #include <module.h>

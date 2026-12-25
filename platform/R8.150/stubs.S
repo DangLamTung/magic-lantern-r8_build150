@@ -178,6 +178,11 @@ DATA_PTR(       0x0,  sd_device)
 THUMB_FN(0xe0bb705c,  _LoadCalendarFromRTC)                 // Used in SetStartMovieRecDate();
 THUMB_FN(0xe03f76c0,  ErrForCamera_handler)                 // via debug msg: "DlgErrForCamera.c TERMINATE_WINSYS"
 
+/** Per-frame results (ImgResultBook) **/
+THUMB_FN(0xe08518a2, img_result_can_read)                   // (kind) -> 1 once something was published
+THUMB_FN(0xe07dade8, img_result_ae_frame)                   // (0 = latest) -> AE frame result, kind 0x11; used by lvae_GetExposure
+THUMB_FN(0xe07da91a, img_result_wb_gain)                    // (0 = latest) -> u32 R, G1, G2, B, kind 0x16; RESULTBOOK_COLOR_WBGAIN
+
 /** Properties **/
 THUMB_FN(0xe085b500, _prop_cleanup)
 THUMB_FN(0xe085af08,  prop_register_slave)

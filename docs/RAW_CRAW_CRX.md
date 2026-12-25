@@ -1,160 +1,203 @@
-# RAW & C-RAW (CRX encoder) on the EOS R8
+# RAW, CRX and .CRM recording on the EOS R8
 
-Everything in this file is about the **`raw_video/mlv_lite`** module (with `craw_crx.c`).
-It covers two different recording paths that share the same MLV container:
+The module **`raw_video/mlv_lite`** records sensor data in three ways, all at 24, 25 or 30p:
 
-1. **RAW** — uncompressed 14-bit (or 12/10-bit) sensor data written straight to `.MLV`.
-2. **C-RAW** — each RAW frame is compressed by **Canon's own CRX / CR3 lossless encoder**
-   (the engine used for in-camera C-RAW and `.CR3` stills) and written as a `CRXV` record
-   inside a normal `.MLV`.
-
-> The encoder is Canon's: `craw_crx.c` calls the algsmgr functions of the ROM
-> (`ALGSMGR_StartEncode 0xE0A2D0EC`, `GetMainHeader 0xE0A2D656`, `GetRingList 0xE0A2D59C`,
-> `FreeEncBuffer 0xE0A2D6A2`). The only Canon word it writes is the per-encoder "already
-> initialised" flag (`MEM(0x12938)+0x1A8+4*id`), handed back when the clip ends. No flash or ROM patch.
-
-## 1. Sensor readouts (which tap the RAW path can use)
-
-The R8 exposes exactly four readouts to the RAW path; **there is no 2×2 binning readout on R8**
-(same as upstream/Bilal's `digic-x-is-happening` port — 1×1, 3×3 and 3×6 only):
-
-| Readout | Tap | Binning / skipping | Squeeze | Selected by |
-|---|---|---|---|---|
-| **3×6** | 2064×688 | 3× horizontal, 6× vertical | **2× anamorphic** | `Standby: Low res. = ON` (default) / movie 4K + photo LV |
-| **3×3** | 2064×1168 | 3× horizontal, 3× vertical | 1× (square pixels) | FHD + `raw.standby_low_res = 0` |
-| **1:1** | 6192×3496 | none | 1× | 4K UHD / 4K crop / FHD crop + `raw.standby_low_res = 0` |
-| **1:1 zoom** | 6192×4120 | none | 1× | zoom x5 / x10 |
-
-- The readout is a whole-sensor mode chosen by the Canon movie mode + the Canon
-  "Standby: Low res." setting (mirrored by `raw.standby_low_res`); ML cannot program an
-  arbitrary binning.
-- Records from the 3×6 readout are **anamorphic**: the `.MLV` records the squeeze factor in
-  `RAWC`, so the post tool must stretch vertically ×2.
-- 2:1 / 3:1 row binning only exists on the **Open Gate movie** path, not on the RAW tap.
-
-### CRX sizes per readout
-
-| Readout | CRX sizes that fit | Tested? |
+| | Compression | File |
 |---|---|---|
-| 3×6 | 1920×1080, recorded as 1920×540 and stretched 2× in post | 1920×540 tested before the crop-origin fix (M11-0959, 131 frames) |
-| 3×3 | 1920×1080 | not yet re-tested after the crop fix |
-| 1:1 | all (up to 6016×3400) | all recorded; 6016×3400 only 11 frames, with the old writer |
+| **RAW** | none, 14 bits (12 and 10 through the config file) | `.MLV` |
+| **CRX** | lossless, 14, 12 or 10 bits | `.MLV` |
+| **CRM** | lossy, 12 bits | `.CRM` (Cinema RAW Light) |
 
-## 2. RAW menu: resolutions & aspect ratios
+CRX and CRM use Canon's own encoder, the one behind `.CR3`. How it works: [CRX_RESEARCH.md](CRX_RESEARCH.md).
 
-`Movie ▸ RAW video` (`mlv_lite`):
+## 1. Recording a clip
 
-- **CRX size** (`raw.crx_size`, in *Format*, shown when the data format is CRX): one choice sets width and
-  height. *Resolution*, *Max area* and *Aspect ratio* are hidden and not used for CRX.
+1. Canon menu: movie, 4K, 24/25/30p, no crop. *Sound recording* as you like.
+2. ML *Movie* menu: *RAW video* ON (again after each power-on).
+3. *RAW video > Format*: *Data format*, and *CRX size* for CRX and CRM.
+4. If the size line says it does not fit: *Standby low res* OFF.
 
-  | Value | Menu | Ratio | Crop (1:1 readout) |
-  |---|---|---|---|
-  | 0 (default) | `1920x1080` | 16:9 | 3.13× |
-  | 1 | `2560x1440` | 16:9 | 2.34× |
-  | 2 | `3520x1980` | 16:9 | 1.70× |
-  | 3 | `6016x3400 16:9` | 1.769:1, the whole 1:1 readout | 1.00× |
-  | 4 | `6016x2516 2.39:1` | 2.391:1 | 1.00× |
+`4016x2256 full width`, `6016x3400` and `6016x2516` show the full width of the sensor, the other sizes are crops.
 
-  - Why not 6016×2517: that is exactly 2.39:1, but Bayer rows come in pairs. The encoder splits the frame into
-    four planes of half the height, and LibRaw rejects such frames if the width or height is odd. 2516 is one row
-    less.
-  - 6016 is also the widest possible: the active area of the 6192-pixel readout is columns 154 to 6180, and the
-    crop starts and ends at multiples of 32 (160 to 6176).
-  - Sizes above 1920×1080 need the 1:1 readout: Canon 4K, or movie crop, with *Standby low res* OFF. If the size does
-    not fit, the menu says so and REC is refused (`CRX refused: 6016x2516, sensor gives 1984x1136`).
-  - Unknown values and older config files, where the CRX size came from `raw.res_x`, give 1920×1080.
-- **Resolution** (not CRX): presets `640, 960, 1280, 1600, 1920, 2240, 2560, 2880, 3072, 3520, 4096, 5796,
-  6200, 3840, 6016`, limited to the current readout; fine-tuning in steps of 16 px.
-  In the 1:1 readout a smaller size is a tighter crop of the 6000×4000 sensor: 6000 / width, so 3520 is
-  1.70×, 2560 is 2.34× and 1920 is 3.13×.
-- **Aspect ratio** (not CRX): 18 presets from `5:1` to `1:2`, all selectable. Recorded so far: 16:9 and 3:2.
-- **Data format** (`raw.output_format`):
+### Data format (`raw.output_format`)
 
-  | Value | Menu | Notes |
-  |---|---|---|
-  | 0, 1, 2 | 14-bit, 12-bit, 10-bit | uncompressed |
-  | 3–5 | lossless JPEG (LJ92) | not available on DIGIC X, skipped in the menu |
-  | 6 | 14-bit CRX | recorded and decoded on the body (with the old writer) |
-  | 7 | 12-bit CRX | 12-bit sensor stream, lossless CRX; recorded and decoded at 1080p, 1440p and 3520×1980 |
-  | 8 | 10-bit CRX | 10-bit sensor stream, lossless CRX; recorded and decoded at 1080p |
+| Value | Menu | Notes |
+|---|---|---|
+| 0 | 14-bit | uncompressed; 1 and 2 (12 and 10 bits) work from the config file |
+| 6, 7, 8 | 14-, 12-, 10-bit CRX lossless | the sensor DMA packs 14, 12 or 10 bits, CRX keeps all of them |
+| 9 | 12-bit CRM (lossy) | value 10 in test builds before 2026-12-24 evening |
 
-- `raw.video.enabled` is not persisted across reboots on R8: enable `RAW video` from the ML
-  `Movie` menu each session (`RAW video ON`).
-- `raw.standby_low_res` mirrors Canon's "Standby: Low res."; it selects 3×6 (ON) vs 3×3/1:1 (OFF).
+3 to 5 are lossless JPEG, which DIGIC X does not have.
 
-## 3. CRX encoder path in detail
+### CRX size (`raw.crx_size`)
 
-- **Source**: the full-size frame written by the sensor DMA (EDMAC channel 8), double-buffered. The
-  crop window is applied through the start address; the pitch is the full readout width.
-- **Descriptor**: 22 words. `[0]` type 0 (lossless), `[1]`/`[2]` width and height, `[5]` bit depth of the
-  **source data**, `[6]`/`[7]` IBus address, `[8]` pitch in pixels. The encoder computes its read pitch as
-  pitch × depth / 8. Type 0 accepts any depth ≥ 8 (`0xE088F5C4`); only the lossy C-RAW profile insists
-  on 14 (`0xE088F5A2`).
-- **How 12 and 10 bits are set.** Canon selects the depth in the pack unit of the sensor DMA:
-  `0xE0848504` writes `0x01` / `0x11` / `0x21` for 10 / 12 / 14 bits. The CRM recorder (`0xE0C083C4`)
-  and the 12-bit branch of the RAW LiveView writer (`0xE0366D36`) both end there. ML writes the same values
-  (`raw_lv_request_bpp()`), sets the DMA pitch to width × depth / 8, and puts the same depth in the
-  descriptor. The clip is refused if the registers do not read back as requested.
-- For 12 and 10 bits the CRM recorder also sets a field in a second register (`0xE08481C8`: mask `0x3F24`,
-  value `0x304` at 12 bits, `0x1704` at 10; `0xD24310B4` on channel 8). The 12-bit LiveView branch does not,
-  and neither does ML. Its meaning is unknown.
-- **Result**: the CMP1 main header (52 bytes) and a ring list (9 entries at 1920×540). They are copied
-  into a frame slot by EDMAC; the encoder buffer is released right after the copy. See
-  [CRAW_WRITE_NOTES.md](CRAW_WRITE_NOTES.md).
-- **MLV / CRXV**: each VIDF payload is a `CRXV` record — fixed 192-byte header
-  (`CRXV`, version 1, `n`, `hs`, sizes at +32), then the CMP1 main header at +192, then the
-  bitstream chunks; every part is padded to 64 bytes. The MLV file header sets
-  `videoClass = RAW | CRX = 0x1001` (`MLV_VIDEO_CLASS_FLAG_CRX = 0x1000` in `mlv_rec/mlv.h`,
-  matching the EOS R fork's `crx2mlv.py`). 14-bit lossless frames decode with the LibRaw-based
-  `crxdec` tool; PC post-LUTs are not needed to decode (the stream is linear sensor data —
-  apply a C-Log/look LUT in post only if you want one).
-- **No ROM/flash modification**: only the one encoder-init word is touched at runtime.
+| Value | Menu | Ratio | Crop |
+|---|---|---|---|
+| 0 | `1920x1080` | 16:9 | 3.13× |
+| 1 | `2560x1440` | 16:9 | 2.34× |
+| 2 | `3520x1980` | 16:9 | 1.70× |
+| 3 | `6016x3400 16:9` | 1.769:1 | 1.00× |
+| 4 | `6016x2516 2.39:1` | 2.391:1 | 1.00× |
+| 5 (default) | `4016x2256 full width` | 16:9 | about 1.03× |
+| 6 | `3840x2560 3:2 crop` | 3:2 | 1.57×, not the whole 3:2 sensor |
+| 7 | `3840x2160 crop` | 16:9 | 1.57× |
 
-## 4. Measured results (real EOS R8 1.5.0)
+- Sizes above 1920×1080 need the 1:1 readout (section 2). If a size does not fit, REC is refused with the reason.
+- 6016 is the widest crop: the active area is columns 154 to 6180, and a crop starts and ends at multiples of 32.
+- 2516 rows and not 2517: the encoder needs an even number.
+- For uncompressed RAW, *Resolution* (640 to 6200) and *Aspect ratio* (18 presets, 5:1 to 1:2) set the size instead.
 
-| Configuration | Frames / duration | Bytes/frame | bpp | Notes |
-|---|---|---|---|---|
-| 1920×540 14-bit (3×6 anamorphic) | 131 / 5.2 s | 737,865 B | 5.69 | early clip, before crop-origin fix |
-| **1920×1080 14-bit** (1:1) | **149 / 6 s** | **~1.37 MB** | ~5.3 | decoded |
-| **2560×1440 14-bit** (1:1) | **285 / 11.4 s** | **3.16 MB** | **6.85** | decoded 285/285 (`M16-0006.MLV`); stopped by DRAM3 buffer-full, not by encoder; drained ~55 s after stop |
-| **6016×3400 14-bit** (1:1) | **11** | ~14.5–17.5 MB (model) | — | decoded 11/11; encoder 20–59 ms/frame |
+### `4016x2256 full width`
 
-These clips were made with the old serial writer. Clips made with the new one, including 6016×2516, and what to
-expect: [CRAW_WRITE_NOTES.md](CRAW_WRITE_NOTES.md).
+In 4K the camera crops the readout to 6024×3388 and shrinks it in hardware, still as Bayer data, to 4016×2256.
+`f4k.c` makes it write that picture to our buffers. 12-bit formats only, Canon 4K 24/25/30p without crop.
 
-50/60p RAW/C-RAW is refused: Canon's `SensorDriverState` asserts at 50p when the raw path is
-live (`CRASH01.LOG`, row 6 = 4K 50/60p family). Use 24/25/30p for RAW/C-RAW.
+- It patches six words of Canon's code and tables in RAM (MMU) when the module loads, and only if this size and a CRX or CRM
+  format are already selected. **After selecting it, restart the camera once.**
+- Canon reads the patched setting when it sets up LiveView, at power-on before the module loads. So the module
+  switches *Standby low res* on and off once when RAW video is turned on. If that is not enough, the menu asks for another
+  movie size and back to 4K.
+- Without a clip the patches change nothing in Canon's frames.
 
-## 5. Post-processing & decode
+## 2. Sensor readouts
 
-- **Decode**: `MLV` + `CRXV` frames decode with the LibRaw-based `crxdec` tool in the companion
-  research tree (`analysis/craw_hw/M13-2346_dng/`); `tools/crx_pack.py` can inspect/repack the
-  container. `crx2mlv.py` from the EOS R fork accepts the same CRXV layout and the `0x1000`
-  CRX flag; current R8 clips set `videoClass = 0x1001`.
-- **C-RAW is linear**: no C-Log or picture style is baked into the CRX stream. For graded output
-  or C-Log2/CLog3 in post use `tools/lut/post/*.cube` in the companion repo
-  (`linear_to_clog3.cube`, `linear_to_clog2.cube`, `clog3_to_clog2.cube`).
-- The crop window is centred in the readout's active area.
+The camera has four readouts for RAW, chosen by the Canon movie mode and by *Standby low res*. None of them bins 2×2.
 
-## 6. Open items
+| Readout | Size | Pixels | Selected by |
+|---|---|---|---|
+| 3×6 | 2064×688 | squeezed 2×, stretch in post (`RAWC` has the factor) | *Standby low res* ON |
+| 3×3 | 2064×1168 | square | FHD, *Standby low res* OFF |
+| **1:1** | 6192×3496 | square, no binning | 4K or FHD crop, *Standby low res* OFF |
+| 1:1 zoom | 6192×4120 | square, no binning | LiveView zoom 5× or 10× |
 
-- 1920×1080 10-bit, panning over vertical lines: torn before the sensor wait, not recorded since.
-- 1920×1080 12-bit for 3 minutes; 24p and 30p.
-- In the 14-bit clip, all values below about 3800 were multiples of 4: compare 14 and 12 bits on one scene.
-- 6016×2516 12-bit, 6016×3400 with the new writer.
-- 1920×1080 in the binned readouts (3×3, 3×6).
+50/60p is refused: Canon's `SensorDriverState` asserts when RAW is on at 50p.
 
-## 7. Sources in the tree
+## 3. What has been recorded
 
-- [`modules/raw_video/mlv_lite/mlv_lite.c`](../modules/raw_video/mlv_lite/mlv_lite.c) — readout,
-  cropping, slots, writer.
-- [`modules/raw_video/mlv_lite/craw_crx.c`](../modules/raw_video/mlv_lite/craw_crx.c) —
-  CRX encoder stage (start/encode/release).
-- [`modules/raw_video/mlv_lite/crx_size.h`](../modules/raw_video/mlv_lite/crx_size.h) — the fixed CRX sizes.
-- [`modules/raw_video/mlv_lite/craw_crx.h`](../modules/raw_video/mlv_lite/craw_crx.h) — CRXV layout.
-- The encoder calls follow the EOS R port by riz
-  ([magiclantern-eosr](https://github.com/rizmarino/magiclantern-eosr), `src/crxtest_r.c`); the R8
-  addresses and the 22-word descriptor were read from the R8 ROM.
-- Companion research: `qemu-canon-r8` → `analysis/R8_CRX_LOSSLESS_RE.md`,
-  `CRAW_CRX_CODE_REVIEW.md`, `CRAW_TEST_PROTOCOL.md`, `R8_CRAW_RE_MAP.md`, plus the
-  write-speed/writer-reference notes.
+All on an EOS R8 at 25p. "Lost" means missing in the file. The test card (64 GB, UHS-II) writes 42 to 50 MiB/s.
+
+### CRM
+
+There is no fixed bitrate, the scene decides: noise, fine detail and light make the files bigger.
+
+| Size | Clip | Frames / length | Per frame | Bits/pixel | How it ended |
+|---|---|---|---|---|---|
+| **6016×3400** | `M24-1723` | **1,070 / 42.8 s** | 2.69 MB | 1.05 | card too slow, buffer full |
+| 6016×3400 | `M24-1748` | 702 / 28 s | 3.02 MB | 1.18 | REC |
+| 6016×3400 | `M24-1750`, `1751`, `1752` | 216, 132, 341 | 3.05 to 3.54 MB | 1.19 to 1.38 | REC |
+| 6016×3400 | `M24-1753` | 95 / 3.8 s | 5.71 MB | 2.23 | REC |
+| **6016×2516** | `M24-1341` | **2,100 / 84 s** | 2.00 MB | 1.06 | 4 GB, see below |
+| **4016×2256** full width | `M24-1623` | **3,542 / 142 s** | 0.95 MB | 0.85 | REC |
+| **3840×2560** crop | `M24-1216` | **2,777 / 111 s** | 1.51 MB | 1.23 | 4 GB, see below |
+| **3840×2160** crop | `M24-1338` | **2,944 / 118 s** | 1.30 MB | 1.25 | REC |
+| 3520×1980 | `M24-1115` | 1,906 / 76 s | 1.31 MB | 1.54 | card, only 24 MiB/s that time |
+
+- The encoder lost no frame in these clips. It needs 4 to 12 ms per frame.
+- 4K sizes fit on this card with room to spare. At 6016×3400 the clip runs until the memory is full: 43 s in a dim
+  room, less in a bright one.
+- At 4 GB the clip now goes on in a new file. Tested on a computer, not on the camera yet; the two clips above were made
+  before that.
+- Frames of every size were decoded, 6 to 11 from the start to the end of each 6016×3400 clip.
+
+![6016x3400 CRM frame](img/crm_6k_lantern.jpg)
+
+One frame of `M24-1750.CRM` (6016×3400, 3.1 MB), brightened by 3 stops and scaled to 2400 pixels.
+
+### CRX lossless
+
+| Size | Bits | Clip | Frames | Bits/pixel | Lost | Torn |
+|---|---|---|---|---|---|---|
+| 1920×1080 | 14 | `M23-1128` | 404 | 7.12 | 0 | 0 |
+| 1920×1080 | 12 | `M23-1133` | 328 | 5.08 | 0 | 0 |
+| 1920×1080 | 10 | `M23-1134` | 278 | 2.91 | 0 | 145, before the fix |
+| 2560×1440 | 12 | `M23-1135` | 332 | 5.08 | 0 | 98, before the fix |
+| **2560×1440** | **12** | **`M23-1443`** | **1,552 / 62 s** | 6.44 | 0 | 0 |
+| 3520×1980 | 12 | `M23-1136` | 533 | 5.45 | 6 | 1, before the fix |
+| **6016×2516** | **10** | **`M23-1409`** | **418 / 16.7 s** | 2.27 | 1 | 0 |
+
+All frames were decoded. A torn frame has old picture data at the bottom, because the encoder started before the sensor was
+done. Now only complete frames are used (section 6).
+
+Above the speed of the card a clip runs until the memory is full: seconds at 6K, about a minute at 1440p with 12 bits.
+
+## 4. The picture is dark
+
+`.CRM` and `.MLV` hold linear sensor data, without a curve. With **Canon Log on, the camera exposes about 4 stops darker**
+to protect the highlights and brings the picture up with the log curve; that curve is only in Canon's MP4. The RAW picture has
+the same highlights, but no curve. Raise the exposure by 3 to 4 stops in the RAW program. Compared on one scene (`M24-1753` against
+Canon's MP4 of the same minute). Whether RAW gets brighter with Canon Log off has not been tried.
+
+## 5. `.CRM` files
+
+- **The header is written when the clip ends.** After a crash or a pulled battery, `tools/crm_repair.c` writes it on a
+  computer.
+- **Lost frames** are replaced by the previous one, so picture and sound keep the same length. The message after REC and the
+  clip log give the number.
+- **Refused**: a squeezed readout, frame rates other than 23.976, 24, 25 and 29.97, card spanning, pre-record, rec trigger.
+- **Metadata**: size, rate, date, shutter, aperture, focal length and lens are the clip's. Camera model, colour matrices and
+  white balance are those of the R6 template. ISO is wrong with Auto ISO.
+- **Sound** (*Sound in MLV*): no clip has sound yet, see [R8_MLV_AUDIO.md](R8_MLV_AUDIO.md).
+- The camera cannot play the files.
+
+Layout: 16 MiB for the header, then frames on 512-byte sectors. A frame is its number (4 bytes, big-endian), 4 zero bytes, 34,836
+bytes of Canon metadata, and the CRX data at +34,848. The main header of the encoder is stored once, in the file header.
+
+### Opening the clips
+
+| Program | CRX `.MLV` | `.CRM` |
+|---|---|---|
+| **[Our MLV App fork](https://github.com/DangLamTung/MLV-App/tree/claude/crx-r8)**, branch `claude/crx-r8`, build from source | yes | yes, picture only |
+| MLV App (main project) | no | no |
+| LibRaw | with a small tool around it | with a fix, see [CRX_RESEARCH.md](CRX_RESEARCH.md#4-the-stream-of-the-lossy-frames) |
+| Canon Cinema RAW Development 2.15.10 | — | refuses the files, cause not known |
+| DaVinci Resolve, Premiere | — | not tried |
+
+## 6. How the recorder works
+
+```
+sensor DMA -> two full-size buffers -> Canon's encoder reads the crop window
+  -> EDMAC copies the result into a frame slot -> slots shrink to the compressed size
+  -> writer: all finished frames in one write, up to 32 MB
+```
+
+- **A task for the encoder and one for the card.** Frames are compressed as they are captured, so the memory holds compressed frames
+  only and the card is the limit. The first version did both in turn and wrote 11.5 MB/s; now it is 47 to 50 MB/s.
+- **Which frame is complete**: ML's vsync on the R8 is a timer that does not follow the sensor, and Canon programs the RAW DMA again
+  for every frame. The recorder therefore uses the interrupt at the end of each RAW frame (`0xE0366D24` calls the function at
+  `0x16078 + 0x70`), changes the address there, and takes complete frames only (`crx_sync.h`). If that does not work at the start of a
+  clip, the clip is refused with the reason. It worked in every clip since the change.
+- **Start check**: one LiveView frame is encoded and copied before the file is created. If size, depth or data are wrong, the clip is
+  refused with the reason.
+- **If something fails**: a copy that fails is repeated once. A frame that cannot be saved is counted. If no frame comes for
+  2.5 s, or the encoder does not answer within 1 s, the clip ends and what is in memory is saved.
+- **Power**: the module asks Canon to keep the camera on during a clip. In two clips before that (103 and 111 s) autofocus
+  stopped after some time, and after one of them the camera did not respond. The clips since then were fine up to 142 s.
+- **Written to Canon's memory**: the init flag and header size of the encoder, the fill level of its workspace, and the
+  address and callback of the RAW DMA. No flash is written.
+
+### Logs
+
+- `ML/LOGS/RAWREC.LOG`: one line per clip, also for clips that did not start: why it ended, frames, write speed.
+- `ML/LOGS/<clip>.LOG`: the same line; write speed per 5 s; lost and bad frames; copy errors; times for encoder and copy.
+- *RAW debug > CRX status on LCD* (off by default) shows during the clip what both tasks are doing. If the camera
+  freezes, a photo of it says where.
+
+Speeds are in MiB/s (2^20 bytes), also where the menu says MB/s.
+
+## 7. Open
+
+- On the camera: the change to the next file at 4 GB; sound; `4016x2256 full width` against a Canon 4K clip (field of view, brightness), and Canon's
+  own 4K MP4 while the patches are in place.
+- Three early CRM clips stopped at or soon after the start (`M24-1118`, `M24-1119`, `M24-1215`). Cause not known, not seen since.
+- 1920×1080 CRM without lost frames, 1920×1080 10-bit CRX since the fix, the binned readouts, 24p and 30p.
+- Which programs besides our MLV App fork open the `.CRM` files.
+
+## 8. Sources
+
+- `modules/raw_video/mlv_lite/`: `mlv_lite.c` (menu, slots, writer), `craw_crx.c` (encoder), `crx_size.h` (sizes), `crx_sync.h`
+  (complete frames), `f4k.c` and `f4k_sync.h` (full-width 4K), `crm_rec.c` and `crm/` (`.CRM`), `crx_status.h` (status, watchdog, speed log).
+- `crm/` is from `modules/crmraw` of [simoneluconi/magiclantern-eosr](https://github.com/simoneluconi/magiclantern-eosr) (d0727d5), a port of
+  Lucian Paraian's EOS R6 CRM recorder (GPL). `crm_writer.h` is changed, and the tables are files now.
+- The encoder calls follow the EOS R port by riz ([magiclantern-eosr](https://github.com/rizmarino/magiclantern-eosr), `src/crxtest_r.c`). The
+  R8 addresses and the descriptor were read from the R8 ROM.
+- Tests on a computer: `tools/host_tests/test_crx_size.c`, `test_f4k_sync.c`.

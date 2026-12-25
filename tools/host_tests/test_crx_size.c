@@ -7,12 +7,13 @@
  */
 #include <stdio.h>
 #include "../../modules/raw_video/mlv_lite/crx_size.h"
+#include "../../modules/raw_video/mlv_lite/f4k.h"
 
 static const struct { const char * name; int w, h, left, right, top, bottom; float squeeze; int fits; } readouts[] = {
     { "3x6 2064x688",  2064,  688,  52,  0, 16, 4, 2.0f, 0x01 },
     { "3x3 2064x1168", 2064, 1168,  52,  0, 32, 0, 1.0f, 0x01 },
-    { "1:1 6192x3496", 6192, 3496, 154, 12, 96, 0, 1.0f, 0x1F },
-    { "1:1 6192x4120", 6192, 4120, 154, 12, 96, 0, 1.0f, 0x1F },
+    { "1:1 6192x3496", 6192, 3496, 154, 12, 96, 0, 1.0f, 0xFF },
+    { "1:1 6192x4120", 6192, 4120, 154, 12, 96, 0, 1.0f, 0xFF },
 };
 
 static int failed;
@@ -29,9 +30,10 @@ int main(void)
     {
         int w = 0, h = 0;
         CHECK(sscanf(labels[i], "%dx%d", &w, &h) == 2 && w == crx_sizes[i].w && h == crx_sizes[i].h);
-        CHECK(crx_sizes[i].w % 32 == 0 && crx_sizes[i].h % 2 == 0);
+        CHECK((crx_sizes[i].w % 32 == 0 || i == CRX_SIZE_4K_FULL) && crx_sizes[i].h % 2 == 0);
     }
 
+    CHECK(crx_sizes[CRX_SIZE_4K_FULL].w == F4K_WIDTH && crx_sizes[CRX_SIZE_4K_FULL].h == F4K_HEIGHT);
     CHECK(crx_size_valid(-1) == 0 && crx_size_valid(CRX_SIZE_COUNT) == 0 && crx_size_valid(0x7FFFFFFF) == 0);
     CHECK(crx_size_valid(CRX_SIZE_COUNT - 1) == CRX_SIZE_COUNT - 1);
 
@@ -44,6 +46,7 @@ int main(void)
 
         for (int i = 0; i < CRX_SIZE_COUNT; i++)
         {
+            if (i == CRX_SIZE_4K_FULL) continue;    /* not a crop, see f4k.h */
             int x, y;
             int fits = crx_size_fit(i, max_x, max_y, readouts[r].squeeze, &x, &y);
             int cx = (left + (max_x - x) / 2) & ~31, cy = (top + (max_y - y) / 2) & ~1;

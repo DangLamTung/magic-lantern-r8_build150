@@ -353,6 +353,13 @@ int shutter_ms_to_raw(int shutter_ms);
 int shutterf_to_raw(float shutterf);
 float raw2shutterf(int raw_shutter);
 int raw2iso(int raw_iso);
+
+/* Latest live view frame (R8 only).
+ * ISO, also with Auto ISO; 0 = unknown */
+int lens_get_live_iso(void);
+
+/* white balance multipliers Canon applies, 1024 = 1.0; returns 0 if unknown */
+int lens_get_live_wb_gains(uint32_t *r, uint32_t *g, uint32_t *b);
 int shutterf_to_raw_noflicker(float shutterf);
 
 int raw2index_iso(int raw_iso);
