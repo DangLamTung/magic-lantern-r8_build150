@@ -1588,7 +1588,7 @@ static MENU_UPDATE_FUNC(module_menu_update_entry)
             MENU_SET_HELP("%s%s", summary, has_dot ? "" : ".");
         }
 
-        if (module_list[mod_number].valid == module_list[mod_number].enabled)
+        if (info->can_custom_draw && module_list[mod_number].valid == module_list[mod_number].enabled)
         {
             const char* name = module_get_string(mod_number, "Name");
             if (name)
