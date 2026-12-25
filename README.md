@@ -21,11 +21,15 @@
 
 ## What is this?
 
+> **Unofficial Build Notice:** This repository is an **unofficial personal/community fork and build** for the Canon EOS R8 (`1.5.0`), maintained by **DangLamTung** ([`DangLamTung/magic-lantern-r8_build150`](https://github.com/DangLamTung/magic-lantern-r8_build150)). It is **not an official Magic Lantern release** and is not affiliated with or endorsed by the official Magic Lantern team or Canon Inc.
+>
+> **Bug reports & crashes:** Please report all issues, bugs, and crash logs **only** at [github.com/DangLamTung/magic-lantern-r8_build150/issues](https://github.com/DangLamTung/magic-lantern-r8_build150/issues) — **do not report problems from this build to the official Magic Lantern forum or trackers.**
+
 A Magic Lantern source tree (`digic-x-is-happening` base) **ported, extended and verified for the Canon EOS R8 on firmware `1.5.0`** (internal `5.7.9 0022(0b)`). It is not only a bring-up port: it adds camera features that the stock R8 does not expose.
 
 - **`xpan_mmu`** — native multi-aspect: stills at 6000×2208 (65:24 XPan), 2.39:1, 2.35:1, 2.00:1, 1.85:1, 3:1 and a native letterboxed LiveView (no overlay, no ISR).
 - **`fsgui`** — in-camera Film Shelf: 26 film recipes (PF3 → Canon User Def 1), ColorChecker, vector scope, canister labels, 12-wedge Colour Creator, WB Shift, grain/halation.
-- **`ogate`** — Open Gate 4K: 3:2 `3840×2560` and cinema aspect presets, 8-bit up to 50p, 10-bit 25/30p and **10-bit 50p HEVC 4:2:2 C-Log3 up to 102.72 s**. `ogqpmax` reduces the stripes in 10-bit clips.
+- **`ogate`** — Open Gate 4K: 3:2 `3840×2560` and cinema aspect presets, 8-bit up to 50p, 10-bit 25/30p and **10-bit 50p HEVC 4:2:2 C-Log3 (continuous, card-limited)**. `ogqpmax` reduces the stripes in 10-bit clips.
 - **`gyro_probe`** — logs the camera's gyro and accelerometer while Canon records, for Gyroflow. Works together with Open Gate; at 25p it writes a file aligned to the video.
 - **`mlv_lite` + `craw_crx`** — RAW video in three modes: **Lossless** (14-bit, uncompressed), **CRX** (Canon's CR3 encoder, lossless, 14/12/10-bit) and **CRM** (lossy, Cinema RAW Light), up to 6016×3400.
 - **`lvlut`** — realtime 3D LUT: replace Canon's C-Log 3 "Lucky" 25³ cube in RAM (no flash), with `.lut`/`.cube` conversion and a C-Log 3 → C-Log 2 transform; **CLog2 research** (the real 1D tone table) is tracked in [REALTIME_LUT_CLOG2.md](docs/REALTIME_LUT_CLOG2.md).
@@ -80,7 +84,7 @@ Experimental: no sound yet, and only [our MLV App fork](#opening-the-clips) open
 | Core ML port: boot, menu, tasks, modules, FIO, `XCM[2]` compositor, Global Draw, **XPan 2.71:1 cropmark** | core, `platform/R8.150` | ✅ real R8 | [§ Core](#core--global-draw) |
 | **Native XPan / Multi-Aspect** — native still JPEG + native LiveView letterbox | `xpan_mmu` | ✅ stills 65:24, 2.39:1, 2.35:1 verified on R8; 2.00/1.85/3:1 presets | [§ XPan](#native-xpan--multi-aspect) |
 | **Film Simulation** — Film Shelf, PF3/User Def 1, Colour Creator, WB Shift, grain/halation | `fsgui`, `fspost`, `fshook` | ✅ PF3 → LiveView switching on R8; Film Shelf/creator QEMU-verified; `fspost`/`yuvhook` optional/experimental | [§ Film Sim](#film-simulation) |
-| **Open Gate 4K** — 3:2 `3840×2560`, 4K50 10-bit HEVC, cinema aspect presets | `ogate` | ✅ 8-bit 50p, 10-bit 25p, 10-bit 50p (102.72 s) on R8; 1.90/2.00/2.39/2.70 presets. Known issue: autofocus is slower than stock and hunts | [§ Open Gate](#open-gate-4k--aspect-ratios) |
+| **Open Gate 4K** — 3:2 `3840×2560`, 4K50 10-bit HEVC, cinema aspect presets | `ogate` | ✅ 8-bit 50p, 10-bit 25p, 10-bit 50p (continuous, card-limited) on R8; 1.90/2.00/2.39/2.70 presets. Known issue: autofocus is slower than stock and hunts | [§ Open Gate](#open-gate-4k--aspect-ratios) |
 | **Open Gate 10-bit stripe reduction** — narrower encoder QP range | `ogqpmax` | 🟡 range 12-20 at 25p: no visible stripes in the frames checked, not a full repair; 50p untested; OFF at every boot | [§ Open Gate](#open-gate-4k--aspect-ratios) |
 | **Gyro log for Gyroflow** — runs in parallel with REC, also with Open Gate | `gyro_probe` | 🟡 logging works on R8 (4K25 and Open Gate 25p); the aligned Open Gate file is checked on a computer with real clips, not yet written by the camera | [§ Gyro](#gyro-log-for-gyroflow) |
 | **Lossless** — uncompressed 14-bit RAW in an `.MLV`, readout/aspect/resolution control | `mlv_lite` | ✅ | [§ RAW & CRX](#raw--c-raw--canon-crx-encoder) |
@@ -181,7 +185,7 @@ Full details: **[docs/FILM_SIMULATION.md](docs/FILM_SIMULATION.md)**.
 | `Enable Open Gate (24-30p)` | 4K 24–30p, 8-bit H.264 (`3840×2560`) | clips up to 13.68 s, 117–222 Mbit/s (`MVI_7686..7691`) |
 | `Enable Open Gate (24-30p)` + 10-bit HEVC / C-Log3 | 4K 25p, 10-bit HEVC 4:2:2 (`3840×2560`) | `MVI_7696` 5.56 s, 194 Mbit/s |
 | `Enable Open Gate 50/60p` | 4K 50/60p, 8-bit H.264 (`3840×2560`) | 6.08–13.68 s, up to 222 Mbit/s |
-| **`Enable OG 50/60p 10-bit`** | **4K 50p, 10-bit HEVC 4:2:2 C-Log3 (`3840×2560`)** | **102.72 s / 5136 frames / 323 Mbit/s / 4.15 GB** (`MVI_7700/7701`), 28.52 s (`MVI_7702`) |
+| **`Enable OG 50/60p 10-bit`** | **4K 50p, 10-bit HEVC 4:2:2 C-Log3 (`3840×2560`)** | **continuous (card-limited)**, 323 Mbit/s (sample clips `MVI_7700/7701` 4.15 GB each in `docs/EVIDENCE.md`) |
 
 ### Video aspect ratios (Open Gate)
 
@@ -404,7 +408,7 @@ All media and card logs are camera media and **not committed**; hashes and log e
 
 | Result | Evidence |
 |---|---|
-| Open Gate 4K50 10-bit HEVC 4:2:2, 3840×2560 @ 50 fps, **102.72 s / 5136 frames / 323 Mbit/s / 4.15 GB** | `MVI_7700/7701` (hashes + `ffprobe` in `docs/EVIDENCE.md`); `MVI_7702` 28.52 s; `OGATE.LOG` excerpt in `docs/evidence/` |
+| Open Gate 4K50 10-bit HEVC 4:2:2, 3840×2560 @ 50 fps, 323 Mbit/s (continuous recording; sample clips 102.72 s / 5136 frames / 4.15 GB each) | `MVI_7700/7701` (hashes + `ffprobe` in `docs/EVIDENCE.md`); `MVI_7702` 28.52 s; `OGATE.LOG` excerpt in `docs/evidence/` |
 | Open Gate 4K25 10-bit, 3840×2560, 5.56 s, 194 Mbit/s | `MVI_7696` |
 | Open Gate 4K50 8-bit H.264, 3840×2560, 6.08–13.68 s, 117–222 Mbit/s | `MVI_7686..7691` |
 | Open Gate 25p 8-bit with the gyro log running: 267 frames, 109,551 samples, none lost | `MVI_7799` |
@@ -449,6 +453,7 @@ tools/                ML host tools (font/patch helpers; shelf art lives in the 
 
 ## Legal & credits
 
+- **Unofficial community build.** This repository is an unofficial fork maintained by **DangLamTung** — it is **not an official Magic Lantern release**. Report bugs and crash logs **only** at [github.com/DangLamTung/magic-lantern-r8_build150/issues](https://github.com/DangLamTung/magic-lantern-r8_build150/issues), not on official Magic Lantern channels.
 - **No Canon firmware, Canon binaries/fonts/icons, or third-party commercial film LUTs are included.** You need a `gang100.bin` dump of firmware `1.5.0` from a camera you own for the QEMU companion; build/use of the modules is at your own risk. Magic Lantern is licensed under **GNU GPL v2** (see the upstream ML sources); QEMU is GPLv2.
 - "Canon", "EOS", "Picture Style" are trademarks of Canon Inc. This project is not affiliated with or endorsed by Canon Inc.
 - Built on the Magic Lantern community work (`g3gg0`, `a1ex`, `dmilligan`, and many others), the DIGIC X / R8 base port by **Bilal Fakhouri** (`magiclantern_simplified`, `digic-x-is-happening`), the **EOS R** port by **rizmarino** (`magiclantern-eosr`; CRX/CR3 encoder reference and `crx2mlv.py`), the **XPan-Digital-6D** fsg/film drawing layer and **canon-r5-mod** frame-row reference. C-RAW/CRX, Open Gate, native multi-aspect, realtime LUT and film-shelf work in this tree were done for the R8 `1.5.0` port; details, addresses and evidence are in the docs listed above.

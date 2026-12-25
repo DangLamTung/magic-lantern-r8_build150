@@ -11,7 +11,7 @@ Labels: **[V]** verified on the camera, in clips or in the ROM; **[I]** inferred
 | 24-30p, 8-bit H.264 | [V] records, no stripes. Recommended for important footage |
 | 24-30p, 10-bit HEVC | [V] records; 64-row stripes, reduced by `ogqpmax` (below) |
 | 50p, 8-bit H.264 | [V] records, clips up to 13.68 s |
-| 50p, 10-bit HEVC | [V] records, 102.72 s; `ogqpmax` not tested at 50p |
+| 50p, 10-bit HEVC | [V] continuous recording (card-limited); `ogqpmax` not tested at 50p |
 | Gyro log at the same time | [V] 25p 8-bit; the file is not synced (below) |
 | Autofocus | Slower than stock, hunts; no fix yet (below) |
 

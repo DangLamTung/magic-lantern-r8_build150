@@ -639,6 +639,8 @@ static void save_crash_log()
     {
         my_fprintf(f, "%s\n", get_assert_msg());
         my_fprintf(f,
+            "UNOFFICIAL EOS R8 build (NOT official Magic Lantern)\n"
+            "Report issues ONLY to: https://github.com/DangLamTung/magic-lantern-r8_build150/issues\n"
             "Magic Lantern version: %s\n"
             "Git commit: %s\n"
             "Built on %s by %s.\n",
@@ -667,8 +669,9 @@ static void save_crash_log()
 
     if (crash_log_requested == 1)
     {
-        NotifyBox(5000, "Crash detected - log file saved.\n"
-                        "Pls send CRASH%02d.LOG to ML devs.\n"
+        NotifyBox(5000, "Crash detected - CRASH%02d.LOG saved.\n"
+                        "UNOFFICIAL R8 build - report ONLY to:\n"
+                        "github.com/DangLamTung/magic-lantern-r8_build150\n"
                         "\n"
                         "%s", log_number, get_assert_msg());
     }
@@ -695,7 +698,9 @@ static void crash_log_step()
     {
         NotifyBox(100000, "Saving core dump, please wait...\n");
         save_mem_to_file((void*)core_dump_req_from, core_dump_req_from + core_dump_req_size, "COREDUMP.DAT");
-        NotifyBox(10000, "Pls send COREDUMP.DAT to ML devs.\n");
+        NotifyBox(10000, "COREDUMP.DAT saved (UNOFFICIAL R8 build).\n"
+                         "Report ONLY to:\n"
+                         "github.com/DangLamTung/magic-lantern-r8_build150\n");
         core_dump_requested = 0;
     }
 
