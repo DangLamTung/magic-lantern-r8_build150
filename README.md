@@ -13,17 +13,51 @@
 
 **Native XPan / multi-aspect** · **Film Simulation (Film Shelf + PF3)** · **Open Gate 3:2 & cinema aspects** · **6K / 4K 12-bit RAW video** · **Realtime 3D LUT & CLog2 R&D**
 
-[Quick start](#quick-start) · [6K RAW](#6k-and-4k-raw-video-on-the-card) · [Features](#feature-matrix) · [XPan](#native-xpan--multi-aspect) · [Film Sim](#film-simulation) · [Open Gate](#open-gate-4k--aspect-ratios) · [Gyro](#gyro-log-for-gyroflow) · [RAW & CRX](#raw--c-raw--canon-crx-encoder) · [LUT / CLog2](#realtime-lut--clog2-research) · [Evidence](#evidence) · [Demo videos (YouTube)](https://www.youtube.com/@lamtungang8749/videos) · [Companion QEMU](https://github.com/DangLamTung/qemu-canon-r8)
+[Features](#feature-matrix) · [Quick start](#quick-start) · [6K RAW](#6k-and-4k-raw-video-on-the-card) · [XPan](#native-xpan--multi-aspect) · [Film Sim](#film-simulation) · [Open Gate](#open-gate-4k--aspect-ratios) · [Gyro](#gyro-log-for-gyroflow) · [RAW & CRX](#raw--c-raw--canon-crx-encoder) · [LUT / CLog2](#realtime-lut--clog2-research) · [Evidence](#evidence) · [Demo videos (YouTube)](https://www.youtube.com/@lamtungang8749/videos) · [Companion QEMU](https://github.com/DangLamTung/qemu-canon-r8)
 
 </div>
-
----
-
-## What is this?
 
 > **Unofficial Build Notice:** This repository is an **unofficial personal/community fork and build** for the Canon EOS R8 (`1.5.0`), maintained by **DangLamTung** ([`DangLamTung/magic-lantern-r8_build150`](https://github.com/DangLamTung/magic-lantern-r8_build150)). It is **not an official Magic Lantern release** and is not affiliated with or endorsed by the official Magic Lantern team or Canon Inc.
 >
 > **Bug reports & crashes:** Please report all issues, bugs, and crash logs **only** at [github.com/DangLamTung/magic-lantern-r8_build150/issues](https://github.com/DangLamTung/magic-lantern-r8_build150/issues) — **do not report problems from this build to the official Magic Lantern forum or trackers.**
+
+---
+
+## Feature matrix
+
+| Feature | Module(s) | Status | Where |
+|---|---|---|---|
+| Core ML port: boot, menu, tasks, modules, FIO, `XCM[2]` compositor, Global Draw, **XPan 2.71:1 cropmark** | core, `platform/R8.150` | ✅ real R8 | [§ Core](#core--global-draw) |
+| **Native XPan / Multi-Aspect** — native still JPEG + native LiveView letterbox | `xpan_mmu` | ✅ stills 65:24, 2.39:1, 2.35:1 verified on R8; 2.00/1.85/3:1 presets | [§ XPan](#native-xpan--multi-aspect) |
+| **Film Simulation** — Film Shelf, PF3/User Def 1, Colour Creator, WB Shift, grain/halation | `fsgui`, `fspost`, `fshook` | ✅ PF3 → LiveView switching on R8; Film Shelf/creator QEMU-verified; `fspost`/`yuvhook` optional/experimental | [§ Film Sim](#film-simulation) |
+| **Open Gate 4K** — 3:2 `3840×2560`, 4K50 10-bit HEVC, cinema aspect presets | `ogate` | ✅ 8-bit 50p, 10-bit 25p, 10-bit 50p (continuous, card-limited) on R8; 1.90/2.00/2.39/2.70 presets. Known issue: autofocus is slower than stock and hunts | [§ Open Gate](#open-gate-4k--aspect-ratios) |
+| **Open Gate 10-bit stripe reduction** — narrower encoder QP range | `ogqpmax` | 🟡 range 12-20 at 25p: no visible stripes in the frames checked, not a full repair; 50p untested; OFF at every boot | [§ Open Gate](#open-gate-4k--aspect-ratios) |
+| **Gyro log for Gyroflow** — runs in parallel with REC, also with Open Gate | `gyro_probe` | 🟡 logging works on R8 (4K25 and Open Gate 25p); the aligned Open Gate file is checked on a computer with real clips, not yet written by the camera | [§ Gyro](#gyro-log-for-gyroflow) |
+| **Lossless** — uncompressed 14-bit RAW in an `.MLV`, readout/aspect/resolution control | `mlv_lite` | ✅ | [§ RAW & CRX](#raw--c-raw--canon-crx-encoder) |
+| **CRX** — Canon CR3 encoder, lossless, 14/12/10-bit, in an `.MLV` | `mlv_lite`, `craw_crx` | 🟡 1440p 12-bit 62 s and 6016×2516 10-bit 16.7 s, all frames decoded | [§ RAW & CRX](#raw--c-raw--canon-crx-encoder) |
+| **CRM** — 12-bit lossy Cinema RAW Light, up to 6016×3400, 4K without a crop | `mlv_lite`, `craw_crx` | 🟡 25p: 4016×2256 full width 142 s, 6016×3400 42.8 s, none lost by the encoder; no sound yet; opens in our MLV App fork only | [§ RAW & CRX](#raw--c-raw--canon-crx-encoder) |
+| **Realtime 3D LUT** — replace Canon's C-Log 3 Lucky cube | `lvlut` | ✅ apply + verify + revert on R8; C-Log 3 video/LV only | [§ LUT/CLog2](#realtime-lut--clog2-research) |
+| **CLog 2** — CLog3→CLog2 transform / real 1D tone table | `lvlut`, `ogprobe` | 🧪 research: approximate via cube works; **native 1D tone table not yet** | [§ LUT/CLog2](#realtime-lut--clog2-research) |
+| Custom shutter / startup / half-shutter sounds | `audiose` | 🟡 on-card WAV, optional | [§ Other modules](#other-modules) |
+| Post-shot film grain + halation + aspect crop | `fspost` | 🧪 optional, safe default (no processing while LV streams) | [§ Film Sim](#film-simulation) |
+| CRX / tone / state probes | `ogprobe`, `fshook` | 🧪 developer tools | [§ Other modules](#other-modules) |
+
+Legend: ✅ verified on a real EOS R8 with logs/clips · 🟡 works with caveats · 🧪 experimental / research.
+
+<table>
+<tr>
+<td width="50%" align="center"><img src="docs/img/crm_6k_tree.jpg" alt="One whole 6K CRM frame"><br><sub><b>12-bit RAW — one whole 6016×3400 <code>.CRM</code> frame, 25p, 1/45, f/2.8, EF40mm f/2.8 STM (<a href="docs/img/crm_6k_tree_6016.jpg">full size</a>, brightened and denoised in post, faces blurred)</b></sub></td>
+<td width="50%" align="center"><img src="docs/img/site_r8_film_shelf.jpg" alt="EOS R8 showing the Film Shelf"><br><sub><b>Film Shelf on the R8 — Film Simulation / User Def 1 recipes</b></sub></td>
+</tr>
+<tr>
+<td width="50%" align="center"><img src="docs/img/site_r8_xpan.jpg" alt="EOS R8 with LiveView at 65:24"><br><sub><b>65:24 XPan LiveView on the R8 (<code>xpan_mmu</code>)</b></sub></td>
+<td width="50%" align="center"><img src="docs/img/film_r8_four_stocks.jpg" alt="One scene, four stocks"><br><sub><b>One scene, four film stocks — camera JPEGs straight from the R8</b></sub></td>
+</tr>
+</table>
+
+---
+
+## What is this?
 
 A Magic Lantern source tree (`digic-x-is-happening` base) **ported, extended and verified for the Canon EOS R8 on firmware `1.5.0`** (internal `5.7.9 0022(0b)`). It is not only a bring-up port: it adds camera features that the stock R8 does not expose.
 
@@ -74,40 +108,6 @@ Data rate at 25p, and the SD card for a take that goes on:
 - Tested with one UHS-II card, which writes 44 to 52 MB/s in the camera. Faster cards are not tested yet.
 
 Experimental: no sound yet, and only [our MLV App fork](#opening-the-clips) opens the `.CRM` files. All clips and lengths: [docs/RAW_CRAW_CRX.md](docs/RAW_CRAW_CRX.md#3-what-has-been-recorded).
-
----
-
-## Feature matrix
-
-| Feature | Module(s) | Status | Where |
-|---|---|---|---|
-| Core ML port: boot, menu, tasks, modules, FIO, `XCM[2]` compositor, Global Draw, **XPan 2.71:1 cropmark** | core, `platform/R8.150` | ✅ real R8 | [§ Core](#core--global-draw) |
-| **Native XPan / Multi-Aspect** — native still JPEG + native LiveView letterbox | `xpan_mmu` | ✅ stills 65:24, 2.39:1, 2.35:1 verified on R8; 2.00/1.85/3:1 presets | [§ XPan](#native-xpan--multi-aspect) |
-| **Film Simulation** — Film Shelf, PF3/User Def 1, Colour Creator, WB Shift, grain/halation | `fsgui`, `fspost`, `fshook` | ✅ PF3 → LiveView switching on R8; Film Shelf/creator QEMU-verified; `fspost`/`yuvhook` optional/experimental | [§ Film Sim](#film-simulation) |
-| **Open Gate 4K** — 3:2 `3840×2560`, 4K50 10-bit HEVC, cinema aspect presets | `ogate` | ✅ 8-bit 50p, 10-bit 25p, 10-bit 50p (continuous, card-limited) on R8; 1.90/2.00/2.39/2.70 presets. Known issue: autofocus is slower than stock and hunts | [§ Open Gate](#open-gate-4k--aspect-ratios) |
-| **Open Gate 10-bit stripe reduction** — narrower encoder QP range | `ogqpmax` | 🟡 range 12-20 at 25p: no visible stripes in the frames checked, not a full repair; 50p untested; OFF at every boot | [§ Open Gate](#open-gate-4k--aspect-ratios) |
-| **Gyro log for Gyroflow** — runs in parallel with REC, also with Open Gate | `gyro_probe` | 🟡 logging works on R8 (4K25 and Open Gate 25p); the aligned Open Gate file is checked on a computer with real clips, not yet written by the camera | [§ Gyro](#gyro-log-for-gyroflow) |
-| **Lossless** — uncompressed 14-bit RAW in an `.MLV`, readout/aspect/resolution control | `mlv_lite` | ✅ | [§ RAW & CRX](#raw--c-raw--canon-crx-encoder) |
-| **CRX** — Canon CR3 encoder, lossless, 14/12/10-bit, in an `.MLV` | `mlv_lite`, `craw_crx` | 🟡 1440p 12-bit 62 s and 6016×2516 10-bit 16.7 s, all frames decoded | [§ RAW & CRX](#raw--c-raw--canon-crx-encoder) |
-| **CRM** — 12-bit lossy Cinema RAW Light, up to 6016×3400, 4K without a crop | `mlv_lite`, `craw_crx` | 🟡 25p: 4016×2256 full width 142 s, 6016×3400 42.8 s, none lost by the encoder; no sound yet; opens in our MLV App fork only | [§ RAW & CRX](#raw--c-raw--canon-crx-encoder) |
-| **Realtime 3D LUT** — replace Canon's C-Log 3 Lucky cube | `lvlut` | ✅ apply + verify + revert on R8; C-Log 3 video/LV only | [§ LUT/CLog2](#realtime-lut--clog2-research) |
-| **CLog 2** — CLog3→CLog2 transform / real 1D tone table | `lvlut`, `ogprobe` | 🧪 research: approximate via cube works; **native 1D tone table not yet** | [§ LUT/CLog2](#realtime-lut--clog2-research) |
-| Custom shutter / startup / half-shutter sounds | `audiose` | 🟡 on-card WAV, optional | [§ Other modules](#other-modules) |
-| Post-shot film grain + halation + aspect crop | `fspost` | 🧪 optional, safe default (no processing while LV streams) | [§ Film Sim](#film-simulation) |
-| CRX / tone / state probes | `ogprobe`, `fshook` | 🧪 developer tools | [§ Other modules](#other-modules) |
-
-Legend: ✅ verified on a real EOS R8 with logs/clips · 🟡 works with caveats · 🧪 experimental / research.
-
-<table>
-<tr>
-<td width="50%" align="center"><img src="docs/img/crm_6k_tree.jpg" alt="One whole 6K CRM frame"><br><sub><b>12-bit RAW — one whole 6016×3400 <code>.CRM</code> frame, 25p, 1/45, f/2.8, EF40mm f/2.8 STM (<a href="docs/img/crm_6k_tree_6016.jpg">full size</a>, brightened and denoised in post, faces blurred)</b></sub></td>
-<td width="50%" align="center"><img src="docs/img/site_r8_film_shelf.jpg" alt="EOS R8 showing the Film Shelf"><br><sub><b>Film Shelf on the R8 — Film Simulation / User Def 1 recipes</b></sub></td>
-</tr>
-<tr>
-<td width="50%" align="center"><img src="docs/img/site_r8_xpan.jpg" alt="EOS R8 with LiveView at 65:24"><br><sub><b>65:24 XPan LiveView on the R8 (<code>xpan_mmu</code>)</b></sub></td>
-<td width="50%" align="center"><img src="docs/img/film_r8_four_stocks.jpg" alt="One scene, four stocks"><br><sub><b>One scene, four film stocks — camera JPEGs straight from the R8</b></sub></td>
-</tr>
-</table>
 
 ---
 

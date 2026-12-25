@@ -355,7 +355,7 @@ static int install(void)
     if (boot_flags->firmware)
     {
         bmp_printf(error_font, 0, y+=FH, "MAIN_FIRMWARE flag is DISABLED!");
-        bmp_printf(error_font, 0, y+=FH, "Please contact ML developers for a fix.");
+        bmp_printf(error_font, 0, y+=FH, "Report to github.com/DangLamTung/magic-lantern-r8_build150");
         msleep(5000);
         return 0;
     }
@@ -435,7 +435,7 @@ static int uninstall(void)
     if (boot_flags->firmware)
     {
         bmp_printf(error_font, 0, y+=FH, "MAIN_FIRMWARE flag is DISABLED!");
-        bmp_printf(error_font, 0, y+=FH, "Please contact ML developers for a fix.");
+        bmp_printf(error_font, 0, y+=FH, "Report to github.com/DangLamTung/magic-lantern-r8_build150");
         msleep(5000);
         return 0;
     }
