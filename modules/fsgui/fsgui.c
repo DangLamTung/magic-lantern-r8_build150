@@ -3,14 +3,14 @@
 
 fsg_shelf_t    fsg_shelf;
 fs_wb_t        fsg_wb;
-fs_spring_t    fsg_spring;
+static fs_spring_t    fsg_spring;
 char           fsg_paths[FSG_MAX_LABELS][96];
 char           fsg_names[FSG_MAX_LABELS][36];
 int            fsg_real_files;
 
-volatile int   fsg_run;
-volatile int   fsg_task_alive;     /* draw task has not finished its cleanup */
-volatile int   fsg_screen;        /* 0 shelf, 1 aspect, 2 wb,
+static volatile int   fsg_run;
+static volatile int   fsg_task_alive;     /* draw task has not finished its cleanup */
+static volatile int   fsg_screen;        /* 0 shelf, 1 aspect, 2 wb,
                                           * 3 tools, 4 colour creator      */
 fs_creator_t   fsg_cr;             /* the 12-wedge wheel's state     */
 /* In-shutter grain/halation switch. Lives in the menu only: yuvhook re-reads the
@@ -18,7 +18,7 @@ fs_creator_t   fsg_cr;             /* the 12-wedge wheel's state     */
 int            fsg_photo_look_on;
 int            fsg_hal_radius_from_recipe = 16;
 int            fsg_cr_ready;
-volatile int   fsg_cr_save_req;    /* PLAY pressed on the wheel      */
+static volatile int   fsg_cr_save_req;    /* PLAY pressed on the wheel      */
 char           fsg_slot_names[FS_CREATOR_SLOTS][24];
 
 /* Cheap signature of everything the creator screen draws, so the 30 ms loop can
@@ -43,22 +43,22 @@ static uint32_t fsgui_creator_sig(void)
     return h;
 }
 
-uint32_t fsg_cr_sig_last;
+static uint32_t fsg_cr_sig_last;
 int      fsg_cr_sig_valid;
-int      fsg_cr_refresh;
+static int      fsg_cr_refresh;
 
 volatile int   fsg_sel_req = -1;  /* requested selection from keys */
-volatile int   fsg_apply_req;     /* 1 = SET pressed, apply selected */
-volatile int   fsg_apply_busy;
-volatile int   fsg_dump_req;      /* 1 = dump User Def 1 blob to SD */
-volatile int   fsg_wb_req;        /* 1 = SET pressed on the WB screen */
-volatile int   fsg_tool_req;      /* 1..3 = tool index+1 requested */
+static volatile int   fsg_apply_req;     /* 1 = SET pressed, apply selected */
+static volatile int   fsg_apply_busy;
+static volatile int   fsg_dump_req;      /* 1 = dump User Def 1 blob to SD */
+static volatile int   fsg_wb_req;        /* 1 = SET pressed on the WB screen */
+static volatile int   fsg_tool_req;      /* 1..3 = tool index+1 requested */
 volatile int   fsg_lens_req;      /* 1 = inject a fake RF lens for testing */
 
-int            fsg_set_count;
-int            fsg_last_rc = -999;
+static int            fsg_set_count;
+static int            fsg_last_rc = -999;
 uint32_t       fsg_last_len;
-char           fsg_status[64];
+static char           fsg_status[64];
 
 /* ---- .REC recipe side-car support (ML/FILM/<NAME>.REC) ---- */
 
@@ -69,12 +69,12 @@ char           fsg_active_name[40];
 /* Persistent UI state (ML/SETTINGS/FSGUI.CFG) */
 int            fsg_hud_badge = 1;    /* 1 = show film name on LiveView */
 int            fsg_xpan_mode;        /* 0 off, 1 letterbox, 2 frame lines */
-int            fsg_last_key;         /* diagnostics: last module key code */
-volatile int   fsg_last_raw_key = -1; /* diagnostics: last raw event->param (never wiped) */
-volatile int   fsg_key_hist[4] = { -1, -1, -1, -1 }; /* last 4 raw params (< 0x9F) */
-volatile int   fsg_key_log[32];      /* user button/dial params (< 0x9F) for FSGUI_KEYS.LOG */
-volatile int   fsg_key_log_n;
-volatile int   fsg_close_req;        /* 1 = SET applied, return to LiveView */
+static int            fsg_last_key;         /* diagnostics: last module key code */
+static volatile int   fsg_last_raw_key = -1; /* diagnostics: last raw event->param (never wiped) */
+static volatile int   fsg_key_hist[4] = { -1, -1, -1, -1 }; /* last 4 raw params (< 0x9F) */
+static volatile int   fsg_key_log[32];      /* user button/dial params (< 0x9F) for FSGUI_KEYS.LOG */
+static volatile int   fsg_key_log_n;
+static volatile int   fsg_close_req;        /* 1 = SET applied, return to LiveView */
 
 /* ---- Aspect Ratio picker (screen 1). The numeric PropMgr id for the
  * Canon "Cropping/aspect ratio" setting is NOT proven for R8 1.5.0, so the
@@ -90,11 +90,11 @@ const fsg_aspect_t fsg_aspects[FSGUI_ASPECT_N] =
     { "1:1  Square",      "Canon 1:1 slot",                  1 },
 };
 
-int            fsg_aspect_sel;
+static int            fsg_aspect_sel;
 int            fsg_aspect_saved = -1;
 
 /* ---- Tools screen (screen 3) ---- */
-int            fsg_tool_sel;
+static int            fsg_tool_sel;
 static const char    *fsg_tool_labels[FSGUI_TOOL_N] =
 {
     "Dump User Def 1 -> SD",
@@ -115,8 +115,8 @@ static const char    *fsg_tool_labels[FSGUI_TOOL_N] =
 /* Diagnostic: PTP_SetPictureStylePCFlavorParam (0xE048E45E) posts msg[0] =
  * 0x04010000, while ML names the property 0x04010001. Watch BOTH so the
  * write path can be identified empirically instead of guessed. */
-volatile uint32_t fsg_f0_len;
-volatile char     fsg_f0_name[16];
+static volatile uint32_t fsg_f0_len;
+static volatile char     fsg_f0_name[16];
 
 PROP_HANDLER(0x04010000)
 {

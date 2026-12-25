@@ -47,7 +47,7 @@ void fsgui_creator_ensure(void)
  * Scale: the recipe speaks 0..100 for both; yuvhook's halation level is 0..400
  * where 120 is a normal CineStill-style glow, so it gets 4x.
  */
-int fsgui_push_film_look(int grain, int halation, int radius)
+static int fsgui_push_film_look(int grain, int halation, int radius)
 {
     char txt[96];
     int n;
@@ -140,7 +140,7 @@ int fsgui_creator_save(void)
 
 /* Everything the recipe describes, back to neutral: a key the file does not have
  * must not keep the value of the wheel that was open before. */
-void fsgui_creator_neutral(void)
+static void fsgui_creator_neutral(void)
 {
     int i;
     for (i = 0; i < FS_CREATOR_WEDGES; i++)
@@ -156,7 +156,7 @@ void fsgui_creator_neutral(void)
 }
 
 /* Parse the part of a .fs recipe the creator owns: what fs_creator_write() emits. */
-int fsgui_creator_parse(const char *txt, int len)
+static int fsgui_creator_parse(const char *txt, int len)
 {
     const char *p = txt, *end = txt + len;
     int sat = 0, rot = 0, lum = 0;
@@ -302,7 +302,7 @@ int fsgui_creator_load_slot(void)
 
 /* ---- Film-sim switch: grain + halation on the photo ---------------------- */
 
-void fsgui_push_look_switch(void)
+static void fsgui_push_look_switch(void)
 {
     char txt[96];
     int n;

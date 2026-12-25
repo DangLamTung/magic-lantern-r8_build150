@@ -333,7 +333,7 @@ void fsgui_apply_wb(void)
     fsg_wb.apply_ms = 1500;
 }
 
-void fsgui_log(const char *stage, const char *path, int size, int rc)
+static void fsgui_log(const char *stage, const char *path, int size, int rc)
 {
     char lb[192];
     int ln = snprintf(lb, sizeof(lb),
@@ -631,7 +631,7 @@ static int r8_install_ud1(const void *blob_83036, uint32_t *out_ptr,
     }
     return 0;
 }
-void fsgui_write_probe(const char *path)
+static void fsgui_write_probe(const char *path)
 {
     uint32_t size = 0;
     struct ibus_buf ibuf;
@@ -701,7 +701,7 @@ static volatile int fsgui_probe_ticks = -1;
 /* Menu state must match the hook that yuvhook restored from its own cfg: read
  * apply= from the bridge file once, otherwise the switch shows OFF while the hook
  * is armed and the next Save would silently write apply=0 (review c-3). */
-void fsgui_sync_look_switch(void)
+static void fsgui_sync_look_switch(void)
 {
     char buf[96];
     FILE *f = FIO_OpenFile("ML/SETTINGS/yuvhook.fs", O_RDONLY);
