@@ -61,6 +61,7 @@
 #include "lvinfo.h"
 #include "beep.h"
 #include "craw_crx.h"
+#include "r8_audio.h"
 #include "crx_size.h"
 #include "raw.h"
 #include "zebra.h"
@@ -122,6 +123,7 @@ static int cam_100d = 0;
 static int cam_1100d = 0;
 
 static int crx_supported = 0;       /* Canon CRX encoder, see craw_crx.h */
+static int audio_supported = 0;     /* sound in the MLV, see r8_audio.h */
 
 static int cam_5d3 = 0;
 static int cam_5d3_113 = 0;
@@ -278,6 +280,7 @@ static CONFIG_INT("raw.small.hacks", small_hacks, 1);
 
 static CONFIG_INT("raw.h264.proxy", h264_proxy_menu, 0);
 static CONFIG_INT("raw.sync_beep", sync_beep, 1);
+static CONFIG_INT("raw.audio", mlv_audio, 0);
 
 static CONFIG_INT("raw.output_format", output_format, 3);
 /* mirror of Canon's "Standby: Low res." movie setting */
@@ -557,6 +560,13 @@ static GUARDED_BY(RawRecTask)   mlv_rtci_hdr_t rtci_hdr;
 static GUARDED_BY(RawRecTask)   mlv_wbal_hdr_t wbal_hdr;
 static GUARDED_BY(LiveViewTask) mlv_vidf_hdr_t vidf_hdr;
 static GUARDED_BY(RawRecTask)   uint64_t mlv_start_timestamp = 0;
+
+/* sound in the MLV */
+static GUARDED_BY(RawRecTask)   mlv_wavi_hdr_t wavi_hdr;
+static GUARDED_BY(RawRecTask)   int audio_clip = 0;             /* this clip has sound */
+static GUARDED_BY(RawRecTask)   int audio_active = 0;           /* still to be stopped */
+static GUARDED_BY(RawRecTask)   int chunk_audio_count = 0;      /* AUDF blocks in this chunk */
+static volatile uint64_t        audio_first_vidf = 0;           /* timestamp of the first frame */
        GUARDED_BY(RawRecTask)   uint32_t raw_rec_trace_ctx = TRACE_ERROR;
 
 static int raw_rec_should_preview(void);
@@ -3745,6 +3755,7 @@ void process_frame(int next_fullsize_buffer_pos)
     /* set VIDF metadata for this frame */
     vidf_hdr.frameNumber = slots[capture_slot].frame_number - 1;
     mlv_set_timestamp((mlv_hdr_t*)&vidf_hdr, mlv_start_timestamp);
+    if (!audio_first_vidf) audio_first_vidf = vidf_hdr.timestamp;
     vidf_hdr.cropPosX = crop_x();
     vidf_hdr.cropPosY = crop_y();
     vidf_hdr.panPosX = skip_x;
@@ -4019,6 +4030,10 @@ int write_mlv_chunk_headers(FILE *f, int chunk, int card_index)
         fail |= !mlv_write_hdr(f, (mlv_hdr_t *)&lens_hdr);
         fail |= !mlv_write_hdr(f, (mlv_hdr_t *)&rtci_hdr);
         fail |= !mlv_write_hdr(f, (mlv_hdr_t *)&wbal_hdr);
+        if (audio_clip)
+        {
+            fail |= !mlv_write_hdr(f, (mlv_hdr_t *)&wavi_hdr);
+        }
         fail |= mlv_write_vers_blocks(f, mlv_start_timestamp);
     }
     
@@ -4064,6 +4079,8 @@ static REQUIRES(RawRecTask)
 void finish_chunk(FILE *f, int card_index)
 {
     file_hdr[card_index].videoFrameCount = chunk_frame_count[card_index];
+    file_hdr[card_index].audioFrameCount = chunk_audio_count;
+    chunk_audio_count = 0;
     
     /* call the CBRs which may update fields */
     mlv_rec_call_cbr(MLV_REC_EVENT_BLOCK, (mlv_hdr_t *)&file_hdr[card_index]);
@@ -4245,6 +4262,93 @@ void clip_log_write(const char * text, int len)
     int has_clip = raw_movie_filename && raw_movie_filename[0];
     snprintf(path, sizeof(path), "ML/LOGS/%s.LOG", has_clip ? clip_name() : "RAWREC");
     log_append(path, text, len);
+}
+
+static const char * audio_refused()
+{
+    if (!audio_supported) return "not available on this camera";
+    if (use_h264_proxy() || RECORDING_H264) return "sound is in the H.264 file";
+    if (card_spanning) return "not with Card Spanning";
+    /* these leave out frames; the sound would go on */
+    if (pre_record || rec_trigger) return "not with Pre-record / Rec trigger";
+    return r8_audio_check();
+}
+
+/* After init_mlv_chunk_headers (time 0 is set there), before the headers are written.
+ * If there is no sound, the video is recorded anyway. */
+static REQUIRES(RawRecTask)
+void audio_start()
+{
+    audio_clip = 0;
+    audio_active = 0;
+    audio_first_vidf = 0;
+    chunk_audio_count = 0;
+
+    if (!mlv_audio)
+        return;
+
+    const char * why = audio_refused();
+    if (!why) why = r8_audio_start(mlv_start_timestamp);
+    if (why)
+    {
+        char msg[80];
+        int len = snprintf(msg, sizeof(msg), "AUDIO off: %s\n", why);
+        clip_log_write(msg, MIN(len, (int) sizeof(msg) - 1));
+        NotifyBox(5000, "MLV without sound:\n%s", why);
+        return;
+    }
+    audio_clip = audio_active = 1;
+
+    memset(&wavi_hdr, 0, sizeof(wavi_hdr));
+    mlv_set_type((mlv_hdr_t *)&wavi_hdr, "WAVI");
+    mlv_set_timestamp((mlv_hdr_t *)&wavi_hdr, mlv_start_timestamp);
+    wavi_hdr.blockSize = sizeof(mlv_wavi_hdr_t);
+    wavi_hdr.format = 1;        /* PCM */
+    wavi_hdr.channels = 2;
+    wavi_hdr.samplingRate = 48000;
+    wavi_hdr.bytesPerSecond = 48000 * 4;
+    wavi_hdr.blockAlign = 4;
+    wavi_hdr.bitsPerSample = 16;
+
+    for (int i = 0; i < CARD_COUNT; i++)
+        file_hdr[i].audioClass = 1;     /* WAV */
+}
+
+/* write one block of sound, if there is one. Returns 0 if writing failed. */
+static REQUIRES(RawRecTask)
+int audio_write(FILE **pf, int *more)
+{
+    int size;
+    void * block = audio_active ? r8_audio_block(&size) : 0;
+    *more = block != 0;
+    if (!block)
+        return 1;
+
+    int t0 = get_ms_clock();
+    if (!write_frames(pf, block, 0, size, 0, 0))
+        return 0;
+    writing_time[0] += get_ms_clock() - t0;
+    chunk_audio_count++;
+    return 1;
+}
+
+/* Stop the sound and write what is left (f = NULL: throw it away). Can be called again.
+ * Before PauseLiveView: Canon switches its level meter off there. */
+static REQUIRES(RawRecTask)
+void audio_finish(FILE **pf)
+{
+    if (!audio_active)
+        return;
+
+    r8_audio_stop();
+    int more = 1;
+    while (pf && more)
+    {
+        if (!audio_write(pf, &more))
+            break;
+    }
+    r8_audio_end();
+    audio_active = 0;
 }
 
 static int crx_refuse(const char * reason)
@@ -4526,6 +4630,7 @@ void raw_video_rec_task(uint32_t card_index)
         mlv_rec_call_cbr(MLV_REC_EVENT_STARTING, NULL);
 
         init_mlv_chunk_headers(&raw_info);
+        audio_start();
         written_total[card_index] = written_chunk[card_index] = write_mlv_chunk_headers(f, mlv_chunk, card_index);
         if (!written_chunk[card_index])
         {
@@ -4584,6 +4689,15 @@ void raw_video_rec_task(uint32_t card_index)
         if (buffer_full)
         {
             goto abort_and_check_early_stop;
+        }
+
+        if (card_index == 0 && audio_active)
+        {
+            int more;
+            if (!audio_write(&f, &more))
+            {
+                goto abort;
+            }
         }
         
         if (use_h264_proxy())
@@ -4842,8 +4956,17 @@ void raw_video_rec_task(uint32_t card_index)
         {
 abort:
             last_block_size = 0; /* ignore early stop check */
+            if (card_index == 0)
+            {
+                audio_finish(NULL);     /* can't write any more */
+            }
 
 abort_and_check_early_stop:
+
+            if (card_index == 0)
+            {
+                audio_finish(&f);
+            }
 
             if (!RECORDING_H264 && card_index == 0)
             {
@@ -4875,6 +4998,10 @@ abort_and_check_early_stop:
     
     /* done, this will stop the vsync CBR and the copying task */
     raw_recording_state = RAW_FINISHING;
+    if (card_index == 0)
+    {
+        audio_finish(&f);
+    }
     mlv_rec_call_cbr(MLV_REC_EVENT_STOPPING, NULL);
 
     /* wait until the other tasks calm down */
@@ -5027,6 +5154,10 @@ abort_and_check_early_stop:
     }
 
 cleanup:
+    if (card_index == 0)
+    {
+        audio_finish(NULL);     /* only if the clip did not start */
+    }
     if (f)
         finish_chunk(f, card_index);
     if (!written_total[card_index]
@@ -5057,6 +5188,9 @@ cleanup:
             if (n > (int)sizeof(pm) - 1) n = (int)sizeof(pm) - 1;   /* snprintf may truncate */
             log_append("ML/LOGS/RAWREC.LOG", pm, n);        /* one line per clip */
             if (raw_movie_filename && raw_movie_filename[0]) clip_log_write(pm, n);
+            static char al[1024];
+            n = audio_clip ? r8_audio_report(al, sizeof(al), audio_first_vidf) : 0;
+            if (n && raw_movie_filename && raw_movie_filename[0]) clip_log_write(al, n);
             if (dbg_frames_written == 0)
                 NotifyBox(8000, "RAW: 0 frames saved\n%s", dbg_reason_txt);
         }
@@ -5307,6 +5441,19 @@ static struct menu_entry raw_format_menu[] =
     MENU_EOL,
 };
 
+static MENU_UPDATE_FUNC(mlv_audio_update)
+{
+    const char * why = audio_refused();
+    if (!audio_supported)
+    {
+        MENU_SET_WARNING(MENU_WARN_NOT_WORKING, "Not available on this camera.");
+    }
+    else if (mlv_audio && why && RAW_IS_IDLE)
+    {
+        MENU_SET_WARNING(MENU_WARN_NOT_WORKING, "No sound now: %s.", why);
+    }
+}
+
 static struct menu_entry raw_recording_menu[] =
 {
     {
@@ -5320,6 +5467,14 @@ static struct menu_entry raw_recording_menu[] =
                  "Slow (not real-time) and low-resolution, but has correct framing.\n"
                  "Freeze LiveView for more speed; uses 'Framing' preview if Global Draw ON.\n",
         .depends_on = DEP_GLOBAL_DRAW,
+    },
+    {
+        .name    = "Sound in MLV",
+        .priv    = &mlv_audio,
+        .max     = 1,
+        .update  = mlv_audio_update,
+        .help    = "Record 48 kHz 16-bit stereo into the MLV. EXPERIMENTAL, not tested yet.",
+        .help2   = "Levels and microphone: Canon menu, Sound recording.",
     },
     {
         .name    = "Pre-record",
@@ -5448,7 +5603,7 @@ static struct menu_entry raw_video_menu[] =
         .max = 1,
         .update = raw_main_update,
         .depends_on = DEP_LIVEVIEW | DEP_MOVIE_MODE,
-        .help = "Record RAW video (MLV format, no sound, basic metadata).",
+        .help = "Record RAW video (MLV format, basic metadata). Sound: see RAW setting.",
         .help2 = "Press LiveView to start recording.",
     },
     {
@@ -5490,7 +5645,7 @@ static struct menu_entry raw_video_menu[] =
         .update = h264_proxy_update,
         .depends_on = DEP_LIVEVIEW | DEP_MOVIE_MODE,
         .help   = "Record a H.264 video at the same time.",
-        .help2  = "R8 has one card slot: sound comes from the H.264 file, not the MLV.\n"
+        .help2  = "With the proxy, sound is in the H.264 file, not in the MLV.\n"
                   "Only fits the card in low-res standby (1920x540 RAW + 1080p H.264).",
     },
 };
@@ -5849,6 +6004,7 @@ static unsigned int raw_rec_init()
     }
 
     crx_supported = is_camera("R8", "1.5.0");       /* ROM addresses in craw_crx.c */
+    audio_supported = is_camera("R8", "1.5.0");     /* ROM addresses in r8_audio.c */
     output_format_max =
         crx_supported ? OUTPUT_10BIT_CRX :
         version == 5  ? OUTPUT_AUTO_BIT_LOSSLESS :  // so far, only Digic 5 has working lossless JPEG
@@ -5916,6 +6072,7 @@ MODULE_CONFIGS_START()
     MODULE_CONFIG(small_hacks)
     MODULE_CONFIG(warm_up)
     MODULE_CONFIG(sync_beep)
+    MODULE_CONFIG(mlv_audio)
     MODULE_CONFIG(output_format)
     MODULE_CONFIG(standby_low_res)
     MODULE_CONFIG(h264_proxy_menu)
