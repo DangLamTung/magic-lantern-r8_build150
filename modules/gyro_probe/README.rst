@@ -9,9 +9,8 @@ Logs the EOS R8 gyro and accelerometer while Canon records video
 
 Menu ``Gyro``: start the log, stop and save, two calibrations.
 
-4K25 H.264 clips can get an aligned ``MVI_xxxx.GCSV``; its accuracy is not
-proven. Open Gate, 10-bit and all other modes get ``MVI_xxxx_RAW.GCSV``, which
-is not aligned to the video. The reason is in ``ML/LOGS/MVI_xxxx.SYNC``.
+4K and Open Gate clips at 25p with a fixed shutter get ``MVI_xxxx.GCSV``,
+aligned to the video. All other modes get ``MVI_xxxx_RAW.GCSV``, which is not. The reason is in ``ML/LOGS/MVI_xxxx.SYNC``.
 
 Do not load ``eislog.mo`` at the same time.
 

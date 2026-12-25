@@ -1,16 +1,17 @@
 /** gyroprb: gyro and accelerometer log for Gyroflow, EOS R8 1.5.0. See docs/GYRO.md.
  *
  * Between "start" and "stop" an HPTimer interrupt reads the IMU block (0xD9005000) every
- * 125 us and keeps the samples that changed in RAM. A task writes them to the card. What is
+ * 500 us and keeps the samples that changed in RAM. A task writes them to the card. What is
  * needed to align them with the video comes from hooks on Canon's own functions:
  *
  *   SensorDriverState transitions (*0x16030)   (5,9) start and (5,10) end of the readout timer
  *   EISSyncTimer0/1, their caller 0xE0A3A1A4   once per frame, with Canon's frame counter
  *   MP4W_AppendTimeCode, MVR_TimeCodeCountCBR  timecode of each recorded frame
  *
- * After "stop", sync_compute_anchor() checks all of it. Only if every check passes (4K25, one
- * REC, real readout, known exposure) MVI_xxxx.GCSV is written with t = 0 at frame 0. In all
- * other cases MVI_xxxx_RAW.GCSV is kept, and the reason goes to ML/LOGS/MVI_xxxx.SYNC.
+ * After "stop", sync_compute_anchor() checks all of it. Only if every check passes (4K or Open
+ * Gate at 25p, one REC, expected sensor timing, known exposure) MVI_xxxx.GCSV is written with
+ * t = 0 at frame 0. In all other cases MVI_xxxx_RAW.GCSV is kept, and the reason goes to
+ * ML/LOGS/MVI_xxxx.SYNC.
  *
  * Two clocks: SENS/EIS/IMU rows use sync_now_us(), VSYNC/REC rows get_us_clock().
  * Hooks and interrupts only read registers and write to RAM; files are written by tasks.
@@ -48,11 +49,11 @@ extern int mmu_reserve_pages_for_patches(const struct patch *patches, uint32_t c
 
 #define PROBE_LOG       "ML/LOGS/GYRO_PROBE.LOG"
 
-static CONFIG_INT("gyro_probe.sync_us", gp_sync_us, 125); /* HPTimer IMU sample period (us) */
+static CONFIG_INT("gyro_probe.sync_us", gp_sync_us, 500); /* HPTimer IMU sample period (us) */
 static CONFIG_INT("gyro_probe.sync_sensor", gp_sync_sensor, 1); /* 1 = SensorDriverState spy (true HW readout events); 0 = skip */
 static CONFIG_INT("gyro_probe.sync_eis", gp_sync_eis, 1);       /* 1 = capture EIS timer callbacks (EISSyncTimer0/1) */
 static CONFIG_INT("gyro_probe.auto_rec", gp_auto_rec, 0);
-static CONFIG_INT("gyro_probe.anchor_shift", gp_anchor_shift, -1); /* frames added to MVRTC-derived vt0; -1 provisional, 4K25 only */
+static CONFIG_INT("gyro_probe.anchor_shift", gp_anchor_shift, -1); /* frames added to MVRTC-derived vt0; -1 confirmed for Open Gate 25p */
 static CONFIG_INT("gyro_probe.exposure_us", gp_exposure_us, 0); /* 0 = MP4 EXIF; >0 = explicit exposure for tests (20000 = 1/50) */
 
 static int logf_append(const char *path, const char *text)
@@ -113,7 +114,7 @@ static void read_imu(struct imu_sample *s)
 }
 
 /* =============================== sync mode =============================== */
-#define SYNC_IMU_MAX     120000u   /* change samples; 16 B each = 1.92 MB */
+#define SYNC_IMU_MAX     120000u   /* change samples; 16 B each = 1.92 MB, 60 s at 500 us */
 #define SYNC_VSYNC_MAX   6000u     /* 2 min at 50 fps */
 #define SYNC_REC_MAX     4096u
 #define SYNC_SENS_MAX    32768u
@@ -267,7 +268,7 @@ static volatile uint32_t *sync_vsync;
 static volatile uint32_t sync_imu_n, sync_vsync_n, sync_rec_n, sync_imu_wrapped;
 static volatile int sync_active, sync_stop, sync_done, sync_auto;
 static volatile uint64_t sync_t0;
-/* Single timebase: the 8 kHz IMU HPTimer ISR owns the 20-bit timer extension
+/* Single timebase: the IMU HPTimer ISR owns the 20-bit timer extension
  * (sync_imu_last_timer + sync_imu_us_acc).  EIS and sensor ISRs timestamp
  * from that same clock, so they cannot drift/wrap if their own timer pauses
  * for more than 1.048 s.  VSYNC and REC deliberately keep the independent
@@ -688,7 +689,7 @@ static unsigned int gyro_sync_vsync_cbr(unsigned int ctx)
     return 0;
 }
 
-/* High-rate IMU sampler: HPTimer ISR at gyro_probe.sync_us (default 125 us = 8 kHz).
+/* High-rate IMU sampler: HPTimer ISR at gyro_probe.sync_us (default 500 us = 2 kHz).
  * ISR context: only raw timer + shmem reads + ring write; never FIO/prop.
  * Store a sample only when any gyro/accel value changes (so the CSV is the
  * change stream, timestamped by the poll where the new value was first seen;
@@ -806,7 +807,7 @@ static int gcs_open(void)
         "GYROFLOW IMU LOG\n"
         "version,1.3\n"
         "id,canon_eos_r8_gyro_probe\n"
-        "orientation,XYZ\n"
+        "orientation,yxz\n"
         "vendor,Canon\n"
         "videofilename,UNKNOWN\n"
         "frame_readout_time,0.000000\n"
@@ -859,13 +860,21 @@ static void gcs_abort(void)
     gcs_ok = 0;
 }
 
-/* ==================== synced-GCSV gates (4K25 only) ====================
+/* ==================== synced-GCSV gates (25p only) ====================
  * SYNCED is written only if every gate below holds; anything else keeps the
  * raw stream and logs the reason.  There are no fallback guesses here. */
 #define GATE_PERIOD_US      40000u
 #define GATE_FPS            25u
 #define GATE_WIDTH          3840u
 #define GATE_HEIGHT         2160u
+#define GATE_HEIGHT_OG      2560u           /* Open Gate */
+#define FOURCC_AVC1         0x61766331u     /* H.264, 8-bit */
+#define FOURCC_HVC1         0x68766331u     /* HEVC, 10-bit */
+/* In Open Gate (5,9)->(5,10) is a timer interval of 27.16 ms, not the readout. Readout and
+ * middle of the readout were measured by matching the gyro with the picture (MVI_7799, 7839). */
+#define OG_TIMER_US         27160u
+#define OG_READOUT_US       17600u
+#define OG_MID_US           7200u           /* (5,9) -> middle of the readout */
 #define GATE_TC_RATE_25P    0x9C4u          /* timecode object rate, fps * 100 */
 #define TC_OBJ_GLOBAL       0x5928u         /* -> timecode object: +0x20 DF flag, +0x68 rate */
 #define MP4_BUF_SIZE        65536u
@@ -886,9 +895,10 @@ struct sync_anchor_info {
     int      ok;
     char     reason[96];        /* why the clip stays RAW */
     uint32_t vd0_us;            /* real SENS (5,9) of frame 0 */
-    uint32_t anchor_us;         /* vd0 + readout/2 - exposure/2 */
+    uint32_t anchor_us;         /* vd0 + mid - exposure/2 */
     uint32_t clip_end_us;
     uint32_t readout_us;
+    uint32_t mid_us;            /* (5,9) -> middle of the readout */
     uint32_t exposure_us;
     uint32_t frame_period_us;
     uint32_t tmcd0;
@@ -1254,10 +1264,10 @@ static int gate_rec(struct sync_anchor_info *out)
 static int gate_mode(struct sync_anchor_info *out, const struct mp4_info *mi)
 {
     if (!mi->moov_ok) return raw_because(out, "MP4 not readable");
-    if (mi->codec != 0x61766331u)
-        return raw_because(out, "codec %08X, need avc1 (H.264)", (unsigned)mi->codec);
-    if (mi->width != GATE_WIDTH || mi->height != GATE_HEIGHT)
-        return raw_because(out, "size %dx%d, only 3840x2160", (int)mi->width, (int)mi->height);
+    if (mi->codec != FOURCC_AVC1 && mi->codec != FOURCC_HVC1)
+        return raw_because(out, "codec %08X, need avc1 or hvc1", (unsigned)mi->codec);
+    if (mi->width != GATE_WIDTH || (mi->height != GATE_HEIGHT && mi->height != GATE_HEIGHT_OG))
+        return raw_because(out, "size %dx%d, need 3840x2160 or 3840x2560", (int)mi->width, (int)mi->height);
     if (!mi->cfr25) return raw_because(out, "MP4 is not constant 25.000 fps");
     if (!tc_obj_n) return raw_because(out, "timecode object not found");
     if (tc_obj_changed) return raw_because(out, "timecode mode changed in clip");
@@ -1307,7 +1317,7 @@ static int gate_timecode(struct sync_anchor_info *out, const struct mp4_info *mi
     if (gp_anchor_shift < -2 || gp_anchor_shift > 2)
         return raw_because(out, "anchor_shift=%d out of range", gp_anchor_shift);
     out->tmcd0 = tc0;
-    /* 4K25 only (gate_mode).  -1 is provisional: one clip, see docs/GYRO.md. */
+    /* -1 is confirmed by the picture for Open Gate, see docs/GYRO.md. */
     out->vt0 = (int32_t)tc0 - off + gp_anchor_shift;
     return 1;
 }
@@ -1334,6 +1344,8 @@ static int gate_frames(struct sync_anchor_info *out, const struct mp4_info *mi)
         return raw_because(out, "period %d us, need 40000", (int)period);
     out->frame_period_us = period;
 
+    int og = mi->height == GATE_HEIGHT_OG;
+    uint32_t ro_need = og ? OG_TIMER_US : 14000u;
     uint32_t k = 0, vd = 0, sum = 0;
     int have_vd = 0;
     for (uint32_t i = 0; i < sync_sens_n && k < n; i++)
@@ -1353,8 +1365,8 @@ static int gate_frames(struct sync_anchor_info *out, const struct mp4_info *mi)
         }
         else if (s->input == 10 && have_vd)
         {
-            uint32_t ro = s->t_us - vd;             /* measured 13.85..14.12 ms */
-            if (ro < 13000u || ro > 15000u)
+            uint32_t ro = s->t_us - vd;             /* 4K25: 13.85..14.12 ms */
+            if (ro + 1000u < ro_need || ro > ro_need + 1000u)
                 return raw_because(out, "readout %d us at frame %d", (int)ro, (int)k);
             if (k == 0) out->vd0_us = vd;
             sum += ro;
@@ -1364,8 +1376,14 @@ static int gate_frames(struct sync_anchor_info *out, const struct mp4_info *mi)
     }
     if (k != n) return raw_because(out, "SENS covers %d of %d frames", (int)k, (int)n);
     out->readout_us = sum / n;
-    if (out->readout_us < 13500u || out->readout_us > 14500u)
-        return raw_because(out, "readout %d us, need ~14000", (int)out->readout_us);
+    if (out->readout_us + 500u < ro_need || out->readout_us > ro_need + 500u)
+        return raw_because(out, "readout %d us, need ~%d", (int)out->readout_us, (int)ro_need);
+    out->mid_us = out->readout_us / 2u;
+    if (og)
+    {
+        out->readout_us = OG_READOUT_US;
+        out->mid_us = OG_MID_US;
+    }
     return 1;
 }
 
@@ -1445,7 +1463,7 @@ static void sync_compute_anchor(struct sync_anchor_info *out, const struct mp4_i
     gate_eis(out);
     /* Gyroflow treats a frame timestamp as mid-readout, and GCSV has no exposure
      * field, so the centre-row mid-exposure instant is baked into t=0. */
-    out->anchor_us = out->vd0_us + out->readout_us / 2u - out->exposure_us / 2u;
+    out->anchor_us = out->vd0_us + out->mid_us - out->exposure_us / 2u;
     out->clip_end_us = out->anchor_us + sync_mp4tc_n * out->frame_period_us + out->readout_us;
     if (!gate_imu(out)) return;
     out->ok = 1;
@@ -1527,7 +1545,7 @@ static uint32_t gcs_write_synced(const char *base, const struct sync_anchor_info
              "GYROFLOW IMU LOG\n"
              "version,1.3\n"
              "id,canon_eos_r8_gyro_probe\n"
-             "orientation,XYZ\n"
+             "orientation,yxz\n"
              "vendor,Canon\n"
              "videofilename,%s.MP4\n"
              "frame_readout_time,%d.%03d000\n"
@@ -1544,7 +1562,7 @@ static uint32_t gcs_write_synced(const char *base, const struct sync_anchor_info
              "frame_readout_us,%d\n"
              "frame_period_us,%d\n"
              "caller0_us,%d\n"
-             "readout_source,legacy_timer_gap\n"  /* 14 ms timer gap; disputed vs ROM ~17.25 / image ~15.5 */
+             "readout_source,%s\n"
              "eis_phases_us,%s\n"
              "t,gx,gy,gz,ax,ay,az,frame\n",
              base, (int)ro_ms, (int)ro_frac,
@@ -1553,13 +1571,13 @@ static uint32_t gcs_write_synced(const char *base, const struct sync_anchor_info
              (int)ai->tmcd0, (int)ai->exposure_us, (int)ai->readout_us,
              (int)ai->frame_period_us,
              (int)(ai->caller0_us - ai->anchor_us),
+             ai->readout_us == OG_READOUT_US ? "picture" : "timer_gap",
              ai->eis_valid ? eis_buf : "NA");
     int hlen = (int)strlen(line);
     int ok = FIO_WriteFile(f, line, hlen) == hlen;
 
     /* 1 kHz GCSV: evenly spaced rows, each the time-weighted average of the
-     * 8 kHz ring over (t-1000, t], stamped at interval end.  t=0 is the frame-0
-     * anchor; frame = (t - anchor) / 40000.  Gyroflow ignores the extra frame
+     * ring over (t-500, t+500].  t=0 is the frame-0 anchor; frame = (t - anchor) / 40000.  Gyroflow ignores the extra frame
      * column (8 columns; <10). */
     uint32_t written = 0;
     uint32_t valid = sync_imu_wrapped ? SYNC_IMU_MAX : sync_imu_n;
@@ -1572,8 +1590,8 @@ static uint32_t gcs_write_synced(const char *base, const struct sync_anchor_info
     for (uint32_t out_t = ai->anchor_us; ok; out_t += 1000u)
     {
         if (out_t > ai->clip_end_us) break;
-        int64_t win_start = (int64_t)out_t - 1000;
-        int64_t win_end = out_t;
+        int64_t win_start = (int64_t)out_t - 500;
+        int64_t win_end = (int64_t)out_t + 500;
         int64_t s_gx = 0, s_gy = 0, s_gz = 0, s_ax = 0, s_ay = 0, s_az = 0;
         int64_t total = 0;
         /* Advance prev/scan to the last sample at or before win_start. */
@@ -1743,7 +1761,7 @@ static void gyro_sync_start(void *priv, int delta)
     sync_done = 0;
     sync_t0 = get_us_clock();
     /* Start the single IMU-owned clock before enabling any ISR.  EIS/SENS use
-     * sync_now_us() on this clock; IMU itself extends it at 8 kHz. */
+     * sync_now_us() on this clock; IMU itself extends it. */
     sync_imu_last_timer = GET_DIGIC_TIMER();
     sync_imu_us_acc = 0;
     sync_imu_t0 = (uint32_t)(get_us_clock() - sync_t0);
@@ -2137,7 +2155,7 @@ static struct menu_entry gyro_menu[] = {
     {
         .name = "Gyro log: stop (save GCSV)",
         .select = gyro_sync_stop,
-        .help = "4K25 fixed shutter, one REC per log: MVI_xxxx.GCSV. Anything else: MVI_xxxx_RAW.GCSV + reason.",
+        .help = "4K/Open Gate 25p, fixed shutter, one REC per log: MVI_xxxx.GCSV. Anything else: MVI_xxxx_RAW.GCSV + reason.",
     },
     {
         .name = "Calibrate: gyro bias (still 10s)",
