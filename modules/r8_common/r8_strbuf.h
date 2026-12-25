@@ -82,7 +82,8 @@ static inline int r8_sb_vprintf(struct r8_strbuf *sb, const char *fmt, va_list a
     return n;
 }
 
-static inline int r8_sb_printf(struct r8_strbuf *sb, const char *fmt, ...)
+__attribute__((unused))
+static int r8_sb_printf(struct r8_strbuf *sb, const char *fmt, ...)
 {
     va_list ap;
     va_start(ap, fmt);
@@ -116,7 +117,8 @@ static inline int r8_sb_append_str(struct r8_strbuf *sb, const char *s)
 }
 
 /* Safe wrapper around snprintf that prevents max_len <= 1 underflow in ML's stdio.c. */
-static inline int r8_safe_snprintf(char *buf, int cap, const char *fmt, ...)
+__attribute__((unused))
+static int r8_safe_snprintf(char *buf, int cap, const char *fmt, ...)
 {
     if (!buf || cap <= 0) return 0;
     if (cap == 1) {

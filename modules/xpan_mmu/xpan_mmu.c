@@ -260,16 +260,13 @@ static int lv_write_row(const struct lv_row *r, uint32_t h_l, char *err, int err
 
     for (i = 0; i < 4; i++)
     {
-        uint32_t addr, stock, val;
+        uint32_t addr, stock;
 
         if (!(r->mask & words[i].bit)) continue;
         addr  = r->addr + words[i].off;
         stock = (words[i].off == LV_W5)  ? r->stock5  :
                 (words[i].off == LV_W7)  ? r->stock7 :
                 (words[i].off == LV_W9)  ? r->stock9 : r->stock11;
-        val   = (words[i].off == LV_W5)  ? win_h :
-                (words[i].off == LV_W7)  ? win_h :
-                (words[i].off == LV_W9)  ? (uint32_t)y_area : y_vram;
 
         if (rd32(addr) != stock)
         {
@@ -280,12 +277,13 @@ static int lv_write_row(const struct lv_row *r, uint32_t h_l, char *err, int err
     }
     /* All words verified against stock; now apply atomically under cli()/sei(). */
     uint32_t fl = cli();
-    for (i = 0; i < (int)(sizeof(words) / sizeof(words[0])); i++)
+    for (i = 0; i < 4; i++)
     {
+        if (!(r->mask & words[i].bit)) continue;
         uint32_t addr  = r->addr + words[i].off;
-        uint32_t stock = (words[i].off == LV_W5)  ? r->w5  :
-                         (words[i].off == LV_W7)  ? r->w7  :
-                         (words[i].off == LV_W9)  ? r->w9  : r->w11;
+        uint32_t stock = (words[i].off == LV_W5)  ? r->stock5  :
+                         (words[i].off == LV_W7)  ? r->stock7  :
+                         (words[i].off == LV_W9)  ? r->stock9  : r->stock11;
         uint32_t val   = (words[i].off == LV_W5)  ? win_h :
                          (words[i].off == LV_W7)  ? win_h :
                          (words[i].off == LV_W9)  ? (uint32_t)y_area : y_vram;

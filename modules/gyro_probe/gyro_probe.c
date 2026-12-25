@@ -2347,14 +2347,14 @@ static unsigned int gyro_deinit(void)
     }
     if (!auto_running)
     {
-        if (sync_imu) { free(sync_imu); sync_imu = NULL; }
-        if (sync_rec) { free(sync_rec); sync_rec = NULL; }
-        if (sync_vsync) { free(sync_vsync); sync_vsync = NULL; }
-        if (sync_sens) { free(sync_sens); sync_sens = NULL; }
-        if (sync_eis) { free(sync_eis); sync_eis = NULL; }
-        if (sync_caller) { free(sync_caller); sync_caller = NULL; }
-        if (sync_mp4tc) { free(sync_mp4tc); sync_mp4tc = NULL; }
-        if (sync_mvrtc) { free(sync_mvrtc); sync_mvrtc = NULL; }
+        if (sync_imu) { free((void *)sync_imu); sync_imu = NULL; }
+        if (sync_rec) { free((void *)sync_rec); sync_rec = NULL; }
+        if (sync_vsync) { free((void *)sync_vsync); sync_vsync = NULL; }
+        if (sync_sens) { free((void *)sync_sens); sync_sens = NULL; }
+        if (sync_eis) { free((void *)sync_eis); sync_eis = NULL; }
+        if (sync_caller) { free((void *)sync_caller); sync_caller = NULL; }
+        if (sync_mp4tc) { free((void *)sync_mp4tc); sync_mp4tc = NULL; }
+        if (sync_mvrtc) { free((void *)sync_mvrtc); sync_mvrtc = NULL; }
     }
     return 0;
 }

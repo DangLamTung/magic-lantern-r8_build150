@@ -15,9 +15,9 @@
 #include <menu.h>
 #include <config.h>
 #include <stdio.h>
+#include <propvalues.h>
 #include <fio-ml.h>
 
-extern volatile int battery_level_bars;
 extern volatile int r8_batt_check;
 extern volatile uint32_t r8_batt_rpt[8];
 extern volatile uint32_t r8_batt_rpt_len;
@@ -39,7 +39,7 @@ static int batt_pct(void)
 static unsigned int batt_v_draw_cbr(unsigned int ctx)
 {
     (void)ctx;
-    if (!batt_v_enabled || !DISPLAY_IS_ON || gui_menu_shown())
+    if (!batt_v_enabled || !display_is_on() || gui_menu_shown())
         return 0;
 
     int pct = batt_pct();

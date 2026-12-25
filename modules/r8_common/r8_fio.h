@@ -1,10 +1,4 @@
-/* Safe FIO and dynamic DCIM discovery helpers for Canon EOS R8 1.5.0 modules.
- *
- * - Chunked read/write using an 8 KB fio_malloc bounce buffer avoids R8's
- *   >8 KB cached-buffer FIO assert when reading/writing into malloc() or .bss.
- * - Dynamic DCIM folder & latest-file lookup fixes hardcoded DCIM/100CANON,
- *   empty get_dcim_dir_suffix(), AdobeRGB _MG_ prefixes, and 9999->0001 rollover.
- */
+/* Safe FIO and dynamic DCIM discovery helpers for Canon EOS R8 1.5.0 modules. */
 #ifndef _R8_COMMON_FIO_H_
 #define _R8_COMMON_FIO_H_
 
@@ -34,7 +28,6 @@ static inline int r8_has_ext_ci(const char *name, const char *ext)
 
 /* Pure helper: extract numeric DCF index (0001..9999) from any valid DCF name
  * like "IMG_1234.JPG", "_MG_1234.JPG", "MVI_0042.MP4", "ABCD9999.CR3".
- * Returns -1 if not a valid 4-digit DCF stem.
  */
 static inline int r8_dcf_number(const char *name)
 {
@@ -54,7 +47,8 @@ static inline int r8_dcf_number(const char *name)
 #include <dryos.h>
 #include <fio-ml.h>
 
-static inline int r8_fio_read_chunked(FILE *f, void *dst, uint32_t len)
+__attribute__((unused))
+static int r8_fio_read_chunked(FILE *f, void *dst, uint32_t len)
 {
     if (!f || (!dst && len > 0)) return -1;
     if (len == 0) return 0;
@@ -80,7 +74,8 @@ static inline int r8_fio_read_chunked(FILE *f, void *dst, uint32_t len)
     return (int)done;
 }
 
-static inline int r8_fio_write_chunked(FILE *f, const void *src, uint32_t len)
+__attribute__((unused))
+static int r8_fio_write_chunked(FILE *f, const void *src, uint32_t len)
 {
     if (!f || (!src && len > 0)) return -1;
     if (len == 0) return 0;
@@ -108,7 +103,8 @@ static inline int r8_fio_write_chunked(FILE *f, const void *src, uint32_t len)
 /* Resolve the latest DCIM directory on B:/ (falling back to A:/).
  * Handles empty get_dcim_dir_suffix() and rolls past 100CANON (101CANON..999CANON).
  */
-static inline int r8_dcim_latest_dir(char *out, int cap)
+__attribute__((unused))
+static int r8_dcim_latest_dir(char *out, int cap)
 {
     if (!out || cap < 20) return -1;
     static const char *const roots[] = { "B:/DCIM", "A:/DCIM" };
@@ -116,26 +112,30 @@ static inline int r8_dcim_latest_dir(char *out, int cap)
     char best_path[64];
     best_path[0] = '\0';
 
-    for (int r = 0; r < 2; r++) {
-        struct fio_file fi;
-        struct fio_dirent *de = FIO_FindFirstEx(roots[r], &fi);
-        if (IS_ERROR(de)) continue;
-        do {
-            if ((fi.mode & ATTR_DIRECTORY) &&
-                fi.name[0] >= '1' && fi.name[0] <= '9' &&
-                fi.name[1] >= '0' && fi.name[1] <= '9' &&
-                fi.name[2] >= '0' && fi.name[2] <= '9') {
-                int num = (fi.name[0] - '0') * 100 +
-                          (fi.name[1] - '0') * 10 +
-                          (fi.name[2] - '0');
-                if (num > best_num) {
-                    best_num = num;
-                    snprintf(best_path, sizeof(best_path), "%s/%s", roots[r], fi.name);
+    struct fio_file *file = alloc_fio_file();
+    if (file) {
+        for (int r = 0; r < 2; r++) {
+            struct fio_dirent *de = FIO_FindFirstEx(roots[r], file);
+            if (IS_ERROR(de)) continue;
+            do {
+                struct file_info fi = convert_fio_file_info(file);
+                if ((fi.mode & ATTR_DIRECTORY) &&
+                    fi.name[0] >= '1' && fi.name[0] <= '9' &&
+                    fi.name[1] >= '0' && fi.name[1] <= '9' &&
+                    fi.name[2] >= '0' && fi.name[2] <= '9') {
+                    int num = (fi.name[0] - '0') * 100 +
+                              (fi.name[1] - '0') * 10 +
+                              (fi.name[2] - '0');
+                    if (num > best_num) {
+                        best_num = num;
+                        snprintf(best_path, sizeof(best_path), "%s/%s", roots[r], fi.name);
+                    }
                 }
-            }
-        } while (FIO_FindNextEx(de, &fi) == 0);
-        FIO_FindClose(de);
-        if (best_num >= 0) break;
+            } while (FIO_FindNextEx(de, file) == 0);
+            FIO_FindClose(de);
+            if (best_num >= 0) break;
+        }
+        free(file);
     }
 
     if (best_num >= 0 && best_path[0]) {
@@ -143,25 +143,31 @@ static inline int r8_dcim_latest_dir(char *out, int cap)
         return best_num;
     }
 
-    /* Fallback to ML's DCIM helpers, guarding against empty suffix string. */
+    struct card_info *card = get_shooting_card();
     const char *suf = get_dcim_dir_suffix();
-    int dnum = get_dcim_dir_number();
-    if (dnum < 100 || dnum > 999) dnum = 100;
+    int dnum = (card && card->folder_number >= 100 && card->folder_number <= 999)
+                   ? card->folder_number : 100;
+    const char *drv = (card && card->drive_letter[0]) ? card->drive_letter : "B";
     const char *use_suf = (suf && suf[0]) ? suf : "CANON";
-    snprintf(out, (size_t)cap, "B:/DCIM/%03d%s", dnum, use_suf);
+    snprintf(out, (size_t)cap, "%s:/DCIM/%03d%s", drv, dnum, use_suf);
     return dnum;
 }
 
 /* Find latest file matching extension (case-insensitive) in dir.
  * Uses modification timestamp first, then DCF 4-digit number to handle rollover.
  */
-static inline int r8_find_latest_dcim_file(const char *dir, const char *ext,
-                                           char *out_name, int out_cap)
+__attribute__((unused))
+static int r8_find_latest_dcim_file(const char *dir, const char *ext,
+                                    char *out_name, int out_cap)
 {
     if (!dir || !ext || !out_name || out_cap < 16) return 0;
-    struct fio_file fi;
-    struct fio_dirent *de = FIO_FindFirstEx(dir, &fi);
-    if (IS_ERROR(de)) return 0;
+    struct fio_file *file = alloc_fio_file();
+    if (!file) return 0;
+    struct fio_dirent *de = FIO_FindFirstEx(dir, file);
+    if (IS_ERROR(de)) {
+        free(file);
+        return 0;
+    }
 
     uint32_t best_ts = 0;
     int best_dcf = -1;
@@ -169,6 +175,7 @@ static inline int r8_find_latest_dcim_file(const char *dir, const char *ext,
     best_name[0] = '\0';
 
     do {
+        struct file_info fi = convert_fio_file_info(file);
         if (fi.mode & ATTR_DIRECTORY) continue;
         if (fi.name[0] == '.') continue;
         if (!r8_has_ext_ci(fi.name, ext)) continue;
@@ -188,8 +195,9 @@ static inline int r8_find_latest_dcim_file(const char *dir, const char *ext,
             best_dcf = dcf;
             snprintf(best_name, sizeof(best_name), "%s", fi.name);
         }
-    } while (FIO_FindNextEx(de, &fi) == 0);
+    } while (FIO_FindNextEx(de, file) == 0);
     FIO_FindClose(de);
+    free(file);
 
     if (!best_name[0]) return 0;
     snprintf(out_name, (size_t)out_cap, "%s", best_name);

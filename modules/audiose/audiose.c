@@ -114,7 +114,6 @@ static CONFIG_INT("audiose.startup_clip", audiose_startup_clip, -1);
 static CONFIG_INT("audiose.half_clip",    audiose_half_clip, -1);
 /* Half-shutter triggers. Incremented by the key handler (fast, no I/O) and
  * flushed to ML/LOGS/AUDIOSE.LOG by the clock CBR, so the AF path stays clean. */
-static int audiose_half_count;
 
 /* Play the startup chime on first clock tick after boot (1 = on by default). */
 static CONFIG_INT("audiose.startup", audiose_startup, 1);
@@ -300,7 +299,6 @@ static const char *audiose_path_for(int idx, const char *fallback)
     return audiose_clips[i].file;
 }
 
-static const char *audiose_shutter_path(void)  { return audiose_clip_path(); }
 static const char *audiose_startup_path(void)
 {
     return audiose_path_for(audiose_startup_clip, "ML/SOUNDS/STARTUP.WAV");
@@ -1029,8 +1027,6 @@ static unsigned int audiose_tick_cbr(unsigned int ctx)
         }
     }
 
-    if (audiose_half_count)
-        audiose_half_count = 0;
 
     if (!audiose_selftest || lv) return 0;
     if (++seen < (int)audiose_selftest) return 0;
@@ -1063,7 +1059,6 @@ static unsigned int audiose_keypress_raw_cbr(unsigned int ctx)
         return 1;
     last_ms = now;
 
-    audiose_half_count++;
     if (half_loaded && half_buf && half_len)
         audiose_play_from(audiose_slot_value(), half_buf, half_len);
     else

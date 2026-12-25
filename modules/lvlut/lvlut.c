@@ -134,13 +134,6 @@ static void lut_log_flush(void)
     }
     r8_sb_init(&lut_sb, lut_logbuf, (int)sizeof(lut_logbuf));
 }
-    if (f)
-    {
-        FIO_WriteFile(f, lut_logbuf, (uint32_t)strlen(lut_logbuf));
-        FIO_CloseFile(f);
-    }
-    lut_logbuf[0] = '\0';
-}
 
 /* Truth of the LUT area: *(0x0001845C) is the ROM base the develop worker adds
  * 0xE214 to.  Returns 0 when the word does not look like a ROM pointer. */

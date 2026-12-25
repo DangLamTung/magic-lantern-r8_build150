@@ -116,7 +116,7 @@ def check_file(path, is_header=False):
     raw = open(path, encoding="utf-8", errors="replace").read()
     code = strip_comments(raw)
     code_noboot = strip_ifdef_blocks(
-        code, r"OGATE_DIAG|OGPROBE_BOOT_RUN|MMUTEST_BOOT_RUN|LVLUT_QEMU_TEST|XPAN_QEMU_TEST|FSGUI_QEMU_TEST|R8_HOST_TEST"
+        code, r"OGATE_DIAG|OGPROBE_BOOT_RUN|MMUTEST_BOOT_RUN|LVLUT_QEMU_TEST|XPAN_QEMU_TEST|FSGUI_QEMU_TEST|YUVHOOK_BOOT_RUN|R8_HOST_TEST"
     )
     bad = []
 

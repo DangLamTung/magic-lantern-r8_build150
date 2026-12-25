@@ -629,7 +629,7 @@ static se_err jd_run(const uint8_t *d, size_t len,
     if (s->ncomp < 1 || s->c[0].hs != s->hmax || s->c[0].vs != s->vmax)
         return SE_E_UNSUPPORTED;
     for (i = 0; i < s->ncomp; i++) {
-        if (!s->dc[s->c[i].td].present || !s->ac[s->c[i].ta].present)
+        if (!s->hdc[s->c[i].td].present || !s->hac[s->c[i].ta].present)
             return SE_E_CORRUPT;
     }
 

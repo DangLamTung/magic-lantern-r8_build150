@@ -2075,7 +2075,9 @@ static volatile int og_wd_stop;
 static volatile int og_hud_active;
 static uint32_t og_hud_arm_seq;
 static uint32_t og_hud_start_ms;
+#ifdef OGATE_DIAG
 static void ogate_wd_task(void *unused);
+#endif
 static void ogate_wd_ensure(void);
 
 static void ogate_dm_arm(void);
@@ -5081,13 +5083,8 @@ static void ogate_dm_arm(void) {
     ogate_log("dmlog: armed (all=3 WARN/ERR + PM=16 muted + 16 movie/ISP "
               "classes=1 + dmstart)\n");
   }
-  if (!og_wd_running) {
-    og_wd_stop = 0;
-    og_wd_running = 1;
-    task_create("ogate_wd", 0x1c, 0x1000, ogate_wd_task, 0);
-    ogate_log("dmlog: live watchdog started (ML/LOGS/LIVE_DM.LOG @600ms + "
-              "400ms freeze)\n");
-  }
+  ogate_wd_ensure();
+  ogate_log("dmlog: live watchdog requested\n");
   DryosDebugMsg(0, 15, "[OGATE] armed th=%d slot0=%d sblob=%d orcadisp=%d fps=%d",
                 (int)og_applied_th, og_slot_applied, og_sblob_applied,
                 og_orcadisp_applied, (int)video_mode_fps);
@@ -5146,11 +5143,7 @@ static void ogate_dm_arm_next_rec(void *priv, int delta) {
   og_dm_rec_seen = 0;
   og_dm_press_ms = get_ms_clock();
   og_dm_recwatch = 1;
-  if (!og_wd_running) {
-    og_wd_stop = 0;
-    og_wd_running = 1;
-    task_create("ogate_wd", 0x1c, 0x1000, ogate_wd_task, 0);
-  }
+  ogate_wd_ensure();
   ogate_log_ram("dmlog: REC capture armed (quiet MR/MP4W/LVENCO@0, IMGSCHE@3, all@6, 50ms poll)\n");
   ogate_log_flush(0);
   NotifyBox(4000, "OG: quiet REC trap armed (25s)\nexit menu & press REC -> LIVE_REC_*.LOG");
@@ -5659,11 +5652,7 @@ static void ogate_hud_arm(void *priv, int delta) {
   og_hud_arm_seq = ogate_dm_newest_seq();
   og_hud_start_ms = get_ms_clock();
   og_hud_active = 1;
-  if (!og_wd_running) {
-    og_wd_stop = 0;
-    og_wd_running = 1;
-    task_create("ogate_wd", 0x1c, 0x1000, ogate_wd_task, 0);
-  }
+  ogate_wd_ensure();
   NotifyBox(3000, "OG: LCD REC HUD ON (0-SD)\nExit menu & press REC");
 }
 
@@ -7057,10 +7046,6 @@ static MENU_UPDATE_FUNC(ogate_status_upd) {
 }
 
 static const int og_video_ar_heights[5] = {2560, 2024, 1920, 1608, 1424};
-static const char *const og_video_ar_names[5] = {
-    "3:2 OpenGate (2560)", "1.90:1 DCI (2024)",  "2.00:1 Univis (1920)",
-    "2.39:1 Scope (1608)", "2.70:1 XPan (1424)",
-};
 
 static void ogate_enable_all(void *priv, int delta);
 

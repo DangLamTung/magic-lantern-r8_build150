@@ -19,6 +19,11 @@
 #include <property.h>
 #include <lens.h>
 #include <string.h>
+#include "../r8_common/r8_mem.h"
+#include "../r8_common/r8_strbuf.h"
+#include "../r8_common/r8_fio.h"
+
+static inline const char *fsg_sgn(int v) { return (v > 0) ? "+" : ""; }
 #include <stdarg.h>
 
 #include "gui/fsg.h"
@@ -256,12 +261,6 @@ static void fsgui_load_rec(int idx, const char *bin_name)
     fsg_recs[idx].aspect = -1;
     fsg_recs[idx].name[0] = '\0';
     fsg_recs[idx].brand[0] = '\0';
-
-#include "../r8_common/r8_mem.h"
-#include "../r8_common/r8_strbuf.h"
-#include "../r8_common/r8_fio.h"
-
-static inline const char *fsg_sgn(int v) { return (v > 0) ? "+" : ""; }
 
 /* Replace .BIN with .REC without using Canon-unsupported %.*s. */
     if (n < 5 || n > sizeof(path) - 8) return;
@@ -818,7 +817,6 @@ static int r8_install_ud1(const void *blob_83036, uint32_t *out_ptr,
     {
         uint32_t bank0   = *(volatile uint32_t *)0x001075A4u;
         uint32_t ptr_alt = *(volatile uint32_t *)(0x001075BCu + ((bank0 ^ 1u) & 1u) * 12u);
-        uint32_t ptr_cur = *(volatile uint32_t *)(0x001075BCu + (bank0 & 1u) * 12u);
         if ((ptr_alt & ~0x40000000u) >= 0x100000u)
         {
             uint8_t *dst = (uint8_t *)(ptr_alt | 0x40000000u);
@@ -1310,9 +1308,8 @@ static void fsgui_draw_task(void *unused)
                 {
                     snprintf(fsg_status, sizeof(fsg_status),
                              "APPLIED: %s (WB %s%d/%s%d) rc=%d",
-                             fsg_names[idx], fsg_sgn(fsg_wb.r), fsg_wb.r,
-                             fsg_sgn(fsg_wb.b), fsg_wb.b, fsg_last_rc);
-                             fsg_names[idx], ba, gm, fsg_last_rc);
+                             fsg_names[idx], fsg_sgn(ba), ba,
+                             fsg_sgn(gm), gm, fsg_last_rc);
                 }
                 else
                 {
