@@ -74,7 +74,7 @@
           <h2>Build the core and the modules</h2>
         </div>
       </div>
-      <pre class="code-block">git clone -b claude/r8-website https://github.com/DangLamTung/magic-lantern-r8_build150.git
+      <pre class="code-block">git clone https://github.com/DangLamTung/magic-lantern-r8_build150.git
 cd magic-lantern-r8_build150
 export PATH="/path/to/arm-gnu-toolchain-13.3/bin:$PATH"
 
@@ -88,7 +88,6 @@ done
 
 # look for mistakes that crash when a module loads
 python3 tools/lint_modules.py modules</pre>
-      <p class="table-note">This is the test branch with everything the web page shows. <code>main</code> does not have all of it yet.</p>
     </section>
 
     <section id="card">

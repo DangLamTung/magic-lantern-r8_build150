@@ -41,6 +41,10 @@ Open Gate, not this module.
 
 ## 3. Native LiveView (`xpan.lv`)
 
+![65:24 LiveView on the R8](img/site_r8_xpan.jpg)
+
+*Photo of the camera with LiveView at 65:24.*
+
 `Film ▸ Aspect Ratio ▸ LiveView Native`:
 
 - `0 = OFF` — stock LiveView.

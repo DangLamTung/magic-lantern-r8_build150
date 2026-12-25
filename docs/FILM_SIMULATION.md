@@ -51,6 +51,10 @@ boot; `fsgui.auto.wb` / `fsgui.auto.lens` also exist).
 - Safety: no SD scan in `MODULE_INIT` (film scan runs once boot settles / on opening the shelf);
   writes only on `SET`/load; no `LCD_Palette`/`EngDrvOut`; logging to `ML/LOGS/FSGUI.LOG`.
 
+![Film Shelf on the R8](img/site_r8_film_shelf.jpg)
+
+*Photo of the camera: Portra 160 VC as the active look.*
+
 Screenshots (QEMU emulator, 720×480):
 
 | Film Shelf — Portra 800 recipe with halation | Film Shelf — E100 |
@@ -67,7 +71,7 @@ Screenshots (QEMU emulator, 720×480):
 |---|---|---|
 | PF3 / User Def 1 upload → LiveView colour change | ✅ **verified on R8** | switching `VELVIA → TREX_BW → CCHROME/PORTRA4` changes LiveView colour; `FSGUI.LOG`: `ACTIVE: FJ_CLNEG rc=0` |
 | User Def 1 applies to JPEG + LiveView (+ non-log video) | ✅ | Picture Style layer; Clog3 video / RAW are not affected |
-| Film Shelf UI (ColorChecker, labels, scope, recipe) | ✅ QEMU screenshots (`tools/shelf_art/screens/`) | shelf UI above |
+| Film Shelf UI (ColorChecker, labels, scope, recipe) | ✅ on the R8 | photo above; QEMU screenshots (`tools/shelf_art/screens/`) |
 | Colour Creator / bake (`BAKED.BIN`) | 🟡 QEMU-tested; review notes list open bake safety items (blob self-check, concurrent bakes) | `CLAUDE_REVIEW_OMCOLOR.md` in the companion tree |
 | WB Shift props | ✅ writes/reads on `SET` (verified loop) | `FSGUI.LOG`, props `0x80000011/0x80000010` |
 | Grain + halation in-shutter (`yuvhook` bridge) | 🧪 experimental; requires the `yuvhook` module (companion build; a YUV hook on the JPEG path) | `BRIEF_CLAUDE_REVIEW_PUSHPLAN.md`, `YUVHOOK_CRASH_REVIEW.md` |

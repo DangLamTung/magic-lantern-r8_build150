@@ -79,12 +79,24 @@ Memory layout and known issues: [OPEN_GATE.md](OPEN_GATE.md).
 
 | File | Derived from | What it is | SHA-256 |
 |---|---|---|---|
-| `img/crm_6k_lantern.jpg` | `M24-1750.CRM` frame 129 | 6016×3400, +3 EV, scaled to 2400 px, recording data added below | `000e465f3866f242e91be48e32af238c27785de56c51de4fb0e600c09f8a0bf9` |
-| `img/crm_6k_tree.jpg` | `M24-1752.CRM` frame 0 | columns 0-3776, rows 1000-3130, +3.6 EV, scaled to 2400 px | `df03bc347d632469297dfa165d00d8a73bf6c9fb1d36f195e0d044c9f9ef58f2` |
+| `img/crm_6k_lantern.jpg` | `M24-1750.CRM` frame 129 | 6016×3400, +3 EV, denoised, scaled to 2400 px, recording data added below | `293e712d4d4dcbc338ec32fbebb88efd63685bc8a9fb6e25775e6324a0235975` |
+| `img/crm_6k_tree.jpg` | `M24-1752.CRM` frame 0 | whole frame, +3.6 EV, denoised, faces blurred, scaled to 2400 px | `4a07ba4c803769a12607fd8403672d0d29963b8a34b6733720c090c7b3323797` |
+| `img/crm_6k_tree_6016.jpg` | `M24-1752.CRM` frame 0 | the same at 6016×3400, not scaled | `5b59384bf00427c7ea94a7c9e1573d78c1968dba3371fca45ad1cf5ee26eee40` |
+| `img/crm_6k_crop_map.jpg` | `M24-1752.CRM` frame 0, `M24-1750.CRM` frame 129 | the two whole frames in the 3:2 sensor area, crop boxes, a 2376×900 detail at 100% | `bac4a3b7b7b7dd86011fd7e7831e970fd71a96974fdf6c5cb9af9a58e7f40007` |
 | `img/og_4k50_3x2.jpg` | `MVI_7734.MP4` at 8.0 s | 3840×2560 scaled to 2400 px, recording data added below | `426d50ae75459de68ea60526ca23afd3d5b375a19eaa330d8ab5ee0708056037` |
 | `img/og_4k50_preview.mp4` | `MVI_7734.MP4`, 7-13 s | 960×640, 50p, H.264, no sound | `79d8f7bae7aabbe4585b4e55bd3e696703b42cd5f95817618c7a07266341d156` |
 | `img/gyroflow_og25p.mp4` | `MVI_7839.MP4`, frames 0-111 | full frame, faces blurred, contrast raised, original left and stabilised right, 1920×684, 25p, H.264, no sound | `18661dd53559043d9ddb2141bba11afe34aac7d183f599b1cebe6acc7e521f2e` |
 | `img/gyroflow_og25p.webp` | `MVI_7839.MP4`, frames 0-111 | full frame, faces blurred, contrast raised, original left and stabilised right, 1200×428, 12.5p, no sound | `4852f23d4deae705febff7c68b8a9fb17f0231d79bb3193c4349ef26eeab4cd2` |
+| `img/site_hero.jpg` | `M24-1750.CRM` frame 129, from `crm_6k_lantern.jpg` | web page: cropped to 2.39:1 | `5fbf7b49cf929849487efeab271e68f8210ccedbcef9ac062d78fbf1a03996e4` |
+| `img/site_tree_0ev.jpg` | `M24-1752.CRM` frame 0 | web page: whole frame, not brightened, not denoised, faces blurred, 2400 px | `8f674a787203fa11fcaea3f29024956072043d29d1fb35052b109a40c0382dc4` |
+| `img/site_tree_3ev.jpg` | `M24-1752.CRM` frame 0 | web page: same file as `crm_6k_tree.jpg` | `4a07ba4c803769a12607fd8403672d0d29963b8a34b6733720c090c7b3323797` |
+| `img/site_lantern_0ev.jpg` | `M24-1750.CRM` frame 129 | web page: whole frame, not brightened, not denoised, 2400 px | `f7909a351b66172083b8e625d0c4b050505ec1c21def337b0704389604699219` |
+| `img/site_lantern_3ev.jpg` | `M24-1750.CRM` frame 129 | web page: whole frame, +3 EV, denoised, 2400 px | `defc36aa10a64a2e275db148aafda5a04fb8b4ce11847ea7ce89d163f9c12fbf` |
+| `img/site_open_gate.jpg` | `MVI_7734.MP4` at 8.0 s, from `og_4k50_3x2.jpg` | web page: without the recording data, 1800×1200 | `4e1d23656993174f039a8f7fcf6c605dc79d026d3b393d88054b514723f4b3b2` |
+| `img/site_gyro_poster.jpg` | `gyroflow_og25p.mp4` | web page: still of the video | `8c82d38a2a1635160c86174f01f9da3dbbfb64f3de1fb12821c3296e2410f4fe` |
+| `img/site_r8_film_shelf.jpg` | photo of the R8 taken with an EOS 6D, `IMG_7108.JPG` | cropped, 1500×1000, metadata removed | `294f1ac2c9dee59ec040410e3337d53c645c91f1bb19df160121426685aafcfc` |
+| `img/site_r8_xpan.jpg` | photo of the R8 taken with an EOS 6D, `IMG_7110.JPG` | cropped, 1500×1000, metadata removed. The picture on the screen measures 611×226, 2.70:1 | `60f65d51e85053b09cf67ad09c4fd7c80c91f96afd99fd2fb771b88a17f2eae1` |
+| `img/film_r8_four_stocks.jpg` | EOS R8, `IMG_7853.JPG`, `IMG_7855.JPG`, `IMG_7856.JPG`, `IMG_7857.JPG` | camera JPEGs scaled to 1000 px, labels added. The film names are those in the files' Canon MakerNote | `067c4b9f300db04ba4e5dcf373613e0fb41c0953b3f29709d654d842a7cd3e17` |
 
 The 1080p C-RAW clip is `M13-2346.MLV` on the card (1920×1080, CRXV, 14-bit, 149 frames); the
 6K C-RAW clip used in the status doc is `M13-2344.MLV` (6016×3400, 11 frames,
