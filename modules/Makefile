@@ -56,11 +56,14 @@ ML_MODULES = \
     raw_video/raw_vidx \
     yolo \
     fsgui \
+    fspost \
+    lvlut \
     audiose \
     xpan_mmu \
     batt_v \
-    gyro_probe \
-    eislog
+    ogate \
+    ogqpmax \
+    gyro_probe
 
 .PHONY: clean $(BUILD_DIR)
 

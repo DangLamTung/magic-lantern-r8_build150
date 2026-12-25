@@ -16,8 +16,11 @@
 #include <string.h>
 #include <stdio.h>
 
+#include "../../r8_common/r8_mem.h"
+#include "../../r8_common/r8_strbuf.h"
+
 static CONFIG_INT("fshook.words",  fs_words,  64);
-static CONFIG_INT("fshook.follow", fs_follow, 1);
+static CONFIG_INT("fshook.follow", fs_follow, 0);
 
 #define FS_MAX_WORDS 256
 
@@ -35,19 +38,14 @@ static const struct fs_region fs_regions[] = {
     { 0xE0145D16u, "JPEG encode setup (ROM)" },
 };
 
-/* Canon's ROM may sit in a region where a 32-bit load with bit1 set is not
- * allowed to complete (alignment fault). Read halfwords and assemble instead:
- * two 16-bit loads at even addresses are always legal. */
 static uint32_t fs_rd32(uint32_t a)
 {
-    if ((a & 3u) == 0u) return MEM(a);
-    return (uint32_t)(uint16_t)MEM(a) | ((uint32_t)(uint16_t)MEM(a + 2u) << 16);
+    return r8_rd32((uintptr_t)a);
 }
 
 static int fs_is_ptr(uint32_t v)
 {
-    return ((v >= 0x00010000u && v < 0x80000000u) ||
-            (v >= 0xE0000000u && v < 0xE2000000u)) && (v & 3u) == 0u;
+    return r8_plausible_ram_range(v, 32u) || r8_plausible_rom_range(v, 32u);
 }
 
 static int fs_writef(FILE *f, const char *fmt, ...)
@@ -57,11 +55,12 @@ static int fs_writef(FILE *f, const char *fmt, ...)
     int n;
 
     va_start(ap, fmt);
-    n = vsnprintf(line, sizeof(line), fmt, ap);
+    n = vsnprintf(line, sizeof(line) - 1, fmt, ap);
     va_end(ap);
 
     if (n <= 0) return 0;
-    if (n >= (int)sizeof(line)) n = (int)sizeof(line) - 1;
+    if (n >= (int)sizeof(line) - 1) n = (int)sizeof(line) - 1;
+    line[n] = '\0';
     return (FIO_WriteFile(f, line, n) == n) ? n : -1;
 }
 
@@ -113,6 +112,12 @@ static MENU_SELECT_FUNC(fs_dump_now)
     FILE *f;
     int total = 0;
     unsigned i;
+
+    if (RECORDING)
+    {
+        NotifyBox(2000, "fshook: stop recording first");
+        return;
+    }
 
     f = FIO_CreateFile("ML/LOGS/FSHOOK.LOG");
     if (!f)

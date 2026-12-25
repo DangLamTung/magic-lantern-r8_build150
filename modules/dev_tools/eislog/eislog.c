@@ -29,11 +29,19 @@
 #include <patch.h>
 #include <propvalues.h>
 
+#include "../../r8_common/r8_mem.h"
+#include "../../r8_common/r8_strbuf.h"
+
 #define EIS0_HOOK_ADDR 0xE0A0E2F6u
 #define EIS1_HOOK_ADDR 0xE0A0E4B8u
 #define EIS_HOOK_W0_OLD 0x43FEE92Du   /* push.w {r1-r8,sb,lr} */
 #define EIS_HOOK_W1_OLD 0x46074688u   /* mov r8,r1 ; mov r7,r0 */
-#define EIS_HOOK_W0_NEW 0xF000F8DFu   /* ldr.w pc,[pc,#0] */
+/* Thumb-2 LDR.W (literal) computes Align(PC, 4) + imm.
+ * EIS0 (0xE0A0E2F6, 2 mod 4): PC=0xE0A0E2FA, Align(PC,4)=0xE0A0E2F8 -> need #2 (0xF002F8DF).
+ * EIS1 (0xE0A0E4B8, 0 mod 4): PC=0xE0A0E4BC, Align(PC,4)=0xE0A0E4BC -> need #0 (0xF000F8DF).
+ */
+#define EIS0_HOOK_W0_NEW 0xF002F8DFu   /* ldr.w pc,[pc,#2] (halfword-aligned) */
+#define EIS1_HOOK_W0_NEW 0xF000F8DFu   /* ldr.w pc,[pc,#0] (word-aligned) */
 #define EIS_STATE_ADDR  0x0000502Cu
 #define EIS_PHASE_OFF   0x74u
 #define EIS_SLICE_ADDR  0xD9005068u
@@ -83,8 +91,11 @@ static void el_logf(const char *fmt, ...)
     char buf[256];
     va_list ap;
     va_start(ap, fmt);
-    vsnprintf(buf, sizeof(buf), fmt, ap);
+    int n = vsnprintf(buf, sizeof(buf) - 1, fmt, ap);
     va_end(ap);
+    if (n < 0) return;
+    if (n >= (int)sizeof(buf) - 1) n = (int)sizeof(buf) - 1;
+    buf[n] = '\0';
     logf_append("ML/LOGS/EISLOG.LOG", buf);
 }
 
@@ -176,7 +187,7 @@ static int hook_install(void)
     struct patch ps[4];
     memset(ps, 0, sizeof(ps));
     ps[0].addr = (uint8_t *)(uintptr_t)EIS0_HOOK_ADDR;
-    ps[0].old_value = EIS_HOOK_W0_OLD; ps[0].new_value = EIS_HOOK_W0_NEW;
+    ps[0].old_value = EIS_HOOK_W0_OLD; ps[0].new_value = EIS0_HOOK_W0_NEW;
     ps[0].size = 4; ps[0].is_instruction = 1; ps[0].keep_rom_memtype = 1;
     ps[0].description = "eislog: EIS timer0 ldr.w pc";
     ps[1].addr = (uint8_t *)(uintptr_t)(EIS0_HOOK_ADDR + 4);
@@ -184,7 +195,7 @@ static int hook_install(void)
     ps[1].size = 4; ps[1].is_instruction = 0; ps[1].keep_rom_memtype = 1;
     ps[1].description = "eislog: EIS timer0 target";
     ps[2].addr = (uint8_t *)(uintptr_t)EIS1_HOOK_ADDR;
-    ps[2].old_value = EIS_HOOK_W0_OLD; ps[2].new_value = EIS_HOOK_W0_NEW;
+    ps[2].old_value = EIS_HOOK_W0_OLD; ps[2].new_value = EIS1_HOOK_W0_NEW;
     ps[2].size = 4; ps[2].is_instruction = 1; ps[2].keep_rom_memtype = 1;
     ps[2].description = "eislog: EIS timer1 ldr.w pc";
     ps[3].addr = (uint8_t *)(uintptr_t)(EIS1_HOOK_ADDR + 4);
@@ -193,15 +204,24 @@ static int hook_install(void)
     ps[3].description = "eislog: EIS timer1 target";
 
     int rsv = mmu_reserve_pages_for_patches(ps, 4);
-    int rc = apply_patches(ps, 4);
-    if (rc != 0 || rsv != 0)
+    if (rsv != 0)
     {
-        hook_rc = rc ? -10 - rc : -20;
+        hook_rc = -20;
         return hook_rc;
     }
-    if (*(volatile uint32_t *)(uintptr_t)EIS0_HOOK_ADDR != EIS_HOOK_W0_NEW ||
-        *(volatile uint32_t *)(uintptr_t)EIS1_HOOK_ADDR != EIS_HOOK_W0_NEW)
+    int rc = apply_patches(ps, 4);
+    if (rc != 0)
     {
+        hook_rc = -10 - rc;
+        return hook_rc;
+    }
+    if (*(volatile uint32_t *)(uintptr_t)EIS0_HOOK_ADDR != EIS0_HOOK_W0_NEW ||
+        *(volatile uint32_t *)(uintptr_t)EIS1_HOOK_ADDR != EIS1_HOOK_W0_NEW)
+    {
+        unpatch_memory((uintptr_t)EIS0_HOOK_ADDR);
+        unpatch_memory((uintptr_t)(EIS0_HOOK_ADDR + 4));
+        unpatch_memory((uintptr_t)EIS1_HOOK_ADDR);
+        unpatch_memory((uintptr_t)(EIS1_HOOK_ADDR + 4));
         hook_rc = -5;
         return -5;
     }
@@ -279,8 +299,8 @@ static void log_stop(void *priv, int delta)
     if (sf)
     {
         size_t used = 0;
-        char sbuf[4096];
-        log_write_line(sf, sbuf, &used, 4096, "ms,gate_51d8,eisctrl_527c,phase_50a0\n");
+        static char sbuf[4096];
+        log_write_line(sf, sbuf, &used, sizeof(sbuf), "ms,gate_51d8,eisctrl_527c,phase_50a0\n");
         for (uint32_t i = 0; i < state_n && state_rows; i++)
         {
             struct eis_state_row *r = &state_rows[i];
@@ -357,6 +377,17 @@ static unsigned int eislog_init(void)
 static unsigned int eislog_deinit(void)
 {
     log_active = 0;
+    msleep(20);
+    if (hook_rc == 1)
+    {
+        unpatch_memory((uintptr_t)EIS0_HOOK_ADDR);
+        unpatch_memory((uintptr_t)(EIS0_HOOK_ADDR + 4));
+        unpatch_memory((uintptr_t)EIS1_HOOK_ADDR);
+        unpatch_memory((uintptr_t)(EIS1_HOOK_ADDR + 4));
+        hook_rc = -99;
+    }
+    if (rows) { free(rows); rows = NULL; }
+    if (state_rows) { free(state_rows); state_rows = NULL; }
     return 0;
 }
 

@@ -301,7 +301,7 @@ static void og_dump_ogate_globals(void)
     if (mode_id < 101u)
     {
         col = RD32(R8_COL_TBL + mode_id * 4u);
-        if (col < 17u)
+        if (col < 17u && fps < 17u)
         {
             og("   -> COL[mode]=%d  HD(T2)=%d VD(T0)=%d",
                (int)col,
@@ -314,7 +314,7 @@ static void og_dump_ogate_globals(void)
         }
         else
         {
-            og("   -> COL[mode]=%d (invalid, >=17)", (int)col);
+            og("   -> COL[mode]=%d fps=%d (out of range, >=17)", (int)col, (int)fps);
         }
     }
     else
@@ -652,9 +652,11 @@ static void og_dump_ogate_globals(void)
                 for (k = 0; k < 8; k++)
                     og("     [%d] @0x%08X = %08X", k, (unsigned)(tbl + (uint32_t)k * 4u),
                        (unsigned)RD32(tbl + (uint32_t)k * 4u));
-                og("     [last] @0x%08X = %08X",
-                   (unsigned)(tbl + (ent ? (ent - 1u) * 4u : 0u)),
-                   (unsigned)RD32(tbl + (ent ? (ent - 1u) * 4u : 0u)));
+                int last_idx = (ent > 0u && ent <= 4096u) ? (int)(ent - 1u) : 0;
+                og("     [last=%d] @0x%08X = %08X",
+                   last_idx,
+                   (unsigned)(tbl + (uint32_t)last_idx * 4u),
+                   (unsigned)RD32(tbl + (uint32_t)last_idx * 4u));
             }
         }
     }
@@ -914,6 +916,7 @@ static void og_probe(void)
     uint32_t c   = RD32(blk + 0x1C);
 
     ogbuf[0] = '\0';
+    og_truncated = 0;
     og_runs = og_runs + 1;
     og("==== OGPROBE run #%d  t=%d ms ====", og_runs, (int)get_ms_clock());
     GetMemoryInformation(&total, &freem);
@@ -1597,11 +1600,11 @@ static void og_dump_hfr_ram(void)
        (unsigned)m, (unsigned)act);
     if (row < 17u)
     {
-        uint32_t t0b = 0xE138D17Cu - 13u * 24u + row * 24u;
-        uint32_t t2b = 0xE138D604u - 13u * 24u + row * 24u;
-        uint32_t t3b = 0xE138D848u - 13u * 24u + row * 24u;
-        uint32_t t4b = 0xE138DA8Cu - 13u * 24u + row * 24u;
-        uint32_t t6b = 0xE138DF14u - 13u * 24u + row * 24u;
+        uint32_t t0b = 0xE138D17Cu - 13u * 34u + row * 34u;
+        uint32_t t2b = 0xE138D604u - 13u * 34u + row * 34u;
+        uint32_t t3b = 0xE138D848u - 13u * 34u + row * 34u;
+        uint32_t t4b = 0xE138DA8Cu - 13u * 34u + row * 34u;
+        uint32_t t6b = 0xE138DF14u - 13u * 34u + row * 34u;
         og("timing row=%d:", (unsigned)row);
         og("  T0: %08X %08X %08X", (unsigned)RD32(t0b), (unsigned)RD32(t0b+4), (unsigned)RD32(t0b+8));
         og("  T2: %08X %08X %08X", (unsigned)RD32(t2b), (unsigned)RD32(t2b+4), (unsigned)RD32(t2b+8));
@@ -1895,8 +1898,12 @@ static void og_crx_dry_run(void)
                (unsigned)RD8(rec + 0x1BD), (unsigned)RD8(rec + 0x1C0));
         }
     }
-    og("  MMIO: 0xD2721000=%08X  0xD2721008=%08X  0xD272101C=%08X",
-       (unsigned)RD32(0xD2721000u), (unsigned)RD32(0xD2721008u), (unsigned)RD32(0xD272101Cu));
+    if ((RD32(0xD2720008u) & 0xD0000000u) != 0u)
+        og("  MMIO: 0xD2721000=%08X  0xD2721008=%08X  0xD272101C=%08X",
+           (unsigned)RD32(0xD2721000u), (unsigned)RD32(0xD2721008u), (unsigned)RD32(0xD272101Cu));
+    else
+        og("  MMIO: CRaw clock gate OFF (0xD2720008=%08X) — skipping 0xD2721xxx",
+           (unsigned)RD32(0xD2720008u));
     og("  PLAN: EncIni(%d,cfg) -> EncSet(%d,p) -> [rec+0x18C start cb] -> CRaw_WaitEvent(0x400)",
        best, best);
     og("  completion event: CRawEvent=0x%08X  WaitEvent id=0x400  timeout=500 ms (assert on timeout)",
@@ -2437,9 +2444,9 @@ static void og_crx_algsmgr_probe(void)
     /* 1. manager object */
     mgr = RD32(ALG_MGR_GLOBAL);
     og("algsmgr manager  MEM(0x%08X) = 0x%08X", (unsigned)ALG_MGR_GLOBAL, (unsigned)mgr);
-    if (!mgr)
+    if (!plausible_ptr(mgr))
     {
-        og("STOP: manager is NULL — algsmgr not initialised in this mode");
+        og("STOP: manager invalid/NULL — algsmgr not initialised in this mode");
         NotifyBox(4000, "CRX probe: algsmgr NULL\n(try Movie LV)");
         return;
     }
@@ -2741,12 +2748,7 @@ static void og_clog_tone_scan_arm(void)
 static unsigned int og_tone_scan_cbr(unsigned int ctx)
 {
     (void)ctx;
-    if (!tone_scan_armed || tone_scan_done) return 0;
-    if (tone_scan_wait > 0) { tone_scan_wait--; return 0; }
-    tone_scan_done = 1;
-    tone_scan_armed = 0;
-    og("tone scan firing at t=%d ms", (int)get_ms_clock());
-    og_clog_tone_scan_run(0, 0);
+    /* Never run 86 MB scan / FIO inside CBR_SECONDS_CLOCK; trigger from menu only. */
     return 0;
 }
 
@@ -2837,37 +2839,27 @@ static struct menu_entry og_menu[] = {
 static unsigned int og_init(void)
 {
     uint32_t sz = 0;
-    /* ZERO task_create() in MODULE_INIT. */
+    /* ZERO task_create() and ZERO FIO in MODULE_INIT by default. */
     menu_add("Debug", og_menu, COUNT(og_menu));
-    /* NOTE: these .RUN hooks stay at load time because the QEMU regression suite
-     * drives ogprobe through them (neither CBR_SECONDS_CLOCK nor CBR_VSYNC ticks
-     * early enough in the headless harness). They only fire when the
-     * corresponding ML/SETTINGS/NAME.RUN file exists, i.e. never on a normal card -
-     * keep it that way, because FIO inside MODULE_INIT is what triggers the
-     * INT-10h assert (Prima::SensorDriverState.c:2858) during sensor init. */
-    /* lv == 0 means boot: Canon is still initialising the sensor and any SD I/O
-     * here is the INT-10h pattern. Only look for the .RUN hooks once LiveView is
-     * up (they also never exist on a normal card). */
-    if (!lv) return 0;
-
-    if (FIO_GetFileSize("ML/SETTINGS/OGPROBE.RUN", &sz) == 0)
-        og_probe();
-    if (FIO_GetFileSize("ML/SETTINGS/DUALISO_PROBE.RUN", &sz) == 0)
-        og_dump_dual_iso_run(0, 0);
-    if (FIO_GetFileSize("ML/SETTINGS/OGPROBE_CRX.RUN", &sz) == 0)
-        og_dump_crx_run(0, 0);
-    if (FIO_GetFileSize("ML/SETTINGS/CRAWCTX.RUN", &sz) == 0)
-        og_crx_ctx_snapshot_run(0, 0);
-    if (FIO_GetFileSize("ML/SETTINGS/OGPROBE_CRXDRY.RUN", &sz) == 0)
-        og_crx_dry_run_run(0, 0);
-    if (FIO_GetFileSize("ML/SETTINGS/OGPROBE_MLV.RUN", &sz) == 0)
-        og_crx_mlv_selftest_run(0, 0);
-    if (FIO_GetFileSize("ML/SETTINGS/OGPROBE_TONE.RUN", &sz) == 0)
-        og_clog_tone_scan_arm();              /* read-only 1D tone LUT locator */
-
-    /* Prop probes (length table / write test / dry run) are intentionally
-     * menu-only: running 2s msleep + sync PropMgr calls + FIO inside MODULE_INIT
-     * while lv == 1 risks R8 INT-10h (Prima::SensorDriverState.c:2858). */
+#ifdef OGPROBE_BOOT_RUN
+    if (lv && !RECORDING)
+    {
+        if (FIO_GetFileSize("ML/SETTINGS/OGPROBE.RUN", &sz) == 0)
+            og_probe();
+        if (FIO_GetFileSize("ML/SETTINGS/DUALISO_PROBE.RUN", &sz) == 0)
+            og_dump_dual_iso_run(0, 0);
+        if (FIO_GetFileSize("ML/SETTINGS/OGPROBE_CRX.RUN", &sz) == 0)
+            og_dump_crx_run(0, 0);
+        if (FIO_GetFileSize("ML/SETTINGS/CRAWCTX.RUN", &sz) == 0)
+            og_crx_ctx_snapshot_run(0, 0);
+        if (FIO_GetFileSize("ML/SETTINGS/OGPROBE_CRXDRY.RUN", &sz) == 0)
+            og_crx_dry_run_run(0, 0);
+        if (FIO_GetFileSize("ML/SETTINGS/OGPROBE_MLV.RUN", &sz) == 0)
+            og_crx_mlv_selftest_run(0, 0);
+    }
+#else
+    (void)sz;
+#endif
     return 0;
 }
 
@@ -2886,4 +2878,5 @@ MODULE_INFO_START()
 MODULE_INFO_END()
 
 MODULE_CONFIGS_START()
+    MODULE_CONFIG(og_runs)
 MODULE_CONFIGS_END()

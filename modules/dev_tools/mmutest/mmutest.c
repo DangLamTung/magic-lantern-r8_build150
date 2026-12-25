@@ -135,11 +135,11 @@ static void mmu_capacity_test(void)
 
 static char mmutest_last[64] = "not run";
 
-/* Every test remaps ROM pages, which must not happen under a recording. */
+/* Every test remaps ROM pages, which must not happen under a recording or live view. */
 static int mmutest_blocked(void)
 {
-    if (!RECORDING) return 0;
-    NotifyBox(2000, "MMU test: stop recording first");
+    if (!RECORDING && !lv) return 0;
+    NotifyBox(2000, "MMU test: stop REC and LV first");
     return 1;
 }
 
@@ -297,20 +297,17 @@ static struct menu_entry mmutest_menu[] = {
 
 static unsigned int mmutest_init(void)
 {
-    /* ZERO task_create() in MODULE_INIT. */
-    uint32_t sz = 0;
-    { FILE *lf = FIO_CreateFile("ML/LOGS/MMUTEST.LOG"); if (lf) { FIO_WriteFile(lf, "init reached\n", 13); FIO_CloseFile(lf); } }
+    /* ZERO task_create() and ZERO FIO in MODULE_INIT. */
     menu_add("Debug", mmutest_menu, COUNT(mmutest_menu));
-
-    /* QEMU/CI hook: run the pool test at load time only when the marker file
-     * exists, so a normal card boot never touches the MMU pool. */
+#ifdef MMUTEST_BOOT_RUN
+    uint32_t sz = 0;
     if (FIO_GetFileSize("ML/SETTINGS/MMUTEST.RUN", &sz) == 0)
         mmu_test_do(1);
     if (FIO_GetFileSize("ML/SETTINGS/MMUCAP.RUN", &sz) == 0)
         mmu_capacity_test();
     if (FIO_GetFileSize("ML/SETTINGS/MMUOVER.RUN", &sz) == 0)
         mmu_overload_test();
-
+#endif
     return 0;
 }
 

@@ -28,13 +28,13 @@ static CONFIG_INT("mvtest.value", mv_value, 2);
  * seconds tells us whether Canon actually accepted the switch (rather than just
  * whether our request was queued). */
 extern int lv_movie_select;
+static int mv_enabled;
 static int mv_ticks;
 static int mv_done;
 
 static void mvlog(const char *s)
 {
-    FILE *f = FIO_OpenFile("ML/LOGS/MVTEST.LOG", O_WRONLY | O_APPEND | O_CREAT);
-    if (!f) f = FIO_CreateFile("ML/LOGS/MVTEST.LOG");
+    FILE *f = FIO_CreateFileOrAppend("ML/LOGS/MVTEST.LOG");
     if (!f) return;
     FIO_WriteFile(f, (void *)s, (uint32_t)strlen(s));
     FIO_CloseFile(f);
@@ -42,15 +42,9 @@ static void mvlog(const char *s)
 
 static unsigned int mv_init(void)
 {
-    uint32_t sz = 0;
-    int v = mv_value;
-    char b[96];
-
-    if (FIO_GetFileSize("ML/SETTINGS/MVTEST.RUN", &sz) != 0) return 0;
-
-    prop_request_change(PROPV_LV_MOVIE_SELECT, &v, sizeof(v));
-    snprintf(b, sizeof(b), "mvtest: PROP_LV_MOVIE_SELECT <- %d\n", v);
-    mvlog(b);
+    /* ZERO FIO in MODULE_INIT. */
+    mv_done = 0;
+    mv_enabled = 0;
     return 0;
 }
 
@@ -59,7 +53,24 @@ static unsigned int mv_cbr(unsigned int ctx)
     char b[128];
 
     (void)ctx;
-    if (!mv_done && ++mv_ticks >= 3)
+    if (mv_done || RECORDING) return 0;
+    if (++mv_ticks < 3) return 0;
+    if (!mv_enabled)
+    {
+        uint32_t sz = 0;
+        if (FIO_GetFileSize("ML/SETTINGS/MVTEST.RUN", &sz) != 0)
+        {
+            mv_done = 1;
+            return 0;
+        }
+        int v = mv_value;
+        prop_request_change(PROPV_LV_MOVIE_SELECT, &v, sizeof(v));
+        snprintf(b, sizeof(b), "mvtest: PROP_LV_MOVIE_SELECT <- %d\n", v);
+        mvlog(b);
+        mv_enabled = 1;
+        return 0;
+    }
+    if (mv_ticks >= 6)
     {
         mv_done = 1;
         snprintf(b, sizeof(b),
