@@ -119,6 +119,10 @@ void fsg_draw_tone(const fs_creator_t *c);
 void fsg_draw_fx(const fs_creator_t *c);
 void fsg_draw_slots(const fs_creator_t *c);
 
+/* Set shadow/highlight from the curve's outputs at 64 and 192 (the inverse of what
+ * fs_creator_write() puts there), so a saved recipe loads back as it was. */
+void fs_creator_tone_from_curve(fs_creator_t *c, int out64, int out192);
+
 /*
  * Format the creator's state as a .fs recipe. Returns the length written, or
  * -1 if it did not fit. The tone screen becomes a CURVE, which is how every

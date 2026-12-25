@@ -92,7 +92,7 @@ int fsg_wrap(const char *text, char out[][48], int max_lines, int width)
     for (int i = 0; i < wl && len < 47; i++) out[line][len++] = w[i];
     out[line][len] = 0;
   }
-  return line + 1;
+  return line < max_lines ? line + 1 : max_lines;
 }
 
 /* ---- shared chrome ----------------------------------------------------- */

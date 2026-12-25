@@ -1,11 +1,17 @@
-Open Gate prototype (single 4-byte patch)
-=========================================
+Open Gate 4K
+============
 
-Rewrites the 4096 "vertical size" constant in Prima::ShootVsizeSetting
-(0xE0C9C110, the mode 2 / subarg 6 branch) to a user value, through the
-multi-page MMU pool. One instruction, revertible, and it logs what the ROM
-lookup returns before and after so the effect is measurable.
+Records the full 3:2 sensor area at 3840x2560
 
 :Author: qemu-r8 project
 :License: GPL
-:Summary: Open Gate prototype: patch the vertical-size constant
+:Summary: Open Gate 3:2 and widescreen movie presets, 8-bit and 10-bit (EOS R8 1.5.0)
+
+Menu ``Movie > Open Gate``. Select the Canon movie mode first, then the preset.
+Presets are refused while recording. A reboot restores Canon's settings.
+
+Known issues: 10-bit clips show 64-row stripes (see ``ogqpmax``), and
+autofocus is slower than stock and hunts. Do not use together with
+``xpan_mmu`` or RAW video.
+
+See ``docs/OPEN_GATE.md``.

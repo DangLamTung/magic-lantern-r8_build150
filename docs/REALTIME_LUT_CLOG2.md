@@ -86,8 +86,8 @@ What is implemented / known:
   2048-byte tone table; embedded default in `clog2_profile.h`) and `lvlut.tone.addr` /
   `lvlut.tone.expert` — writing a 1D tone table needs the **runtime address** of Canon's 1D
   tone buffer; it is not a fixed constant and was not located by the ROM/RAM scans.
-- **Tone-table hook** (`ogprobe`): `0xE0840C5C` is called 3× (R/G/B) whenever LiveView/Log
-  curve is (re)loaded. `ogprobe` can install a 2-word MMU patch at
+- **Tone-table hook** (research tree, not in this repository's `ogprobe`): `0xE0840C5C` is called 3× (R/G/B) whenever LiveView/Log
+  curve is (re)loaded. The research build can install a 2-word MMU patch at
   `0xE0840C5C`/`0xE0840C60` (ARM trampoline, original prologue replayed, resume
   `0xE0840C64`), capture the live 2048-byte table per channel into RAM with **zero FIO inside
   the hook**, and dump `ML/LOGS/TONE_LIVE.BIN` (+ `TONE_LIVE_CH0..2.BIN`, metadata in
@@ -124,7 +124,7 @@ Both are "SD file → runtime RAM", neither writes flash. See [FILM_SIMULATION.m
 ## 7. Sources
 
 - [`modules/lvlut/lvlut.c`](../modules/lvlut/lvlut.c), `cube_conv.h`, `clog2_profile.h`.
-- [`modules/ogprobe/ogprobe.c`](../modules/ogprobe/ogprobe.c) (tone hook + scan).
+- [`modules/ogprobe/ogprobe.c`](../modules/ogprobe/ogprobe.c) (tone-table scan).
 - Companion research: `analysis/CLOG2_ON_R8.md` (full CLog2 investigation, tone-table hook
   design, `CLOG2_ON_R8.md §8`), `analysis/LUT_TEST_SET.md`, `analysis/CLOG3_LUT_APPLY.md`,
   `analysis/PF3_RE_AND_LOAD_COMPARE.md`; post LUTs `tools/lut/post/` in `qemu-canon-r8`.

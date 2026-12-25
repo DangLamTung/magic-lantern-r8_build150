@@ -73,6 +73,7 @@ static char           fsg_names[FSG_MAX_LABELS][36];
 static int            fsg_real_files;
 
 static volatile int   fsg_run;
+static volatile int   fsg_task_alive;     /* draw task has not finished its cleanup */
 static volatile int   fsg_screen;        /* 0 shelf, 1 aspect, 2 wb,
                                           * 3 tools, 4 colour creator      */
 static fs_creator_t   fsg_cr;             /* the 12-wedge wheel's state     */
@@ -95,6 +96,9 @@ static uint32_t fsgui_creator_sig(void)
     YH_MIX(fsg_cr.sel); YH_MIX(fsg_cr.field); YH_MIX(fsg_cr.screen);
     YH_MIX(fsg_cr.slot_cur); YH_MIX(fsg_cr.slot_pick);
     YH_MIX(fsg_cr.dirty); YH_MIX(fsg_cr.saved); YH_MIX(fsg_cr.save_err);
+    YH_MIX(fsg_cr.shadow); YH_MIX(fsg_cr.highlight);
+    YH_MIX(fsg_cr.grain); YH_MIX(fsg_cr.grain_size); YH_MIX(fsg_cr.halation);
+    YH_MIX(fsg_cr.chrome); YH_MIX(fsg_cr.fx_blue);
     for (i = 0; i < FS_CREATOR_WEDGES; i++)
     {
         YH_MIX(fsg_cr.sat[i]); YH_MIX(fsg_cr.rot[i]); YH_MIX(fsg_cr.lum[i]);
@@ -421,7 +425,7 @@ static void fsgui_update_stock_meta(void)
              fsg_str_has(nm, "800t") || fsg_str_has(nm, "tungsten"))
     {
         brand = "CINESTILL";
-        pal_brand = "Cinestill";
+        pal_brand = "CineStill";   /* spelling fs_brand_colour() matches */
         kelvin = 3200;
     }
     else if (fsg_str_has(nm, "tri-x") || fsg_str_has(nm, "b&w") ||
@@ -895,6 +899,8 @@ static void fsgui_open(int screen);
 static void fsgui_creator_ensure(void);
 static int  fsgui_creator_save(void);
 static int  fsgui_creator_load_slot(void);
+static void fsgui_creator_set_slot(int slot);
+static void fsgui_creator_scan_slots(void);
 static int fsgui_bake_wheel(char *msg, int cap);
 static void fsgui_bake_task(void *unused);
 static volatile int fsgui_boot_done;
@@ -1237,7 +1243,13 @@ static void fsgui_draw_task(void *unused)
                 fsg_cr_refresh = 0;
                 fsg_cr_sig_valid = 1;
                 fsg_cr_sig_last = sig;
-                fsg_draw_creator(&fsg_cr);
+                switch (fsg_cr.screen)
+                {
+                case 1:  fsg_draw_tone(&fsg_cr); break;
+                case 2:  fsg_draw_fx(&fsg_cr); break;
+                case 3:  fsgui_creator_scan_slots(); fsg_draw_slots(&fsg_cr); break;
+                default: fsg_draw_creator(&fsg_cr); break;
+                }
             }
             if (fsg_cr_save_req)
             {
@@ -1443,6 +1455,7 @@ static void fsgui_draw_task(void *unused)
         }
         fsg_key_log_n = 0;
     }
+    fsg_task_alive = 0;
 }
 
 /* ---- LiveView HUD badge + REAL XPan 65:24 guide ---- */
@@ -1520,6 +1533,15 @@ static void fsgui_open(int screen)
     {
         return;
     }
+    if (fsg_task_alive)
+    {
+        /* The last overlay is still freeing its artwork; a second task would
+         * share those buffers. */
+        ml_ui_capture_inputs = 0;
+        NotifyBox(1500, "Film: still closing, try again");
+        return;
+    }
+    fsg_task_alive = 1;
     fsg_run = 1;
     task_create("fsgui_draw", 0x1e, 0x2000, fsgui_draw_task, 0);
 }
@@ -1633,7 +1655,8 @@ static unsigned int fsgui_keypress(unsigned int key)
     fsg_last_key = (int)key;
 
     /* Colour Creator: the arrows/dial are handled in fsgui_keypress_raw(), which
-     * runs first and would otherwise swallow them. Only SET/MENU arrive here. */
+     * runs first and would otherwise swallow them. Only SET/MENU/INFO/PLAY arrive
+     * here. */
     if (fsg_screen == 4)
     {
         fsgui_creator_ensure();
@@ -1647,7 +1670,20 @@ static unsigned int fsgui_keypress(unsigned int key)
             fsg_run = 0;
             return FSGUI_KEY_EATEN;
         }
-        return FSGUI_KEY_PASS;                    /* INFO handled below */
+        if (key == MODULE_KEY_PLAY)
+        {
+            /* the slot screen saves into the slot under the bar */
+            if (fsg_cr.screen == 3) fsgui_creator_set_slot(fsg_cr.slot_pick);
+            fsg_cr_save_req = 1;                  /* the draw loop does the file I/O */
+            return FSGUI_KEY_EATEN;
+        }
+        if (key == MODULE_KEY_Q || key == MODULE_KEY_INFO)
+        {
+            /* R8 has no BGMT_Q, so INFO is "next panel": wheel / tone / fx / slots */
+            fs_creator_step(&fsg_cr, 6);          /* A_Q */
+            return FSGUI_KEY_EATEN;
+        }
+        return FSGUI_KEY_PASS;
     }
 
     switch (key)
@@ -1740,25 +1776,8 @@ static unsigned int fsgui_keypress(unsigned int key)
         }
         return FSGUI_KEY_PASS;
 
-    case MODULE_KEY_PLAY:
-        if (fsg_screen == 4)
-        {
-            fsg_cr_save_req = 1;      /* the draw loop does the file I/O */
-            return FSGUI_KEY_EATEN;
-        }
-        return FSGUI_KEY_PASS;
-
     case MODULE_KEY_Q:
     case MODULE_KEY_INFO:
-        if (fsg_screen == 4)
-        {
-            /* R8 has no BGMT_Q, so INFO acts as the creator's "next panel"
-             * (wheel / tone / fx / slots); MENU closes the overlay, as the
-             * creator's own footer has always said. */
-            fsgui_creator_ensure();
-            fs_creator_step(&fsg_cr, 6);               /* A_Q */
-            return FSGUI_KEY_EATEN;
-        }
         /* screen 4 is only reachable from the menu, so INFO keeps cycling the
          * original four screens */
         fsg_screen = (fsg_screen + 1) % 4;
@@ -1896,7 +1915,7 @@ static unsigned int fsgui_keypress_raw(unsigned int ctx)
         }
         if (p == 0x12)              /* PLAY: save the wheel (see fsgui_keypress) */
             return FSGUI_KEY_PASS;
-        return FSGUI_KEY_PASS;     /* SET / MENU / INFO reach fsgui_keypress */
+        /* everything else is swallowed below, as on the other screens */
     }
     else if (fsg_screen == 1)
     {
@@ -2025,6 +2044,35 @@ static int fsgui_push_film_look(int grain, int halation, int radius)
     return 0;
 }
 
+/* Every slot is its own file and its own look name. */
+static void fsgui_creator_set_slot(int slot)
+{
+    if (slot < 0 || slot >= FS_CREATOR_SLOTS) slot = 0;
+    fsg_cr.slot_cur  = slot;
+    fsg_cr.slot_name = fsg_cr.slot_file[slot];
+    fsg_cr.look_name = fsg_cr.slot_file[slot];
+}
+
+/* Mark the slots that already have a file, once, so the slot screen does not call
+ * a saved recipe EMPTY. Draw task only (SD access). */
+static void fsgui_creator_scan_slots(void)
+{
+    static int done;
+    int i;
+
+    if (done) return;
+    done = 1;
+    for (i = 0; i < FS_CREATOR_SLOTS; i++)
+    {
+        char path[32];
+        uint32_t sz = 0;
+        if (fsg_cr.slot_label[i]) continue;
+        snprintf(path, sizeof path, "ML/FILM/%s.fs", fsg_cr.slot_file[i]);
+        if (FIO_GetFileSize(path, &sz) == 0 && sz > 0)
+            fsg_cr.slot_label[i] = "SAVED";
+    }
+}
+
 static const char *fsgui_creator_slot_path(void)
 {
     static char path[32];
@@ -2065,8 +2113,24 @@ static int fsgui_creator_save(void)
     return 0;
 }
 
-/* Parse the part of a .fs recipe the creator owns: NAME and the three hue
- * vectors. Tone/FX keys are ignored -- the creator's tone screen is its own. */
+/* Everything the recipe describes, back to neutral: a key the file does not have
+ * must not keep the value of the wheel that was open before. */
+static void fsgui_creator_neutral(void)
+{
+    int i;
+    for (i = 0; i < FS_CREATOR_WEDGES; i++)
+    {
+        fsg_cr.sat[i] = 100;
+        fsg_cr.rot[i] = 0;
+        fsg_cr.lum[i] = 100;
+    }
+    fsg_cr.shadow = fsg_cr.highlight = 0;
+    fsg_cr.grain = fsg_cr.grain_size = fsg_cr.halation = 0;
+    fsg_cr.chrome = fsg_cr.fx_blue = 0;
+    fsg_hal_radius_from_recipe = 16;
+}
+
+/* Parse the part of a .fs recipe the creator owns: what fs_creator_write() emits. */
 static int fsgui_creator_parse(const char *txt, int len)
 {
     const char *p = txt, *end = txt + len;
@@ -2105,6 +2169,32 @@ static int fsgui_creator_parse(const char *txt, int len)
                 if (any) dst[i] = sign * val;
                 while (v < nl && *v != ',') v++;
             }
+        }
+        else if (!strncmp(p, "CURVE ", 6))
+        {
+            /* five "in,out" points; the ones at 64 and 192 carry the two handles */
+            const char *v = p + 6;
+            int in64 = -1, in192 = -1;
+            while (v < nl)
+            {
+                int a = 0, b = 0;
+                while (v < nl && (*v < '0' || *v > '9')) v++;
+                while (v < nl && *v >= '0' && *v <= '9') a = a * 10 + (*v++ - '0');
+                if (v >= nl || *v != ',') break;
+                v++;
+                while (v < nl && *v >= '0' && *v <= '9') b = b * 10 + (*v++ - '0');
+                if (a == 64)  in64  = b;
+                if (a == 192) in192 = b;
+            }
+            if (in64 >= 0 && in192 >= 0)
+                fs_creator_tone_from_curve(&fsg_cr, in64, in192);
+        }
+        else if (!strncmp(p, "COLOR_CHROME", 12) || !strncmp(p, "FX_BLUE", 7))
+        {
+            int *dst = (p[0] == 'C') ? &fsg_cr.chrome : &fsg_cr.fx_blue;
+            const char *v = p + ((p[0] == 'C') ? 12 : 7);
+            while (v < nl && (*v == ' ' || *v == '\t')) v++;
+            *dst = (v < nl && *v == 'S') ? 2 : (v < nl && *v == 'W') ? 1 : 0;
         }
         else if (!strncmp(p, "GRAIN_SIZE", 10))
         {
@@ -2155,15 +2245,26 @@ static int fsgui_creator_load_slot(void)
     if (!buf) { NotifyBox(3000, "Creator: out of memory"); return -1; }
     snprintf(path, sizeof path, "ML/FILM/%s.fs", fname);
     f = FIO_OpenFile(path, O_RDONLY);
-    if (!f) { free(buf); NotifyBox(3000, "Creator: %s not on card", path); return -1; }
+    if (!f)
+    {
+        /* an empty slot starts a neutral wheel, as the slot screen says */
+        free(buf);
+        fsgui_creator_neutral();
+        fsgui_creator_set_slot(fsg_cr.slot_pick);
+        fsg_cr.saved = 0;
+        fsg_cr.dirty = 0;
+        NotifyBox(3000, "Creator: %s is empty, new wheel", path);
+        return 0;
+    }
     n = FIO_ReadFile(f, buf, 4095);
     FIO_CloseFile(f);
     if (n <= 0) { free(buf); NotifyBox(3000, "Creator: empty recipe"); return -1; }
 
     buf[n] = 0;
+    fsgui_creator_neutral();
     fsgui_creator_parse(buf, n);
     free(buf);
-    fsg_cr.slot_cur = fsg_cr.slot_pick;
+    fsgui_creator_set_slot(fsg_cr.slot_pick);
     fsg_cr.saved = 1;
     fsg_cr.dirty = 0;
     fsg_cr.saved_name = fsg_cr.look_name;

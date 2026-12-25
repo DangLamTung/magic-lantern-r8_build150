@@ -2648,7 +2648,9 @@ static int tone_table_like(uint32_t addr)
         if (v > hi) hi = v;
     }
     if (lo > 2 || hi < 250) return 0;
-    return steps >= 300;
+    /* an 8-bit ramp has at most 255 steps; a table that jumps by 2 all the way
+     * would have ~125 */
+    return steps >= 200;
 }
 
 static void og_clog_tone_scan_run(void *priv, int delta)

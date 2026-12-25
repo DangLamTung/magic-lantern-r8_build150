@@ -2,7 +2,7 @@
 
 # Magic Lantern for Canon EOS R8
 
-**Firmware `1.5.0` · DIGIC X / Prima · native multi-aspect & XPan · film simulation · 4K Open Gate · C-RAW (Canon CRX) · realtime LUT & CLog2 research**
+**Firmware `1.5.0` · DIGIC X / Prima · native multi-aspect & XPan · film simulation · 4K Open Gate · gyro log · C-RAW (Canon CRX) · realtime LUT & CLog2 research**
 
 [![Camera](https://img.shields.io/badge/camera-Canon%20EOS%20R8-1f1f1f?style=flat-square)](#)
 [![Firmware](https://img.shields.io/badge/firmware-1.5.0-2f6fdb?style=flat-square)](#)
@@ -13,7 +13,7 @@
 
 **Native XPan / multi-aspect** · **Film Simulation (Film Shelf + PF3)** · **Open Gate 3:2 & cinema aspects** · **RAW + C-RAW / CRX encoder** · **Realtime 3D LUT & CLog2 R&D**
 
-[Quick start](#quick-start) · [Features](#feature-matrix) · [XPan](#native-xpan--multi-aspect) · [Film Sim](#film-simulation) · [Open Gate](#open-gate-4k--aspect-ratios) · [RAW & CRX](#raw--c-raw--canon-crx-encoder) · [LUT / CLog2](#realtime-lut--clog2-research) · [Evidence](#evidence) · [Companion QEMU](https://github.com/DangLamTung/qemu-canon-r8)
+[Quick start](#quick-start) · [Features](#feature-matrix) · [XPan](#native-xpan--multi-aspect) · [Film Sim](#film-simulation) · [Open Gate](#open-gate-4k--aspect-ratios) · [Gyro](#gyro-log-for-gyroflow) · [RAW & CRX](#raw--c-raw--canon-crx-encoder) · [LUT / CLog2](#realtime-lut--clog2-research) · [Evidence](#evidence) · [Companion QEMU](https://github.com/DangLamTung/qemu-canon-r8)
 
 </div>
 
@@ -25,9 +25,10 @@ A Magic Lantern source tree (`digic-x-is-happening` base) **ported, extended and
 
 - **`xpan_mmu`** — native multi-aspect: stills at 6000×2208 (65:24 XPan), 2.39:1, 2.35:1, 2.00:1, 1.85:1, 3:1 and a native letterboxed LiveView (no overlay, no ISR).
 - **`fsgui`** — in-camera Film Shelf: 26 film recipes (PF3 → Canon User Def 1), ColorChecker, vector scope, canister labels, 12-wedge Colour Creator, WB Shift, grain/halation.
-- **`ogate`** — Open Gate 4K: 3:2 `3840×2560` and cinema aspect presets, 8-bit 50p, 10-bit 25/30p and **10-bit 50p HEVC 4:2:2 C-Log3 up to 102.72 s**.
+- **`ogate`** — Open Gate 4K: 3:2 `3840×2560` and cinema aspect presets, 8-bit up to 50p, 10-bit 25/30p and **10-bit 50p HEVC 4:2:2 C-Log3 up to 102.72 s**. `ogqpmax` reduces the stripes in 10-bit clips.
+- **`gyro_probe`** — logs the camera's gyro and accelerometer while Canon records, for Gyroflow. Works together with Open Gate; those files are not aligned to the video yet.
 - **`mlv_lite` + `craw_crx`** — RAW and **C-RAW**: Canon's own CRX / CR3 lossless encoder driven directly, 14-bit C-RAW in a standard `.MLV`; 1080p, 1440p and 6K recorded and decoded.
-- **`lvlut`** — realtime 3D LUT: replace Canon's C-Log 3 "Lucky" 25³ cube in RAM (no flash), with `.lut`/`.cube` conversion and a C-Log 2 → C-Log 2 transform; **CLog2 research** (the real 1D tone table) is tracked in [REALTIME_LUT_CLOG2.md](docs/REALTIME_LUT_CLOG2.md).
+- **`lvlut`** — realtime 3D LUT: replace Canon's C-Log 3 "Lucky" 25³ cube in RAM (no flash), with `.lut`/`.cube` conversion and a C-Log 3 → C-Log 2 transform; **CLog2 research** (the real 1D tone table) is tracked in [REALTIME_LUT_CLOG2.md](docs/REALTIME_LUT_CLOG2.md).
 
 > **No Canon firmware is distributed in this repository.** Magic Lantern is GPLv2; you need a `gang100.bin` dump of firmware `1.5.0` for the QEMU companion, and you supply your own film recipes / LUTs. See [Legal](#legal--credits).
 
@@ -42,7 +43,9 @@ Companion emulator, QEMU regression suite and ROM research notes: **[DangLamTung
 | Core ML port: boot, menu, tasks, modules, FIO, `XCM[2]` compositor, Global Draw, **XPan 2.71:1 cropmark** | core, `platform/R8.150` | ✅ real R8 | [§ Core](#core--global-draw) |
 | **Native XPan / Multi-Aspect** — native still JPEG + native LiveView letterbox | `xpan_mmu` | ✅ stills 65:24, 2.39:1, 2.35:1 verified on R8; 2.00/1.85/3:1 presets | [§ XPan](#native-xpan--multi-aspect) |
 | **Film Simulation** — Film Shelf, PF3/User Def 1, Colour Creator, WB Shift, grain/halation | `fsgui`, `fspost`, `fshook` | ✅ PF3 → LiveView switching on R8; Film Shelf/creator QEMU-verified; `fspost`/`yuvhook` optional/experimental | [§ Film Sim](#film-simulation) |
-| **Open Gate 4K** — 3:2 `3840×2560`, 4K50 10-bit HEVC, cinema aspect presets | `ogate` | ✅ 8-bit 50p, 10-bit 25/30p, 10-bit 50p (102.72 s) on R8; 1.90/2.00/2.39/2.70 presets; open "vạch" line artifact | [§ Open Gate](#open-gate-4k--aspect-ratios) |
+| **Open Gate 4K** — 3:2 `3840×2560`, 4K50 10-bit HEVC, cinema aspect presets | `ogate` | ✅ 8-bit and 10-bit, 25p and 50p on R8; 1.90/2.00/2.39/2.70 presets. **Known issue: autofocus is slower than stock and hunts** | [§ Open Gate](#open-gate-4k--aspect-ratios) |
+| **Open Gate 10-bit stripe reduction** — narrower encoder QP range | `ogqpmax` | 🟡 range 12-20 at 25p: no visible stripes in the frames checked, not a full repair; 50p untested; OFF at every boot | [§ Open Gate](#open-gate-4k--aspect-ratios) |
+| **Gyro log for Gyroflow** — runs in parallel with REC, also with Open Gate | `gyro_probe` | 🟡 logging works on R8 (4K25 and Open Gate 25p); alignment to the video unproven, Open Gate and 10-bit files are not aligned | [§ Gyro](#gyro-log-for-gyroflow) |
 | **RAW** — uncompressed 14-bit MLV, readout/aspect/resolution control | `mlv_lite` | ✅ | [§ RAW & CRX](#raw--c-raw--canon-crx-encoder) |
 | **C-RAW / CRX encoder** — Canon CR3 lossless from the RAW-LV surface | `mlv_lite`, `craw_crx` | 🟡 14-bit 1080p/1440p/6K verified; 12-bit experimental; **serial writer is the bottleneck** | [§ RAW & CRX](#raw--c-raw--canon-crx-encoder) |
 | **Realtime 3D LUT** — replace Canon's C-Log 3 Lucky cube | `lvlut` | ✅ apply + verify + revert on R8; C-Log 3 video/LV only | [§ LUT/CLog2](#realtime-lut--clog2-research) |
@@ -101,7 +104,7 @@ Film looks are applied by **Canon's own DSP** through **User Def 1** (`PROP_PC_F
 `Film ▸ Film Sim` opens the full-screen **Film Shelf** — browse with the wheel / ◄ ►, **`SET` applies**, `MENU`/`Q` exits. Scrolling never writes anything; only an explicit `SET` touches the Picture Style property.
 
 - Per-film: brand colour, ISO, format/process, **24-patch ColorChecker** (top = scene, bottom = film), **GRAIN / HALATION / STRENGTH**, recipe box (WB / GM / EV), **vector scope**, canister label — from `ML/FILMSIM/SHELF.DAT`.
-- **Colour Creator** (`Film ▸ Colour Wheel`): 12-wedge wheel — saturation / luminance / hue per wedge; save `.fs` recipes, bake to `BAKED.BIN` on the camera.
+- **Colour Creator** (`Film ▸ Colour Wheel`): 12-wedge wheel — saturation / luminance / hue per wedge; `INFO` changes the panel (wheel, tone, FX, 10 slots), `PLAY` saves the `.fs` recipe; bake to `BAKED.BIN` on the camera.
 - **White Balance Shift**: `PROP_WBS_BA` / `PROP_WBS_GM`, write on `SET` only, live readback.
 - **Grain + Halation**: the shelf's values feed `ML/SETTINGS/yuvhook.fs` (bridge to the experimental in-shutter `yuvhook` module; companion build).
 - **Look / tools**: LiveView film badge, XPan 65:24 guide, reload `ML/FILM/`, backup User Def 1, load/save `.fs`, bake.
@@ -119,8 +122,7 @@ Film looks are applied by **Canon's own DSP** through **User Def 1** (`PROP_PC_F
 
 - **`fspost`** (`Film ▸ Film Post`) — *post-shot* pass on `DCIM/100CANON/IMG_xxxx.JPG`: optional 65:24 / 2.39 / 2.00 / 16:9 / 4:3 / 6:7 / 1:1 crop, film grain, CineStill-style halation, quality; writes `XP_*.JPG`, preserves the original `.JPG` and `.CR3`. Full or half resolution; `fspost.lvrun=0` by default (never decodes multi-MB JPEGs while LiveView streams).
 - **`fshook`** (`Debug ▸ fshook`) — read-only post-develop stage probe.
-- **`yuvhook`** — in-shutter grain + halation on the YUV plane (experimental, companion build; off by default).
-- **`Gyroscope investigate`** — new top-level menu from `gyro_probe` + `eislog`; see [`docs/GYROSCOPE_INVESTIGATE.md`](docs/GYROSCOPE_INVESTIGATE.md).
+- **`yuvhook`** — in-shutter grain + halation on the YUV plane (experimental, not in this repository; without it `Film ▸ Grain + Halation` does nothing).
 
 **Status:** PF3/User Def 1 upload and LiveView switching (`VELVIA → TREX_BW → CCHROME/PORTRA4`) are verified on a real R8 (`FSGUI.LOG: ACTIVE: FJ_CLNEG rc=0`); the Film Shelf UI/Colour Creator are verified in QEMU (`tools/shelf_art/screens/` in the companion tree); `fspost`/`yuvhook` are optional experimental paths. **Picture Styles affect JPEG + LiveView + non-log video — not RAW/CRX** (for RAW use the post-LUTs or grade in post).
 
@@ -130,7 +132,7 @@ Full details: **[docs/FILM_SIMULATION.md](docs/FILM_SIMULATION.md)**.
 
 ## Open Gate 4K & aspect ratios
 
-`ogate` (`Movie ▸ Open Gate`) opens the sensor window to 3:2 at 2560 lines on the stock R8 mode tables: row 6 → slot 0, timing T2/T6, hivshd, aegrid 4000, post-dev 2560, MNAV, encoder size/level rows, ring 7 / CME 10, HEVC UHD rows. Three presets:
+`ogate` (`Movie ▸ Open Gate`) opens the sensor window to 3:2 at 2560 lines on the stock R8 mode tables: row 6 → slot 0, timing T2/T6, hivshd, aegrid 4000, post-dev 2560, MNAV, encoder size/level rows, ring 7 / CME 10, HEVC UHD rows. Presets:
 
 | Preset | Mode | Card result (real R8) |
 |---|---|---|
@@ -158,12 +160,31 @@ Clip data (`ffprobe`, hashes) for stock 4K50 10-bit and Open Gate 10-bit 50p: [d
 
 ### Key points & limits
 
-- **10-bit 50p needs a cold boot**: Suite A `0x80` (Heap 5 = 166.08 MiB; `sA=0xe0f3fb28`, `h5s=0xa615400`, `h5u=0x7d5b000`), Ring=7, CME=10, M1 105.50 MiB, M2..M4 = 13.00 / 6.75 / 0.10 MiB **in Heap 5**. With M2..M4 in Heap 11 (Suite B) the record setup aborts silently. Use the preset right after a cold boot; reboot when changing presets.
+- **10-bit 50p needs a cold boot**: Suite A `0x80` (Heap 5 = 166.08 MiB; `sA=0xe0f3fb28`, `h5s=0xa615400`, `h5u=0x7d5b000`), Ring=7, CME=10, M1 105.50 MiB, M2..M4 = 13.00 / 6.75 / 0.10 MiB **in Heap 5**. With M2..M4 in Heap 11 (Suite B) the record setup aborts silently. Use this preset right after a cold boot, before the first clip. Switching between the other presets re-applies the layout by itself, and presets are refused while recording (both tested in the emulator only).
 - **Bitrate**: Canon IPB 323 Mbit/s (~40 MB/s, ~12 GB / 5 min); use IPB Light (~161 Mbit/s) or a V60+ card for longer takes.
 - **Playback of 3840×any**: the playback-size index and encoder size-class patches let 3840×2560/2024/1608/1424 pass as UHD; `Live View 3:2 full` expands the LCD/EVF window to 3:2.
-- **Open issue**: a line artifact ("vạch") reported by the user in 10-bit 50p clips was not reproduced in the sampled frames; tracked in [`docs/R8_OGATE_4K50_10BIT_STATUS.md`](docs/R8_OGATE_4K50_10BIT_STATUS.md) §4.
+- **Stripes in 10-bit**: at 2560 rows the HEVC encoder controls quality in 64-row units, and the lower 32 rows of each unit get almost no data. Turn on `Movie ▸ OG 10-bit QP range ▸ 12-20` (`ogqpmax`) before REC; it starts OFF at every boot. At 25p this removed the visible stripes in the frames checked, but 2 of 8 measured windows were still uneven. 8-bit has no stripes. Results: [docs/OGATE_10BIT_QP_RANGE.md](docs/OGATE_10BIT_QP_RANGE.md).
+- **Slow autofocus and hunting**: Open Gate has to use another AF mode, which averages 1 AF frame per measurement instead of 3 and reads fewer sensor rows. This is the likely cause, not yet proven on the camera, and there is no fix in this repository. Use manual focus or lock focus before REC when it matters.
 - **Not compatible with `xpan_mmu`** (sensor window/height conflict). `ogate` patches are RAM/MMU only; `Disable / Revert all` + reboot restores stock. Do not combine with RAW/C-RAW recording.
-- Evidence: clip hashes, `ffprobe` fields and verbatim `OGATE.LOG` excerpt in **[docs/EVIDENCE.md](docs/EVIDENCE.md)**; full notes in **[docs/R8_OGATE_4K50_10BIT_STATUS.md](docs/R8_OGATE_4K50_10BIT_STATUS.md)**.
+- Evidence: clip hashes, `ffprobe` fields and verbatim `OGATE.LOG` excerpt in **[docs/EVIDENCE.md](docs/EVIDENCE.md)**; configuration and known issues in **[docs/OPEN_GATE.md](docs/OPEN_GATE.md)**.
+
+---
+
+## Gyro log for Gyroflow
+
+`gyro_probe` (menu `Gyro`) records the camera's own gyro (up to 8 kHz) and accelerometer (about 330 Hz) while Canon records video.
+
+| Recording | File next to the clip | Aligned to the video? |
+|---|---|---|
+| 4K 25p `3840×2160`, H.264 8-bit, Digital IS OFF, fixed shutter | `MVI_xxxx.GCSV` | Written as aligned; accuracy **not proven** |
+| **Open Gate** `3840×2560` | `MVI_xxxx_RAW.GCSV` | **No** |
+| 10-bit HEVC, 24/30/50/60p, anything else | `MVI_xxxx_RAW.GCSV` | **No** |
+
+- **With Open Gate**: tested on the R8 at 25p 8-bit (`MVI_7799`): 267 frames, 109,551 gyro samples, none lost. The file stays RAW because the Open Gate sensor readout time has not been measured.
+- **Use**: `Gyro log: start`, REC, stop REC, `Gyro log: stop (save GCSV)`. Keep it under about 16 s and record one clip per log.
+- Do not load `eislog.mo` together with `gyroprb.mo`.
+
+Full details: **[docs/GYRO.md](docs/GYRO.md)**.
 
 ---
 
@@ -248,7 +269,7 @@ Full details, readout/aspect tables and ceilings: **[docs/RAW_CRAW_CRX.md](docs/
 
 CLog2 is the correct layer for a real Canon Log 2: R8's develop path has a **512-entry 1D tone table** loaded by `0xE0840C5C(unit, tbl, ch)` (3 channels), separate from the 25³ colour cube. A 25³ cube transform (`CLog2_encode(CLog3_decode(y))`) is an approximation.
 
-- Implemented: `clog2.lut` / `clog2.cube` (CLog3→CLog2 transform; apply+verify works and changes CLog3 video), ±1 EV test LUTs; `clog2.prof` (2064 B: `CLG2`, version/flags, 2048-byte tone, CRC32) + `lvlut.tone.addr` / `lvlut.tone.expert`; `ogprobe` can hook `0xE0840C5C` (2-word MMU patch + ARM trampoline, zero FIO inside the hook) and dump the live 512-entry table per channel to `ML/LOGS/TONE_LIVE.BIN` + `TONE_LIVE_CH0..2.BIN`.
+- Implemented: `clog2.lut` / `clog2.cube` (CLog3→CLog2 transform; apply+verify works and changes CLog3 video), ±1 EV test LUTs; `clog2.prof` (2064 B: `CLG2`, version/flags, 2048-byte tone, CRC32) + `lvlut.tone.addr` / `lvlut.tone.expert`. `ogprobe` has a read-only scan for the live table. The hook that captures it at `0xE0840C5C` is in the research tree, not here.
 - **Not yet native CLog2**: the runtime 1D tone-table address is not found (config), the captured table's packing/range must be decoded, and a true CLog2 tone table generated and verified. Until then "CLog2" is the approximate CLog3→CLog2 look; the tone-table hook is research [CLOG2_ON_R8.md](https://github.com/DangLamTung/qemu-canon-r8/blob/main/analysis/CLOG2_ON_R8.md) §8–§9.
 
 ```mermaid
@@ -283,18 +304,20 @@ Full details: **[docs/REALTIME_LUT_CLOG2.md](docs/REALTIME_LUT_CLOG2.md)** · co
 | `fsgui` | `Film` | Film Shelf, Colour Creator, WB Shift, grain/halation bridge, Look tools | ✅ PF3 on R8; UI QEMU-verified |
 | `fspost` | `Film` | Post-shot JPEG crop (7 ratios) + film grain + halation (`XP_*.JPG`); preserves originals | 🧪 optional, safe default (`lvrun=0`) |
 | `fshook` | `Debug` | Read-only post-develop stage-table / RAM probe → `ML/LOGS/FSHOOK.LOG` | 🧪 probe |
-| `gyro_probe` (`gyroprb`) | `Gyroscope investigate` | IMU snapshot/sample, `Sync` (IMU + SensorDriverState + REC), Canon GyroRec trigger | 🧪 probe |
-| `eislog` | `Gyroscope investigate` | EIS `EISSyncTimer0/1` hook logger + gate/EISCtrl/phase state → `EISLOG.CSV`, `EISSTATE.CSV` | 🧪 probe |
+| `gyro_probe` (`gyroprb`) | `Gyro` | Gyro log for Gyroflow, also with Open Gate | 🟡 (see above) |
+| `eislog` | `Debug` | Logs Canon's EIS timers; do not load with `gyroprb` | 🧪 probe |
 | `xpan_mmu` | `Film` | Native multi-aspect stills + native LiveView letterbox | ✅ 65:24, 2.39, 2.35 on R8 |
 | `ogate` | `Movie` | Open Gate 4K 3:2 + widescreen presets, 8-bit/10-bit, playback fixes | ✅ (see above) |
-| `ogqpmax` | `Movie` | Experimental: narrower HEVC QP range against the Open Gate 10-bit stripes; always OFF at boot ([details](docs/OGATE_10BIT_QP_RANGE.md)) | 🧪 probe |
+| `ogqpmax` | `Movie` | Reduces the Open Gate 10-bit stripes; always OFF at boot ([details](docs/OGATE_10BIT_QP_RANGE.md)) | 🟡 (see above) |
+| `batt_v` | `Overlay` | Battery percentage on the LiveView screen | ✅ |
 | `lvlut` | `Movie` | Realtime 3D LUT (Lucky cube), `.cube` conversion, CLog2 tone/profile path | ✅ LUT apply; 🧪 CLog2 |
 | `mlv_lite` (`raw_video/`) | `Movie` | RAW / **C-RAW (CRX)** recorder, MLV writer, readouts/aspects | ✅ RAW; 🟡 C-RAW writer |
 | `audiose` | `Audio` | Custom on-card WAV for startup / shutter / half-shutter (`ML/SOUNDS/*.WAV`) | 🟡 optional |
-| `ogprobe` | `Debug` | CRX/algsmgr probes, state dumps, CLog tone-table hook (`TONE_LIVE.BIN`) | 🧪 developer |
+| `ogprobe` | `Debug` | CRX/algsmgr probes, state dumps, CLog tone-table scan | 🧪 developer |
 | `craw_rec` | — | Early C-RAW container/encoder prototype (superseded by `mlv_lite` + `craw_crx`) | 🧪 legacy |
-| `mvtest`, `mmutest`, `crop_rec`, `selftest`, `bench`, … | — | Bench, MMU and regression helpers from ML | 🧪 dev |
-| **`gyro_probe` + `eislog`** | **`Gyroscope investigate`** | Gyro/IMU/EIS investigation menu: snapshot/sample, Sync capture, EIS timer logger, gate/EISCtrl state | 🧪 dev |
+| `mvtest`, `mmutest`, `bench` | — | Emulator, MMU and speed tests | 🧪 dev |
+
+> **Do not enable these on the R8:** `crop_rec`, `adtglog2`, `edmac`, `edmaclog`, `raw_twk`, `mlv_snd`, `selftest`, `yolo`. They need functions this port does not have, and one module that cannot be linked stops **all** modules from loading.
 
 ---
 
@@ -308,12 +331,15 @@ Use **ARM GNU Toolchain 13.3** (`arm-none-eabi-gcc` 16.x/Homebrew builds without
 export PATH="/path/to/arm-gnu-toolchain-13.3.../bin:$PATH"
 
 # core (autoexec.bin + R8_150.sym)
-make -C platform/R8.150 CROSS_COMPILE=arm-none-eabi- autoexec.bin
+make -C platform/R8.150 CROSS_COMPILE=arm-none-eabi- build/autoexec.bin build/R8_150.sym
 
 # modules (each links against R8_150.sym; build the ones you need)
-for m in fsgui fspost fshook lvlut ogate ogqpmax xpan_mmu ogprobe audiose gyro_probe eislog raw_video/mlv_lite; do
+for m in fsgui fspost fshook lvlut ogate ogqpmax xpan_mmu ogprobe audiose gyro_probe batt_v raw_video/mlv_lite; do
   make -C modules/$m CROSS_COMPILE=arm-none-eabi- || break
 done
+
+# check the module sources for mistakes that crash at load
+python3 tools/lint_modules.py modules
 ```
 
 The QEMU companion's `scripts/build_r8_ml.sh` builds the core + modules in one synchronised pass and copies `autoexec.bin`, `R8_150.sym` and `.mo` files to the card tree.
@@ -345,7 +371,8 @@ The QEMU companion's `scripts/build_r8_ml.sh` builds the core + modules in one s
 
 - **XPan / native aspect**: Open Gate OFF + reboot → Canon stills 16:9 → `Film ▸ Aspect Ratio ▸ Native Aspect (MMU)` → choose ratio → (optional) `LiveView Native`.
 - **Film Sim**: put `.BIN`/`.REC` in `ML/FILM/` → `Film ▸ Film Sim` → `SET` to apply; `Backup User Def 1 -> SD` first if you want to restore your own style.
-- **Open Gate**: Movie 4K 50p, HEVC 10-bit + C-Log3 → cold boot → `Open Gate ▸ Enable OG 50/60p 10-bit` → REC (see limits above).
+- **Open Gate**: Movie 4K 50p, HEVC 10-bit + C-Log3 → cold boot → `Open Gate ▸ Enable OG 50/60p 10-bit` → REC. For 25p use `Enable Open Gate (24-30p)`, and for 10-bit also `OG 10-bit QP range ▸ 12-20`.
+- **Gyro**: `Gyro ▸ Gyro log: start` → REC → stop REC → `Gyro log: stop (save GCSV)`.
 - **C-RAW**: Movie 4K 25p → `Raw Video ▸ Data format = C-RAW`, resolution 1920/2560/6016, `Standby: Low res.` per readout → `RAW video ON` → REC.
 - **LUT**: put `ML/LUT/look.lut` etc → `Movie ▸ Realtime 3D LUT` → `Apply selected .lut` (C-Log 3 ON for video/LV).
 - A reboot always restores ROM/MMU-patched state (Open Gate, LUT, XPan, tone hook). Config files, User Def 1 and film recipes persist on the card/camera.
@@ -361,6 +388,8 @@ All media and card logs are camera media and **not committed**; hashes and log e
 | Open Gate 4K50 10-bit HEVC 4:2:2, 3840×2560 @ 50 fps, **102.72 s / 5136 frames / 323 Mbit/s / 4.15 GB** | `MVI_7700/7701` (hashes + `ffprobe` in `docs/EVIDENCE.md`); `MVI_7702` 28.52 s; `OGATE.LOG` excerpt in `docs/evidence/` |
 | Open Gate 4K25 10-bit, 3840×2560, 5.56 s, 194 Mbit/s | `MVI_7696` |
 | Open Gate 4K50 8-bit H.264, 3840×2560, 6.08–13.68 s, 117–222 Mbit/s | `MVI_7686..7691` |
+| Open Gate 25p 8-bit with the gyro log running: 267 frames, 109,551 samples, none lost | `MVI_7799` |
+| Open Gate 25p 10-bit with `ogqpmax` 12-20: QP gap 32-38 → 7.7-8.0 | three-clip test in [docs/OGATE_10BIT_QP_RANGE.md](docs/OGATE_10BIT_QP_RANGE.md) |
 | Stock 4K50 10-bit 3840×2160 reference | `MVI_7703` |
 | Native XPan / multi-aspect stills 6000×2208 / 2512 / 2560 and stock 6000×3368 | `IMG_7315..7318` |
 | Film Sim: PF3/User Def 1 LiveView switching `VELVIA → TREX_BW → CCHROME/PORTRA4` | `FSGUI.LOG: ACTIVE: FJ_CLNEG rc=0`; Film Shelf screenshots `tools/shelf_art/screens/` |
@@ -373,19 +402,22 @@ All media and card logs are camera media and **not committed**; hashes and log e
 ## Repository layout
 
 ```
-platform/R8.150/      ML core for R8 firmware 1.5.0 (make autoexec.bin + R8_150.sym)
+platform/R8.150/      ML core for R8 firmware 1.5.0 (autoexec.bin + R8_150.sym)
 modules/              ML modules (fsgui, ogate, xpan_mmu, lvlut, raw_video/mlv_lite, fspost,
-                      fshook, ogprobe, audiose, craw_rec, …)
+                      fshook, ogprobe, audiose, gyro_probe, ogqpmax, …)
 src/                  Magic Lantern core sources
 features/             core feature flags
 data/                 fonts, cropmarks, VRAM assets (no film recipes / LUTs / WAVs)
-docs/                 README media, EVIDENCE.md, Open Gate status, feature deep-dives
+docs/                 README media, EVIDENCE.md, one document per feature
 tools/                ML host tools (font/patch helpers; shelf art lives in the companion repo)
 ```
 
 **Documents in this repo**
 
-- [docs/OGATE 4K50 10-bit status](docs/R8_OGATE_4K50_10BIT_STATUS.md) · [docs/EVIDENCE.md](docs/EVIDENCE.md)
+- [docs/EVIDENCE.md](docs/EVIDENCE.md) — clip hashes, logs, how to reproduce
+- [docs/OPEN_GATE.md](docs/OPEN_GATE.md) — Open Gate: use, stripes, autofocus, memory layout
+- [docs/OGATE_10BIT_QP_RANGE.md](docs/OGATE_10BIT_QP_RANGE.md) — `ogqpmax`: 10-bit stripes, camera result, test procedure
+- [docs/GYRO.md](docs/GYRO.md) — gyro log, alignment, limits
 - [docs/NATIVE_XPAN.md](docs/NATIVE_XPAN.md) — native multi-aspect/XPan: presets, LiveView rows, limits
 - [docs/FILM_SIMULATION.md](docs/FILM_SIMULATION.md) — Film Shelf, PF3 format/injection, fspost, grain/halation
 - [docs/RAW_CRAW_CRX.md](docs/RAW_CRAW_CRX.md) — readouts, RAW aspects, CRX encoder, measured clips, ceilings

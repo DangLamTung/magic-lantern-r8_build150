@@ -1029,6 +1029,23 @@ static int append(char *buf, int cap, int n, const char *fmt, ...)
     return n + wrote;
 }
 
+void fs_creator_tone_from_curve(fs_creator_t *c, int out64, int out192)
+{
+    fs_creator_t t = { .shadow = 0 };
+    int s, h, best = 0x7fffffff;
+
+    /* both handles move in steps of 2 */
+    for (s = -60; s <= 60; s += 2)
+        for (h = -60; h <= 60; h += 2) {
+            int d1, d2, e;
+            t.shadow = s; t.highlight = h;
+            d1 = tone_out(&t, 64) - out64;
+            d2 = tone_out(&t, 192) - out192;
+            e = (d1 * d1 + d2 * d2) * 256 + (s < 0 ? -s : s) + (h < 0 ? -h : h);
+            if (e < best) { best = e; c->shadow = s; c->highlight = h; }
+        }
+}
+
 int fs_creator_write(const fs_creator_t *c, char *buf, int cap, const char *name)
 {
     static const int curve_in[5] = { 0, 64, 128, 192, 255 };
