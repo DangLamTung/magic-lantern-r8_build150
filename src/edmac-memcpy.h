@@ -25,6 +25,9 @@ void* edmac_copy_rectangle_adv(void* dst, void* src, int src_width, int src_x, i
  * Blocking; return 0 on success. */
 int edmac_copy_ibus(uint64_t dst, uint64_t src, uint32_t length);
 int edmac_copy_rectangle_ibus(uint64_t dst, uint64_t src, int src_width, int src_x, int src_y, int dst_width, int dst_x, int dst_y, int w, int h);
+
+/* why the last failed copy failed */
+const char * edmac_memcpy_dx_error();
 #endif
 
 /* non-blocking versions */

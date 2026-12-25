@@ -15,6 +15,7 @@
 #include <dryos.h>
 #include <menu.h>
 #include <patch.h>
+#include <propvalues.h>
 #include <stdio.h>
 #include <string.h>
 #include <fio-ml.h>
@@ -124,14 +125,23 @@ static void mmu_capacity_test(void)
     snprintf(b, sizeof(b), "capacity: verified=%d bad=%d\n", done, bad);
     mmutest_log(b);
 
-    /* leave the ROM as we found it */
-    for (i = 0; i < MMUCAP_MAX; i++)
+    /* Leave the ROM as we found it. Only after a successful apply: on a refusal the
+     * patches at these addresses, if any, belong to another module. */
+    for (i = 0; rc_apply == E_PATCH_OK && i < MMUCAP_MAX; i++)
         unpatch_memory((uintptr_t)mmucap_addr[i]);
     snprintf(b, sizeof(b), "capacity: unpatch done\n");
     mmutest_log(b);
 }
 
 static char mmutest_last[64] = "not run";
+
+/* Every test remaps ROM pages, which must not happen under a recording. */
+static int mmutest_blocked(void)
+{
+    if (!RECORDING) return 0;
+    NotifyBox(2000, "MMU test: stop recording first");
+    return 1;
+}
 
 static void mmu_test_do(int quiet)
 {
@@ -160,7 +170,7 @@ static void mmu_test_do(int quiet)
     for (i = 0; i < MMUTEST_ADDRS; i++)
         if (RD32(mmutest_addr[i]) != stock[i]) bad++;
 
-    for (i = 0; i < MMUTEST_ADDRS; i++)
+    for (i = 0; rc_apply == E_PATCH_OK && i < MMUTEST_ADDRS; i++)
         unpatch_memory((uintptr_t)mmutest_addr[i]);
 
     {
@@ -197,6 +207,7 @@ static void mmu_test_run(void *priv, int delta)
 {
     (void)priv;
     (void)delta;
+    if (mmutest_blocked()) return;
     mmu_test_do(0);
 }
 
@@ -243,7 +254,7 @@ static void mmu_overload_test(void)
     snprintf(b, sizeof(b), "overload: content_changed=%d (must be 0)\n", bad);
     mmutest_log(b);
 
-    for (i = 0; i < MMUOVER_MAX; i++)
+    for (i = 0; rc_apply == E_PATCH_OK && i < MMUOVER_MAX; i++)
         unpatch_memory((uintptr_t)(0xE3000000u + (uint32_t)i * 0x10000u));
     snprintf(b, sizeof(b), "overload: unpatch done\n");
     mmutest_log(b);
@@ -253,6 +264,7 @@ static void mmu_overload_run(void *priv, int delta)
 {
     (void)priv;
     (void)delta;
+    if (mmutest_blocked()) return;
     mmu_overload_test();
 }
 
@@ -260,6 +272,7 @@ static void mmu_capacity_run(void *priv, int delta)
 {
     (void)priv;
     (void)delta;
+    if (mmutest_blocked()) return;
     mmu_capacity_test();
 }
 

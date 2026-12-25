@@ -382,7 +382,7 @@ static int xpan_prereq_ok(void)
 static int xpan_apply_mode(int idx)
 {
     char b[200];
-    int rc_res, rc;
+    int rc_res, rc, page1 = 0;
 
     if (idx < 0 || idx >= (int)(sizeof(presets) / sizeof(presets[0]))) idx = 0;
     /* Never touch ROM pages under an active recording (check before restoring). */
@@ -407,7 +407,10 @@ static int xpan_apply_mode(int idx)
      * initial 64 KB ROM->RAM remaps never stack inside a single cli() block. */
     rc = apply_patches(xpan_patches, 10);
     if (rc == E_PATCH_OK)
+    {
+        page1 = 1;
         rc = apply_patches(&xpan_patches[10], 8);
+    }
     if (rc == E_PATCH_OK)
     {
         xpan_applied = 1;
@@ -419,7 +422,7 @@ static int xpan_apply_mode(int idx)
     {
         /* Roll back Page 1 if Page 2 failed. */
         int i;
-        for (i = 0; i < 10; i++)
+        for (i = 0; page1 && i < 10; i++)
             unpatch_memory((uintptr_t)xpan_patches[i].addr);
         snprintf(b, sizeof(b), "Aspect: patch failed (0x%x)", (unsigned)rc);
         xpan_notify(b);
@@ -453,6 +456,11 @@ static MENU_UPDATE_FUNC(xpan_update)
 static void xpan_lv_select(void *priv, int delta)
 {
     (void)priv;
+    if (RECORDING)      /* this rewrites Canon's live frame-row table */
+    {
+        xpan_notify("LiveView rows: stop recording first");
+        return;
+    }
     menu_numeric_toggle(&xpan_lv_mode, delta, 0, 2);
     xpan_lv_apply();
     NotifyBox(2000, "LiveView: %s",

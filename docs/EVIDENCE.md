@@ -1,7 +1,7 @@
 # Evidence & how to verify
 
 Everything below was produced on a real **Canon EOS R8**, firmware **`1.5.0`** (ROM `gang100.bin`),
-with the Magic Lantern port in this repository (`ml_build_r8_150/`, `ogate` + `mlv_lite`). Raw
+with the Magic Lantern port in this repository (`ogate` + `mlv_lite`). Raw
 recordings and card logs are camera media and are **not committed**; hashes and the relevant log
 lines are kept here so anyone with the media/logs can verify the derived files in `docs/`.
 
@@ -20,7 +20,7 @@ The files in `docs/` (images/GIF/MP4) were generated from the recordings in §2 
 
 ## 2. Source recordings on the card (`DCIM/100CANON/`)
 
-All are **HEVC 10-bit 4:2:2** (`codec_name=hevc`, `profile=Rext`, `pix_fmt=yuv422p10le`), 50 fps.
+The clips in this table are **HEVC 10-bit 4:2:2** (`codec_name=hevc`, `profile=Rext`, `pix_fmt=yuv422p10le`), 50 fps except `MVI_7696`.
 
 | File | Mode | Video | Frames / duration | Bitrate | Size (bytes) | mtime (2026-12-14) | SHA-256 |
 |---|---|---|---|---|---|---|---|
@@ -30,6 +30,10 @@ All are **HEVC 10-bit 4:2:2** (`codec_name=hevc`, `profile=Rext`, `pix_fmt=yuv42
 | `MVI_7701.MP4` | Open Gate 4K 10-bit 50p | 3840×2560 | 5136 / 102.72 s | 323.4 Mbit/s | 4 156 601 412 | 23:35 | `9c9773c5c84433db7922410deba103a8021bc4aa4c13874bc17e9eda06df90c9` |
 | `MVI_7702.MP4` | Open Gate 4K 10-bit 50p | 3840×2560 | 1426 / 28.52 s | 323.6 Mbit/s | 1 155 322 656 | 23:35 | `8e4e58a0b690cf5cc6688f219dff2c8946317f615e24b87cb8467434bc725de1` |
 | `MVI_7703.MP4` | **stock** Canon 4K 50p 10-bit (no Open Gate) | 3840×2160 | 400 / 8.00 s | 324.8 Mbit/s | 325 644 200 | 23:46 | `1be943397c580c6d42fec7e637877721663c8bf045b18b6ce25bb64e8934254f` |
+
+The 8-bit Open Gate clip shown in the README is `MVI_7734.MP4` (2026-12-15): H.264 High, `yuvj420p`, 3840×2560,
+50 fps, 658 frames / 13.16 s, 221.7 Mbit/s, 365 744 560 bytes,
+SHA-256 `d5a4e299feaa252a9477254c3891cf7f16e1f838b8f647cfe9dfdb441f77b67a`.
 
 Commands used to read the metadata:
 
@@ -64,53 +68,41 @@ HEAP ST1 r=2 ... refA=1 refB=0 sA=e0f3fb28 sB=0 ... h11=FREED
 
 Reading it: `sA=e0f3fb28` is the `0x80` Suite-A template (instead of `e0f3f7c8`), `h5s=a615400`
 = **166.08 MiB** Heap 5 (instead of `6a93c00` = 106.58 MiB), `h5u=7d5b000` = 125.35 MiB =
-M1 105.00 + M2 13.00 + M3 6.75 + M4 0.10 MiB all in Heap 5; `h11=FREED` and `refB=0` show Suite B
+M1 105.50 + M2 13.00 + M3 6.75 + M4 0.10 MiB all in Heap 5; `h11=FREED` and `refB=0` show Suite B
 closed on each stop.
 (The `encpool` verify line prints `stock` and the apply line prints `ring=5/cme=10` for this preset:
-both are stale labels in `ogate.c`, not the actual values — see `analysis/R8_OGATE_4K50_10BIT_STATUS.md` §5.)
+both were wrong labels in that build of `ogate.c`, corrected since; the values above are the real ones.)
 
-Decoder data (R8 readout/encoder tables): `analysis/R8_OGATE_4K50_10BIT_STATUS.md`,
-`analysis/CLAUDE_REVIEW_SA80.md`.
+Memory layout and known issues: [OPEN_GATE.md](OPEN_GATE.md).
 
 ## 4. Derived media committed in `docs/`
 
 | File | Derived from | What it is | SHA-256 |
 |---|---|---|---|
-| `img/og_stock_4k50_10bit_16x9.jpg` | `MVI_7703` @ t=2 s | stock 4K50 10-bit 3840×2160 frame, scaled 1600 px | `f995591a0c5ccd99026acd9dd6a5a7bfc70dd2064d47795324448d0b8e4827ec` |
-| `img/og_4k50_10bit_frame.jpg` | `MVI_7699` @ t=10 s | Open Gate 4K50 10-bit 3840×2560 frame, scaled 1600 px | `7b9445237e21e84ad5bb5d3922ed54ada6c3a40ac48f1e97ce210b618074e84f` |
-| `og_4k50_10bit_6s.mp4` | `MVI_7699` t=8..14 s | 960×640 H.264, 50 fps, 300 frames | `c2d150e45a29fbac61f58c3e960d02493022f70c1bfc15264c2772627cc1241d` |
-| `og_4k50_10bit_6s.gif` | same clip, fps=6, 360 px | inline preview | `68bf6590a55c5821f4d7d1182bd7a9beda712614627e36cef154fc83eb09e38c` |
-| `img/craw_1080p_ob_strip.jpg` | `M13-2346.MLV` frame 2 (decoded, 1920×1080) | shows the left optical-black strip (154 columns) | `f2a9d30b1e0df33c70b1a72d895c819acd22272234d68b37754cee750de02e39` |
-| `img/craw_1080p_cropped.jpg` | same frame, columns 154..1920 | after `craw.skip_x = 154` | `eba9c8bdc0cbf8e1fbc7c866f64bc57276021f1ddde39b552f668767a34267a5` |
-| `craw_1080p_6s.mp4` | C-RAW 1080p 149-frame preview (decoded `.MLV`) | 960×540 H.264, 25 fps, 149 frames | `8862bf128950c4350a84d53c7157d0b8996ac8760a41af8b22f2778c81656b23` |
-| `craw_1080p_6s.gif` | same, fps=6, 360 px | inline preview | `1e5c2072739c829dc7d369ba5fa2fc47bc2d3b6c6ef9299ba06417ff4bec1baf` |
+| `img/crm_6k_lantern.jpg` | `M24-1750.CRM` frame 129 | 6016×3400, +3 EV, denoised, scaled to 2400 px, recording data added below | `293e712d4d4dcbc338ec32fbebb88efd63685bc8a9fb6e25775e6324a0235975` |
+| `img/crm_6k_tree.jpg` | `M24-1752.CRM` frame 0 | whole frame, +3.6 EV, denoised, faces blurred, scaled to 2400 px | `4a07ba4c803769a12607fd8403672d0d29963b8a34b6733720c090c7b3323797` |
+| `img/crm_6k_tree_6016.jpg` | `M24-1752.CRM` frame 0 | the same at 6016×3400, not scaled | `5b59384bf00427c7ea94a7c9e1573d78c1968dba3371fca45ad1cf5ee26eee40` |
+| `img/crm_6k_crop_map.jpg` | `M24-1752.CRM` frame 0, `M24-1750.CRM` frame 129 | the two whole frames in the 3:2 sensor area, crop boxes, a 2376×900 detail at 100% | `bac4a3b7b7b7dd86011fd7e7831e970fd71a96974fdf6c5cb9af9a58e7f40007` |
+| `img/og_4k50_3x2.jpg` | `MVI_7734.MP4` at 8.0 s | 3840×2560 scaled to 2400 px, recording data added below | `426d50ae75459de68ea60526ca23afd3d5b375a19eaa330d8ab5ee0708056037` |
+| `img/og_4k50_preview.mp4` | `MVI_7734.MP4`, 7-13 s | 960×640, 50p, H.264, no sound | `79d8f7bae7aabbe4585b4e55bd3e696703b42cd5f95817618c7a07266341d156` |
+| `img/gyroflow_og25p.mp4` | `MVI_7839.MP4`, frames 0-111 | full frame, faces blurred, contrast raised, original left and stabilised right, 1920×684, 25p, H.264, no sound | `18661dd53559043d9ddb2141bba11afe34aac7d183f599b1cebe6acc7e521f2e` |
+| `img/gyroflow_og25p.webp` | `MVI_7839.MP4`, frames 0-111 | full frame, faces blurred, contrast raised, original left and stabilised right, 1200×428, 12.5p, no sound | `4852f23d4deae705febff7c68b8a9fb17f0231d79bb3193c4349ef26eeab4cd2` |
+| `img/site_hero.jpg` | `M24-1750.CRM` frame 129, from `crm_6k_lantern.jpg` | web page: cropped to 2.39:1 | `5fbf7b49cf929849487efeab271e68f8210ccedbcef9ac062d78fbf1a03996e4` |
+| `img/site_tree_0ev.jpg` | `M24-1752.CRM` frame 0 | web page: whole frame, not brightened, not denoised, faces blurred, 2400 px | `8f674a787203fa11fcaea3f29024956072043d29d1fb35052b109a40c0382dc4` |
+| `img/site_tree_3ev.jpg` | `M24-1752.CRM` frame 0 | web page: same file as `crm_6k_tree.jpg` | `4a07ba4c803769a12607fd8403672d0d29963b8a34b6733720c090c7b3323797` |
+| `img/site_lantern_0ev.jpg` | `M24-1750.CRM` frame 129 | web page: whole frame, not brightened, not denoised, 2400 px | `f7909a351b66172083b8e625d0c4b050505ec1c21def337b0704389604699219` |
+| `img/site_lantern_3ev.jpg` | `M24-1750.CRM` frame 129 | web page: whole frame, +3 EV, denoised, 2400 px | `defc36aa10a64a2e275db148aafda5a04fb8b4ce11847ea7ce89d163f9c12fbf` |
+| `img/site_open_gate.jpg` | `MVI_7734.MP4` at 8.0 s, from `og_4k50_3x2.jpg` | web page: without the recording data, 1800×1200 | `4e1d23656993174f039a8f7fcf6c605dc79d026d3b393d88054b514723f4b3b2` |
+| `img/site_gyro_poster.jpg` | `gyroflow_og25p.mp4` | web page: still of the video | `8c82d38a2a1635160c86174f01f9da3dbbfb64f3de1fb12821c3296e2410f4fe` |
+| `img/site_r8_film_shelf.jpg` | photo of the R8 taken with an EOS 6D, `IMG_7108.JPG` | cropped, 1500×1000, metadata removed | `294f1ac2c9dee59ec040410e3337d53c645c91f1bb19df160121426685aafcfc` |
+| `img/site_r8_xpan.jpg` | photo of the R8 taken with an EOS 6D, `IMG_7110.JPG` | cropped, 1500×1000, metadata removed. The picture on the screen measures 611×226, 2.70:1 | `60f65d51e85053b09cf67ad09c4fd7c80c91f96afd99fd2fb771b88a17f2eae1` |
+| `img/film_r8_four_stocks.jpg` | EOS R8, `IMG_7853.JPG`, `IMG_7855.JPG`, `IMG_7856.JPG`, `IMG_7857.JPG` | camera JPEGs scaled to 1000 px, labels added. The film names are those in the files' Canon MakerNote | `067c4b9f300db04ba4e5dcf373613e0fb41c0953b3f29709d654d842a7cd3e17` |
 
 The 1080p C-RAW clip is `M13-2346.MLV` on the card (1920×1080, CRXV, 14-bit, 149 frames); the
 6K C-RAW clip used in the status doc is `M13-2344.MLV` (6016×3400, 11 frames,
 `sha256 69ec9c1bf48ab1aad88d3d51824fc1c9378a29e4e52e28656fb110b6c517991e`).
 
 ## 5. Reproduce
-
-```bash
-# frame stills
-ffmpeg -ss 10 -i MVI_7699.MP4 -frames:v 1 -vf scale=1600:-1 -q:v 3 og_4k50_10bit_frame.jpg
-ffmpeg -ss 2  -i MVI_7703.MP4 -frames:v 1 -vf scale=1600:-1 -q:v 3 og_stock_4k50_10bit_16x9.jpg
-
-# 6 s clip (MP4 + GIF) from the 102.72 s Open Gate 10-bit take
-ffmpeg -ss 8 -t 6 -i MVI_7699.MP4 -vf scale=960:640 -c:v libx264 -preset slow -crf 27 \
-       -pix_fmt yuv420p -movflags +faststart -an og_4k50_10bit_6s.mp4
-ffmpeg -ss 8 -t 6 -i MVI_7699.MP4 \
-       -vf "fps=6,scale=360:-1,split[s0][s1];[s0]palettegen=max_colors=96[p];[s1][p]paletteuse=dither=bayer:bayer_scale=4" \
-       og_4k50_10bit_6s.gif
-
-# C-RAW frame + OB crop (decode the MLV with analysis/craw_hw/M13-2346_dng/crxdec.cpp first)
-ffmpeg -ss 2 -i M13-2346_preview.mp4 -frames:v 1 -pix_fmt rgb24 craw_full.png
-python3 - <<'PY'
-from PIL import Image
-im = Image.open("craw_full.png"); w, h = im.size
-im.crop((154, 0, w, h)).save("craw_1080p_cropped.jpg", quality=88)
-PY
-```
 
 On the camera: `Open Gate ▸ Enable OG 50/60p 10-bit` (cold boot first), 4K 50p, HEVC 10-bit +
 C-Log3, REC; `Open Gate ▸ Enable Open Gate 50/60p` for 8-bit H.264.

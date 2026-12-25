@@ -155,8 +155,9 @@ extern uint32_t ErscUnLockResources(void *entry);
 /* conservative alignment of the total transfer size, per mode (bytes) */
 static const uint32_t m2m_mode_unit[4] = { 2, 4, 8, 16 };
 
-/* base timeout, plus 1 ms per 256 KB (>= 256 MB/s even at transfer mode 0) */
-#define M2M_TIMEOUT_MS 200
+/* Base timeout, plus 1 ms per 256 KB (>= 256 MB/s even at transfer mode 0). A copy that
+ * has not finished by then never does; with 200 ms, one such copy cost 5 frames of video. */
+#define M2M_TIMEOUT_MS 30
 
 uint32_t edmac_read_chan  = EDMAC_DX_M2M_RD_CH;   /* used by mlv_lite edmac spy, needs edmac_get_base() */
 uint32_t edmac_write_chan = EDMAC_DX_M2M_WR_CH;   /* -> stays disabled on DIGIC X (base = -1) */
@@ -176,8 +177,9 @@ static struct semaphore *m2m_done_sem = NULL;   /* given by completion CBR */
 static volatile uint32_t m2m_done = 0;
 static int m2m_power_refs = 0;                  /* guarded by m2m_mutex */
 
-/* reason of the last failed copy, for the debug messages */
+/* reason of the last failed copy, for debug messages and log files */
 static const char *m2m_last_error = "none";
+static char m2m_timeout_msg[128];
 
 /* transfer mode, see EDMAC_DX_M2M_MODE; checked against the channel
  * capabilities once at init (falls back to 0) */
@@ -295,6 +297,16 @@ static int m2m_transfer(uint64_t src, uint64_t dst,
 
     int timeout = take_semaphore(m2m_done_sem, M2M_TIMEOUT_MS + (bytes >> 18));
 
+    uint32_t regs[4] = { 0 };
+    if (timeout)
+    {
+        /* where did it stop? must be read before the channels are stopped */
+        volatile struct edmac_mmio *rd = (volatile struct edmac_mmio *)edmac_dx_base(EDMAC_DX_M2M_RD_CH);
+        volatile struct edmac_mmio *wr = (volatile struct edmac_mmio *)edmac_dx_base(EDMAC_DX_M2M_WR_CH);
+        if (rd) { regs[0] = rd->ram_addr; regs[1] = rd->status; }
+        if (wr) { regs[2] = wr->ram_addr; regs[3] = wr->status; }
+    }
+
     MemToMemE1_Stop();
     MemToMemE1_ResetCBR();
     MemToMemE1_Term();
@@ -306,11 +318,17 @@ static int m2m_transfer(uint64_t src, uint64_t dst,
 
     m2m_power_put();
     int ok = m2m_done;
+    if (timeout || !ok)
+    {
+        snprintf(m2m_timeout_msg, sizeof(m2m_timeout_msg),
+                 "timeout%s, %d bytes, rd %x now %x st %x, wr %x now %x st %x", ok ? " (done late)" : "", bytes,
+                 IBUS_LO(src), regs[0], regs[1], IBUS_LO(dst), regs[2], regs[3]);
+        m2m_last_error = m2m_timeout_msg;
+    }
     give_semaphore(m2m_mutex);
 
     if (timeout || !ok)
     {
-        m2m_last_error = "timeout";
         DryosDebugMsg(0, 15, "[EDMAC_DX] timeout %d:%08x -> %d:%08x",
                       IBUS_DRAM_CH(src), IBUS_LO(src), IBUS_DRAM_CH(dst), IBUS_LO(dst));
         return 1;
@@ -415,6 +433,12 @@ int edmac_copy_rectangle_ibus(uint64_t dst, uint64_t src,
     return m2m_transfer(src + src_x + src_y * src_width,
                         dst + dst_x + dst_y * dst_width,
                         &src_info, &dst_info, w * h);
+}
+
+/* why the last failed copy failed */
+const char * edmac_memcpy_dx_error()
+{
+    return m2m_last_error;
 }
 
 /* nothing to clean up: m2m_transfer() leaves the module idle */

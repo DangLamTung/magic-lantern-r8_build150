@@ -196,7 +196,9 @@ typedef struct {
     int      present;
 } jd_huff;
 
-static void jd_huff_build(jd_huff *h)
+/* Returns 0 when the code lengths are not a possible Huffman code; without that
+ * check a damaged table writes past look[256]. */
+static int jd_huff_build(jd_huff *h)
 {
     int code = 0, k = 0, i, j;
 
@@ -205,6 +207,7 @@ static void jd_huff_build(jd_huff *h)
     for (i = 1; i <= 16; i++) {
         h->valptr[i]  = k;
         h->mincode[i] = code;
+        if (code + h->bits[i] > (1 << i)) return 0;
         /* Fill the short-code table as we go: a code of length i occupies
          * every eight-bit prefix that starts with it. */
         if (i <= 8) {
@@ -223,6 +226,7 @@ static void jd_huff_build(jd_huff *h)
         code <<= 1;
     }
     h->maxcode[17] = 0x7fffffff;
+    return 1;
 }
 
 static int jd_decode(jd_bits *b, const jd_huff *h)
@@ -453,11 +457,13 @@ static se_err jd_parse(const uint8_t *d, size_t len, jd_state *s,
         case 0xc1: {
             const uint8_t *q = d + p + 2;
             int i;
+            if (l < 8) return SE_E_CORRUPT;
             if (q[0] != 8) return SE_E_UNSUPPORTED;       /* 8-bit only */
             s->h = jd_rd16(q + 1);
             s->w = jd_rd16(q + 3);
             s->ncomp = q[5];
-            if (s->ncomp < 1 || s->ncomp > 3) return SE_E_UNSUPPORTED;
+            if (s->ncomp != 1 && s->ncomp != 3) return SE_E_UNSUPPORTED;
+            if (l < 8 + s->ncomp * 3) return SE_E_CORRUPT;
             s->hmax = s->vmax = 1;
             for (i = 0; i < s->ncomp; i++) {
                 const uint8_t *r = q + 6 + i * 3;
@@ -465,6 +471,7 @@ static se_err jd_parse(const uint8_t *d, size_t len, jd_state *s,
                 s->c[i].hs = r[1] >> 4;
                 s->c[i].vs = r[1] & 15;
                 s->c[i].tq = r[2];
+                if (s->c[i].tq > 3) return SE_E_CORRUPT;
                 if (s->c[i].hs < 1 || s->c[i].hs > 2 ||
                     s->c[i].vs < 1 || s->c[i].vs > 2) return SE_E_UNSUPPORTED;
                 if (s->c[i].hs > s->hmax) s->hmax = s->c[i].hs;
@@ -483,15 +490,19 @@ static se_err jd_parse(const uint8_t *d, size_t len, jd_state *s,
             while (q < e) {
                 int tc = q[0] >> 4, th = q[0] & 15, i, n = 0;
                 jd_huff *t;
-                if (th > 3) return SE_E_CORRUPT;
+                if (th > 3 || q + 17 > e) return SE_E_CORRUPT;
                 t = tc ? &s->hac[th] : &s->hdc[th];
                 q++;
                 t->bits[0] = 0;
                 for (i = 1; i <= 16; i++) { t->bits[i] = *q++; n += t->bits[i]; }
                 if (n > 256 || q + n > e) return SE_E_CORRUPT;
-                for (i = 0; i < n; i++) t->vals[i] = q[i];
+                for (i = 0; i < n; i++) {
+                    t->vals[i] = q[i];
+                    /* a DC value is a bit count; jd_get() cannot take more */
+                    if (!tc && q[i] > 15) return SE_E_CORRUPT;
+                }
                 q += n;
-                jd_huff_build(t);
+                if (!jd_huff_build(t)) return SE_E_CORRUPT;
                 t->present = 1;
             }
             break;
@@ -501,7 +512,7 @@ static se_err jd_parse(const uint8_t *d, size_t len, jd_state *s,
             const uint8_t *e = d + p + l;
             while (q < e) {
                 int pq = q[0] >> 4, tq = q[0] & 15, i;
-                if (tq > 3) return SE_E_CORRUPT;
+                if (tq > 3 || q + 1 + (pq ? 128 : 64) > e) return SE_E_CORRUPT;
                 q++;
                 for (i = 0; i < 64; i++) {
                     s->qt[tq][jd_zigzag[i]] =
@@ -512,18 +523,23 @@ static se_err jd_parse(const uint8_t *d, size_t len, jd_state *s,
             break;
         }
         case 0xdd:                                        /* DRI */
+            if (l < 4) return SE_E_CORRUPT;
             s->restart = jd_rd16(d + p + 2);
             break;
 
         case 0xda: {                                      /* SOS */
             const uint8_t *q = d + p + 2;
-            int ns = q[0], i, j;
+            int ns, i, j;
+            if (l < 3 || l < 3 + q[0] * 2) return SE_E_CORRUPT;
+            ns = q[0];
             for (i = 0; i < ns; i++) {
                 int cid = q[1 + i * 2], tt = q[2 + i * 2];
                 for (j = 0; j < s->ncomp; j++)
                     if (s->c[j].id == cid) {
                         s->c[j].td = tt >> 4;
                         s->c[j].ta = tt & 15;
+                        if (s->c[j].td > 3 || s->c[j].ta > 3)
+                            return SE_E_CORRUPT;
                     }
             }
             *scan_off = p + l;

@@ -36,18 +36,24 @@ boot; `fsgui.auto.wb` / `fsgui.auto.lens` also exist).
   `MENU`/`Q` exits. Scrolling is safe; only an explicit `SET` (or `Load film from card`)
   touches PropMgr/NVRAM.
 - **Colour Creator** (`Film ▸ Colour Wheel`): 12-wedge wheel — saturation / luminance / hue
-  rotation per wedge; save `.fs` recipes (`ML/FILM/<NAME>.fs`), apply, or bake them on the
+  rotation per wedge; `INFO` changes the panel (wheel, tone,
+  FX, slots), `PLAY` saves to one of 10 slots (`ML/FILM/WHEEL*.fs`); bake them on the
   camera into `ML/FILM/BAKED.BIN` (+ `.REC`).
 - **White Balance Shift** (`Film ▸ Look ▸ ...` / WB screen): writes `PROP_WBS_BA (0x80000011)`
   and `PROP_WBS_GM (0x80000010)` with live readback; **only on `SET`**.
 - **Grain + Halation** (`Film ▸ Grain + Halation`): the shelf's GRAIN/HALATION values are
   written to `ML/SETTINGS/yuvhook.fs`, the bridge file for the **`yuvhook`** in-shutter YUV
-  grain/halation module. `yuvhook` is an experimental companion module (see §4).
+  grain/halation module. `yuvhook` is not in this repository; without it this menu does nothing
+  (see §4).
 - **Look / tools** (`Film ▸ Look`): `LiveView film badge`, `XPan 65:24 guide`,
   `Reload ML/FILM/ from SD`, `Backup User Def 1 -> SD` (`ML/LOGS/FLAVOR1.BIN`),
   save/load `.fs` recipe, `Bake wheel -> BAKED.BIN`, `Advanced: aspect / WB / tools`.
 - Safety: no SD scan in `MODULE_INIT` (film scan runs once boot settles / on opening the shelf);
   writes only on `SET`/load; no `LCD_Palette`/`EngDrvOut`; logging to `ML/LOGS/FSGUI.LOG`.
+
+![Film Shelf on the R8](img/site_r8_film_shelf.jpg)
+
+*Photo of the camera: Portra 160 VC as the active look.*
 
 Screenshots (QEMU emulator, 720×480):
 
@@ -65,7 +71,7 @@ Screenshots (QEMU emulator, 720×480):
 |---|---|---|
 | PF3 / User Def 1 upload → LiveView colour change | ✅ **verified on R8** | switching `VELVIA → TREX_BW → CCHROME/PORTRA4` changes LiveView colour; `FSGUI.LOG`: `ACTIVE: FJ_CLNEG rc=0` |
 | User Def 1 applies to JPEG + LiveView (+ non-log video) | ✅ | Picture Style layer; Clog3 video / RAW are not affected |
-| Film Shelf UI (ColorChecker, labels, scope, recipe) | ✅ QEMU screenshots (`tools/shelf_art/screens/`) | shelf UI above |
+| Film Shelf UI (ColorChecker, labels, scope, recipe) | ✅ on the R8 | photo above; QEMU screenshots (`tools/shelf_art/screens/`) |
 | Colour Creator / bake (`BAKED.BIN`) | 🟡 QEMU-tested; review notes list open bake safety items (blob self-check, concurrent bakes) | `CLAUDE_REVIEW_OMCOLOR.md` in the companion tree |
 | WB Shift props | ✅ writes/reads on `SET` (verified loop) | `FSGUI.LOG`, props `0x80000011/0x80000010` |
 | Grain + halation in-shutter (`yuvhook` bridge) | 🧪 experimental; requires the `yuvhook` module (companion build; a YUV hook on the JPEG path) | `BRIEF_CLAUDE_REVIEW_PUSHPLAN.md`, `YUVHOOK_CRASH_REVIEW.md` |
