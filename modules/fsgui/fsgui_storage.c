@@ -367,11 +367,8 @@ void fsgui_cfg_save(void)
     char b[256];
     int n = snprintf(b, sizeof(b),
         "# fsgui state\n"
-        "active_name=%s\n"
-        "hud_badge=%d\n"
-        "xpan_mode=%d\n",
-        fsg_active_name[0] ? fsg_active_name : "(none)",
-        fsg_hud_badge, fsg_xpan_mode);
+        "active_name=%s\n",
+        fsg_active_name[0] ? fsg_active_name : "(none)");
     FILE *f = FIO_CreateFile(FSGUI_CFG_PATH);
     if (!f) return;
     FIO_WriteFile(f, b, n);
@@ -399,10 +396,6 @@ void fsgui_cfg_load(void)
         if (eol) *eol = '\0';
         if (!strncmp(line, "active_name=", 12))
             snprintf(fsg_active_name, sizeof(fsg_active_name), "%s", line + 12);
-        else if (!strncmp(line, "hud_badge=", 10))
-            fsg_hud_badge = atoi(line + 10);
-        else if (!strncmp(line, "xpan_mode=", 10))
-            fsg_xpan_mode = atoi(line + 10);
         if (!eol) break;
         line = eol + 1;
     }

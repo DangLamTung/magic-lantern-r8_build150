@@ -163,7 +163,9 @@ void ogate_clean_ram_range(uint32_t addr, uint32_t size);
 void ogate_clean_ram_u32(uint32_t addr);
 void ogate_devpath_apply(void *priv, int delta);
 void ogate_dm_arm(void);
+#ifdef OGATE_DIAG
 void ogate_dm_arm_next_rec(void *priv, int delta);
+#endif
 void ogate_dm_auto_dump(void);
 void ogate_dm_config_classes(int diag);
 void ogate_dm_dump_now(void *priv, int delta);
@@ -181,7 +183,9 @@ void ogate_heap_snap(const char *tag);
 void ogate_heap_snap_menu(void *priv, int delta);
 void ogate_hfrflag_apply(void *priv, int delta);
 void ogate_hivshd_bypass_revert(void);
+#ifdef OGATE_DIAG
 void ogate_hud_arm(void *priv, int delta);
+#endif
 void ogate_imgsize_apply(void *priv, int delta);
 int ogate_layout_id(void);
 void ogate_live_apply(void *priv, int delta);
@@ -234,6 +238,8 @@ void ogate_wd_ensure(void);
 
 struct og_mnav_sub { const char *name; uint32_t ofs; };
 extern const struct og_mnav_sub og_mnav_subs[10];
+#ifdef OGATE_DIAG
 MENU_UPDATE_FUNC(ogate_hud_upd);
+#endif
 void ogate_menu_register(void);
 #endif

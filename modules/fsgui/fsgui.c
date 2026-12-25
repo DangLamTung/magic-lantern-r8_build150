@@ -52,6 +52,7 @@ static volatile int   fsg_apply_req;     /* 1 = SET pressed, apply selected */
 static volatile int   fsg_apply_busy;
 static volatile int   fsg_dump_req;      /* 1 = dump User Def 1 blob to SD */
 static volatile int   fsg_wb_req;        /* 1 = SET pressed on the WB screen */
+static volatile int   fsg_aspect_req;    /* 1..FSGUI_ASPECT_N = aspect idx+1 to save */
 static volatile int   fsg_tool_req;      /* 1..3 = tool index+1 requested */
 volatile int   fsg_lens_req;      /* 1 = inject a fake RF lens for testing */
 
@@ -67,8 +68,6 @@ int            fsg_active_idx = -1;
 char           fsg_active_name[40];
 
 /* Persistent UI state (ML/SETTINGS/FSGUI.CFG) */
-int            fsg_hud_badge = 1;    /* 1 = show film name on LiveView */
-int            fsg_xpan_mode;        /* 0 off, 1 letterbox, 2 frame lines */
 static int            fsg_last_key;         /* diagnostics: last module key code */
 static volatile int   fsg_last_raw_key = -1; /* diagnostics: last raw event->param (never wiped) */
 static volatile int   fsg_key_hist[4] = { -1, -1, -1, -1 }; /* last 4 raw params (< 0x9F) */
@@ -431,6 +430,19 @@ static void fsgui_draw_task(void *unused)
                      fsg_sgn(fsg_wb.r), fsg_wb.r, fsg_sgn(fsg_wb.b), fsg_wb.b);
         }
 
+        if (fsg_aspect_req)
+        {
+            int sel = fsg_aspect_req - 1;
+            fsg_aspect_req = 0;
+            if (!RECORDING)
+            {
+                int rc = fsgui_save_aspect(sel);
+                snprintf(fsg_status, sizeof(fsg_status),
+                         "ASPECT: %s saved rc=%d (apply in Canon menu)",
+                         fsg_aspects[sel].label, rc);
+            }
+        }
+
         if (fsg_lens_req)
         {
             const char *nm = "";
@@ -613,23 +625,6 @@ static void fsgui_sel_next(void *p, int s)
     {
         fsgui_open(0);
     }
-}
-
-static void fsgui_sel_badge(void *p, int s)
-{
-    (void)p; (void)s;
-    fsg_hud_badge = !fsg_hud_badge;
-    fsgui_cfg_save();
-    NotifyBox(1200, "LiveView film badge: %s", fsg_hud_badge ? "ON" : "OFF");
-}
-
-static void fsgui_sel_xpan(void *p, int s)
-{
-    static const char *names[] = { "OFF", "Letterbox 65:24", "Frame lines 65:24" };
-    (void)p; (void)s;
-    fsg_xpan_mode = (fsg_xpan_mode + 1) % 3;
-    fsgui_cfg_save();
-    NotifyBox(1500, "XPan guide: %s", names[fsg_xpan_mode]);
 }
 
 static void fsgui_sel_reload(void *p, int s)
@@ -846,13 +841,7 @@ static unsigned int fsgui_keypress(unsigned int key)
         if (fsg_screen == 1)
         {
             /* Defer aspect.cfg write out of CBR_KEYPRESS into fsgui_draw_task. */
-            if (!RECORDING)
-            {
-                int rc = fsgui_save_aspect(fsg_aspect_sel);
-                snprintf(fsg_status, sizeof(fsg_status),
-                         "ASPECT: %s saved rc=%d (apply in Canon menu)",
-                         fsg_aspects[fsg_aspect_sel].label, rc);
-            }
+            fsg_aspect_req = fsg_aspect_sel + 1;
             return FSGUI_KEY_EATEN;
         }
         if (fsg_screen == 3)
@@ -1029,8 +1018,6 @@ static unsigned int fsgui_keypress_raw(unsigned int ctx)
 
 static struct menu_entry fsgui_look_menu[] =
 {
-    { .name = "LiveView film badge",        .select = fsgui_sel_badge  },
-    { .name = "XPan 65:24 guide",           .select = fsgui_sel_xpan   },
     { .name = "Reload ML/FILM/ from SD",    .select = fsgui_sel_reload },
     { .name = "Backup User Def 1 -> SD",    .select = fsgui_sel_dump2  },
     { .name = "Save wheel recipe (.fs)",    .select = fsgui_sel_creator_save },

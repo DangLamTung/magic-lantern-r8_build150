@@ -26,6 +26,21 @@ static inline int r8_has_ext_ci(const char *name, const char *ext)
     return 1;
 }
 
+/* Pure helper: compare filename prefix case-insensitively (e.g. "XP_"). */
+static inline int r8_has_prefix_ci(const char *name, const char *prefix)
+{
+    if (!name || !prefix || !prefix[0]) return 0;
+    for (size_t i = 0; prefix[i] != '\0'; i++) {
+        unsigned char a = (unsigned char)name[i];
+        unsigned char b = (unsigned char)prefix[i];
+        if (!a) return 0;
+        if (a >= 'a' && a <= 'z') a = (unsigned char)(a - 32);
+        if (b >= 'a' && b <= 'z') b = (unsigned char)(b - 32);
+        if (a != b) return 0;
+    }
+    return 1;
+}
+
 /* Pure helper: extract numeric DCF index (0001..9999) from any valid DCF name
  * like "IMG_1234.JPG", "_MG_1234.JPG", "MVI_0042.MP4", "ABCD9999.CR3".
  */
@@ -41,6 +56,70 @@ static inline int r8_dcf_number(const char *name)
         val = val * 10 + (d[i] - '0');
     }
     return val;
+}
+
+struct r8_dcim_best {
+    uint32_t ts;
+    int dcf;
+    char name[64];
+};
+
+static inline void r8_dcim_best_init(struct r8_dcim_best *b)
+{
+    if (!b) return;
+    b->ts = 0;
+    b->dcf = -1;
+    b->name[0] = '\0';
+}
+
+/* Pure helper: feed one directory entry into DCIM newest-file selection.
+ * Uses modification timestamp first, then DCF 4-digit number to handle rollover.
+ * Returns 1 if this entry became the new best candidate.
+ */
+static inline int r8_dcim_best_consider(struct r8_dcim_best *b,
+                                        const char *name, uint32_t ts,
+                                        int is_dir, const char *ext,
+                                        const char *skip_prefix)
+{
+    if (!b || !name || !ext) return 0;
+    if (is_dir) return 0;
+    if (name[0] == '.') return 0;
+    if (skip_prefix && skip_prefix[0] && r8_has_prefix_ci(name, skip_prefix)) return 0;
+    if (!r8_has_ext_ci(name, ext)) return 0;
+    int dcf = r8_dcf_number(name);
+    if (dcf < 0) return 0;
+
+    int better = 0;
+    if (!b->name[0]) {
+        better = 1;
+    } else if (ts != 0 && b->ts != 0 && ts != b->ts) {
+        better = (ts > b->ts);
+    } else if (dcf != b->dcf) {
+        better = (dcf > b->dcf);
+    }
+    if (better) {
+        b->ts = ts;
+        b->dcf = dcf;
+        size_t n = strlen(name);
+        if (n >= sizeof(b->name)) n = sizeof(b->name) - 1;
+        memcpy(b->name, name, n);
+        b->name[n] = '\0';
+    }
+    return better;
+}
+
+/* Pure helper: decide whether `latest` is a newly written DCIM file relative to
+ * `last_seen`. Handles custom prefixes and 9999 -> 0001 rollover by comparing
+ * name inequality and timestamp rather than lexicographic strcmp().
+ */
+static inline int r8_dcim_is_newer(const char *latest, uint32_t latest_ts,
+                                   const char *last_seen, uint32_t last_seen_ts)
+{
+    if (!latest || !latest[0]) return 0;
+    if (!last_seen || !last_seen[0]) return 1;
+    if (strcmp(latest, last_seen) == 0) return 0;
+    if (latest_ts != 0 && last_seen_ts != 0 && latest_ts < last_seen_ts) return 0;
+    return 1;
 }
 
 #ifndef R8_HOST_TEST
@@ -153,12 +232,15 @@ static int r8_dcim_latest_dir(char *out, int cap)
     return dnum;
 }
 
-/* Find latest file matching extension (case-insensitive) in dir.
+/* Find latest file matching extension (case-insensitive) in dir, optionally
+ * skipping names with `skip_prefix` (case-insensitive, e.g. "XP_").
  * Uses modification timestamp first, then DCF 4-digit number to handle rollover.
  */
 __attribute__((unused))
 static int r8_find_latest_dcim_file(const char *dir, const char *ext,
-                                    char *out_name, int out_cap)
+                                    const char *skip_prefix,
+                                    char *out_name, int out_cap,
+                                    uint32_t *out_ts)
 {
     if (!dir || !ext || !out_name || out_cap < 16) return 0;
     struct fio_file *file = alloc_fio_file();
@@ -169,38 +251,21 @@ static int r8_find_latest_dcim_file(const char *dir, const char *ext,
         return 0;
     }
 
-    uint32_t best_ts = 0;
-    int best_dcf = -1;
-    char best_name[64];
-    best_name[0] = '\0';
+    struct r8_dcim_best best;
+    r8_dcim_best_init(&best);
 
     do {
         struct file_info fi = convert_fio_file_info(file);
-        if (fi.mode & ATTR_DIRECTORY) continue;
-        if (fi.name[0] == '.') continue;
-        if (!r8_has_ext_ci(fi.name, ext)) continue;
-        int dcf = r8_dcf_number(fi.name);
-        if (dcf < 0) continue;
-        uint32_t ts = fi.timestamp;
-        int better = 0;
-        if (!best_name[0]) {
-            better = 1;
-        } else if (ts != 0 && best_ts != 0 && ts != best_ts) {
-            better = (ts > best_ts);
-        } else if (dcf != best_dcf) {
-            better = (dcf > best_dcf);
-        }
-        if (better) {
-            best_ts = ts;
-            best_dcf = dcf;
-            snprintf(best_name, sizeof(best_name), "%s", fi.name);
-        }
+        r8_dcim_best_consider(&best, fi.name, fi.timestamp,
+                              (fi.mode & ATTR_DIRECTORY) != 0,
+                              ext, skip_prefix);
     } while (FIO_FindNextEx(de, file) == 0);
     FIO_FindClose(de);
     free(file);
 
-    if (!best_name[0]) return 0;
-    snprintf(out_name, (size_t)out_cap, "%s", best_name);
+    if (!best.name[0]) return 0;
+    snprintf(out_name, (size_t)out_cap, "%s", best.name);
+    if (out_ts) *out_ts = best.ts;
     return 1;
 }
 

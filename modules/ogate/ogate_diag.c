@@ -315,6 +315,7 @@ static uint32_t ogate_ring_newest_seq(uint32_t task_ring)
     return best;
 }
 
+#ifdef OGATE_DIAG
 static uint32_t ogate_dm_newest_seq(void)
 {
     uint32_t dm_obj = *(volatile uint32_t *)(uintptr_t)OG_DM_OBJ_PTR;
@@ -323,6 +324,7 @@ static uint32_t ogate_dm_newest_seq(void)
         return 0u;
     return ogate_ring_newest_seq(*(volatile uint32_t *)(uintptr_t)(dm_obj + 16u));
 }
+#endif
 
 static void ogate_livedm_flush(const char *reason, int max_task, int max_isr);
 /* One-shot window for a REC press that never reaches RECORDING ("record failed"):
@@ -346,17 +348,19 @@ int og_dm_recwatch;         /* armed, waiting for the REC key            */
  * analysis/CLAUDE_4K50_REC_ROUND3.md section 5.2. */
 int og_hfr_flag_applied;
 uint32_t og_dm_press_ms;    /* get_ms_clock() at arm time                */
+#ifdef OGATE_DIAG
 static uint32_t og_dm_arm_seq;     /* newest TASK seq at arm time               */
 static uint32_t og_dm_attempt_ms;  /* get_ms_clock() when REC attempt seen      */
 static int og_dm_rec_seen;         /* RECORDING became 1 after the key          */
+#endif
 static const char *og_dm_out_path; /* NULL = LIVE_DM.LOG                        */
 uint32_t og_dm_key_log_until;   /* key-event probe deadline (ms)         */
 volatile int og_wd_running;
 volatile int og_wd_stop;
+#ifdef OGATE_DIAG
 static volatile int og_hud_active;
 static uint32_t og_hud_arm_seq;
 static uint32_t og_hud_start_ms;
-#ifdef OGATE_DIAG
 static void ogate_wd_task(void *unused);
 #endif
 void ogate_wd_ensure(void);
@@ -462,6 +466,7 @@ void ogate_dm_auto_dump(void) {
  * byte0 of the per-class record is the store level, Canon default is already 1), and the
  * watchdog writes a rolling LIVE_REC file while armed so a hard power-off still leaves the
  * last second of Canon DebugMsg on the card. */
+#ifdef OGATE_DIAG
 void ogate_dm_arm_next_rec(void *priv, int delta) {
   (void)priv;
   (void)delta;
@@ -486,6 +491,7 @@ void ogate_dm_arm_next_rec(void *priv, int delta) {
   ogate_log_flush(0);
   NotifyBox(4000, "OG: quiet REC trap armed (25s)\nexit menu & press REC -> LIVE_REC_*.LOG");
 }
+#endif
 
 void ogate_dm_dump_now(void *priv, int delta) {
   (void)priv;
@@ -663,6 +669,7 @@ static int ogate_livedm_append_ring(char *dst, int cap, int pos,
   return pos;
 }
 
+#ifdef OGATE_DIAG
 /* Zero-FIO LCD Debug HUD buffers (kept static off ogate_wd_task's 4 KB stack). */
 /* 14, not 16: the RS0 + CvFull rows added at the bottom must end where the old 23-row
  * HUD ended (y ~366), clear of Canon's bottom-row icons. */
@@ -995,6 +1002,7 @@ void ogate_hud_arm(void *priv, int delta) {
 MENU_UPDATE_FUNC(ogate_hud_upd) {
   MENU_SET_VALUE(og_hud_active ? "ON" : "OFF");
 }
+#endif
 
 /* CVFULL state per REC: 0 idle/scanning, 1 hit seen (let the table lines land), 2 dump built
  * and held in og_livedm_buf until REC is down, 3 written for this REC. */
