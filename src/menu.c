@@ -5737,7 +5737,6 @@ static int  menu_diag_len;
 void menu_diag(const char *msg)
 {
     int n;
-    FILE *f;
 
     if (menu_diag_len >= (int)sizeof(menu_diag_buf) - 64) return;
 
@@ -5747,11 +5746,6 @@ void menu_diag(const char *msg)
                  msg, lv ? 1 : 0, is_movie_mode() ? 1 : 0, menu_shown ? 1 : 0);
     if (n <= 0) return;
     menu_diag_len += n;
-
-    f = FIO_CreateFile("ML/LOGS/MENU.LOG");
-    if (!f) return;
-    FIO_WriteFile(f, menu_diag_buf, menu_diag_len);
-    FIO_CloseFile(f);
 }
 
 static void menu_open() 

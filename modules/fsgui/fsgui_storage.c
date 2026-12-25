@@ -169,6 +169,20 @@ void fsgui_scan_films(void)
         fsg_shelf.count = 4;
     }
 
+    if (fsg_active_name[0])
+    {
+        for (int i = 0; i < fsg_shelf.count; i++)
+        {
+            if (!strcmp(fsg_names[i], fsg_active_name))
+            {
+                fsg_active_idx = i;
+                fsg_shelf.sel = i;
+                fsg_sel_req = i;
+                break;
+            }
+        }
+    }
+
     if (fsg_shelf.sel < 0 || fsg_shelf.sel >= fsg_shelf.count)
     {
         fsg_shelf.sel = 0;
@@ -735,14 +749,16 @@ unsigned int fsgui_probe_cbr(unsigned int ctx)
     (void)ctx;
     int t;
 
-    /* Deferred init: run SD scan + cfg load AFTER boot & SensorDriverState
-     * INT-10h have settled (never inside MODULE_INIT). */
+    /* Deferred init: wait past Canon's cold-boot SensorDriverState window
+     * and never scan 30+ ML/FILM .REC files at boot (CRASH15/16). Film
+     * scanning runs on-demand when Film Shelf is opened. */
+    if (get_ms_clock() < 10000 || RECORDING)
+        return 0;
+
     if (!fsgui_boot_done)
     {
         uint32_t sz = 0;
         fsgui_boot_done = 1;
-        fsgui_scan_films();
-        fsgui_update_stock_meta();
         fsgui_cfg_load();
         /* Order matters: fsgui_creator_ensure() runs fs_creator_defaults() (memset 0) the
          * first time, which would wipe the grain/hal we just synced from the bridge

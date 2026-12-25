@@ -1226,6 +1226,12 @@ static void auto_rec_task(void *arg)
 
             if (!gp_sync_active)
             {
+                if (get_ms_clock() < 10000)
+                {
+                    lv_stable = 0;
+                    msleep(200);
+                    continue;
+                }
                 if (++lv_stable < 20)
                 {
                     msleep(50);

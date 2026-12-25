@@ -1383,11 +1383,15 @@ static int mui_display_canon(struct menu * root, struct menu * submenu, struct m
     }
 
     MUI_SET_FAST(0);
+#if !defined(CONFIG_R8)
     if (mui_boot_state == 1)
     {
         FIO_RemoveFile(MUI_PND);
         mui_boot_state = 2;
     }
+#else
+    mui_boot_state = 2;
+#endif
     hm->canon = 1;
     hm->row_x0 = 0;
     hm->row_x1 = 720;
@@ -1407,6 +1411,7 @@ static int mui_display(struct menu * root, struct menu * submenu)
     /* mui_hm stays valid while this frame is drawn (taps meanwhile use the last one); menu.c clears it when Classic
      * draws instead */
 
+#if !defined(CONFIG_R8)
     if (mui_boot_state == 0)
     {
         uint32_t sz;
@@ -1423,6 +1428,10 @@ static int mui_display(struct menu * root, struct menu * submenu)
         if (f) { FIO_WriteFile(f, "ui", 2); FIO_CloseFile(f); }
         mui_boot_state = 1;
     }
+#else
+    /* Avoid SD card FIO inside EOS R8's SensorDriverState boot window (CRASH13). */
+    mui_boot_state = 2;
+#endif
 
     struct menu * menu = submenu ? submenu : get_selected_toplevel_menu();
     if (!menu)
@@ -1663,11 +1672,15 @@ static int mui_display(struct menu * root, struct menu * submenu)
     }
     MUI_SET_FAST(MUI_SMOOTH && mui_scroll_busy());
 
+#if !defined(CONFIG_R8)
     if (mui_boot_state == 1)
     {
         FIO_RemoveFile(MUI_PND);
         mui_boot_state = 2;
     }
+#else
+    mui_boot_state = 2;
+#endif
     hm->valid = T;
     hm->canon = 0;
     hm->row_x0 = MUI_SB_W;
