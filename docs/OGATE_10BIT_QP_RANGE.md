@@ -37,9 +37,17 @@ Safety rules in the code:
   1.5.0, in ROM and in RAM.
 - Nothing is written unless the encoder is stopped and not recording, on two
   checks one second apart. It is checked again with interrupts off.
-- The setting is never saved: every boot starts OFF. OFF or a power cycle gives
-  Canon's code back.
+- The range is in RAM only while Open Gate 24-30p is on. The module checks the
+  sensor slot words `0xE1393CD0` (24-30p) and `0xE1393CB4` (50-60p), so it stays
+  off during untested 50/60p HFR Open Gate. Disabling Open Gate, choosing OFF or
+  a power cycle gives Canon's code back.
 - The module writes RAM directly, so it is not listed under *Memory patches*.
+
+## Default
+
+The module starts with **12-20**, the range tested below, and the menu setting is
+saved. The range goes in 2 to 3 seconds after Open Gate is switched on, as soon
+as the encoder is stopped. A clip started before that uses Canon's limits.
 
 ## Camera result: OFF, 12-20, OFF
 
@@ -65,7 +73,8 @@ flicker slightly.
   data rate up until the camera stops recording.
 - Whether a narrower range (14-18, 14-16) is clean. Those are not in the menu yet.
 - Effect on HEIF photos, which can also be taller than 2207 rows. Don't shoot
-  HEIF while the range is on.
+  HEIF while Open Gate is on.
+- The automatic switching has run in QEMU only, not on the camera.
 
 For important footage, use 8-bit Open Gate.
 
@@ -73,8 +82,8 @@ For important footage, use 8-bit Open Gate.
 
 1. Movie, 4K 25p, 10-bit, manual exposure and focus, tripod. Pick a detailed
    real scene, not a screen.
-2. *Movie > Open Gate > Enable Open Gate (24-30p)*, then *Movie > OG 10-bit QP
-   range*.
+2. *Movie > Open Gate > Enable Open Gate (24-30p)*, then check *Movie > OG
+   10-bit QP range*.
 3. Before each REC the bottom line must say `active from the next clip: QP ...`,
    or `stock limit` for OFF. If it says `refused` or `write failed`, don't record.
 4. Record OFF, a range, OFF again, with the same pan each time. Wait about 10 s

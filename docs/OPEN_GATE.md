@@ -37,8 +37,8 @@ flat blocks, mostly in motion. The bottom half gets QP 38-46 and only 0.4-2 % of
 
 **Mitigation:** module `ogqpmax`, *Movie > OG 10-bit QP range*, range **12-20**. [V] At 25p the QP gap
 fell from 32-38 to about 8, and no stripes were visible in the frames checked at 100 %. It is not a full
-repair: 2 of 8 measured windows were still uneven. The setting is OFF after every boot. 50p, long clips
-and high ISO are untested, and HEIF photos should not be taken while it is on.
+repair: 2 of 8 measured windows were still uneven. It is on by default, only while 24-30p Open Gate is on. 50p, long clips
+and high ISO are untested, and HEIF photos should not be taken while Open Gate is on.
 Details: [OGATE_10BIT_QP_RANGE.md](OGATE_10BIT_QP_RANGE.md).
 
 ## Slow autofocus and hunting
@@ -50,16 +50,16 @@ select another one:
 
 | | Stock 4K 24-30p | Open Gate |
 |---|---|---|
-| AF frames averaged per measurement [V] | 3 | 1 |
+| AF frames averaged per measurement [V] | 3 | 1 (Canon's value; `ogate` sets 3) |
 | Sensor rows per AF row [V] | 3 | 5 |
 | Row samples in a standard AF window [V] | 432 | 88 |
 
-[I] Each AF measurement is therefore about 2.2 times noisier, which would show as hunting in low light or
+[I] With Canon's value each AF measurement is about 2.2 times noisier, which would show as hunting in low light or
 on low-contrast subjects. This link is not proven on the camera. Bit depth is not an input to these
 tables, so 8-bit should behave the same.
 
-There is no fix in this repository. A test module that averages 2 or 3 frames exists but has not been
-run on the camera. Until then use manual focus, or lock focus before REC, when it matters.
+`ogate` now averages 3 AF frames in Open Gate, like stock 4K. This has not been tried on the camera yet, so
+use manual focus, or lock focus before REC, when it matters. Details: [OPEN_GATE_AF.md](OPEN_GATE_AF.md).
 
 ## Gyro
 

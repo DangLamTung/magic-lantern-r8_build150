@@ -1,6 +1,6 @@
 /** ogqpmax - narrow the encoder QP range for tall HEVC (Canon EOS R8, FW 1.5.0)
  *
- * EXPERIMENT for the 64-row stripes in Open Gate 3840x2560 10-bit.
+ * Reduces the 64-row stripes in Open Gate 3840x2560 10-bit.
  * Background: qemu-r8/analysis/OGATE_HEVC_STRIPES.md, section 5 and 7.
  *
  * The encoder ("Sitter", an Xtensa core) runs its own firmware. Canon copies
@@ -32,7 +32,8 @@
  *    match FW 1.5.0, both in ROM and in RAM.
  *  - Nothing is written unless the encoder is stopped (use count AND event
  *    object zero, not recording) on two checks one second apart.
- *  - The setting is deliberately NOT saved: every boot starts OFF.
+ *  - The range is in RAM only while Open Gate (ogate) is on. Otherwise Canon's
+ *    code is put back, because HEIF photos can also be taller than 2207 rows.
  */
 
 #include <module.h>
@@ -50,6 +51,9 @@
 #define RAM_IMG_PTR       0x00012404u   /* set by 0xE0536E28 at boot */
 #define ENC_USE_COUNT     0x00004F20u   /* 0xE05B7608 ++ / 0xE05B77B0 -- */
 #define ENC_EVENT_OBJ     0x0001C888u   /* set 0xE05E1346 before start, cleared 0xE05E1372 after stop */
+
+#define OG_SLOT_WORD      0xE1393CD0u   /* 6 = Canon, 0 = Open Gate (ogate.c) */
+#define OG_SLOT_HFR_WORD  0xE1393CB4u   /* 6 = Canon, 0 = Open Gate 50/60p (ogate.c) */
 
 #define OFF_CODE          0x406B8u      /* QcInitParam entry */
 #define OFF_CODE_END      0x40980u
@@ -81,7 +85,7 @@ enum {
     ST_UNKNOWN,         /* our bytes are neither stock nor one of the ranges */
 };
 
-static int ogq_want = 0;                    /* menu; index into ranges[] */
+static CONFIG_INT("ogqpmax.range", ogq_range, 1);  /* menu; index into ranges[] */
 static volatile int ogq_live = ST_CHECKING; /* what is really in RAM */
 static volatile int ogq_waiting = 0;
 static int ogq_idle_ticks = 0;
@@ -252,9 +256,23 @@ static void track_recording(void)
     was_rec = rec;
 }
 
+/* ogate moves the 4K 24-30p row (0xE1393CD0) from sensor slot 6 to 0 in all
+ * slot-based 3:2 presets, and also moves the 50-60p row (0xE1393CB4) to 0 when
+ * HFR Open Gate is enabled. Keep auto-activation off for 50-60p until tested. */
+static int open_gate_on(void)
+{
+    return rd32(OG_SLOT_WORD) == 0 && rd32(OG_SLOT_HFR_WORD) != 0;
+}
+
+/* What should be in RAM now */
+static int wanted_range(void)
+{
+    return open_gate_on() ? ogq_range : 0;
+}
+
 static void ogq_tick(void)
 {
-    int want = ogq_want;
+    int want = wanted_range();
     int live = read_state();
 
     if (live < 0 && live != ogq_live)
@@ -321,11 +339,12 @@ static MENU_UPDATE_FUNC(ogq_update)
         MENU_SET_WARNING(MENU_WARN_NOT_WORKING, "refused: firmware check %d, nothing changed", live);
     else if (ogq_write_failed)
         MENU_SET_WARNING(MENU_WARN_NOT_WORKING, "write failed, do not record");
-    else if (live != ogq_want)
+    else if (live != wanted_range())
         MENU_SET_WARNING(MENU_WARN_NOT_WORKING,
                          ogq_waiting ? "waiting: encoder in use" : "applying, wait 2-3 s");
     else if (live == 0)
-        MENU_SET_WARNING(MENU_WARN_INFO, "stock limit (Canon's code is in RAM)");
+        MENU_SET_WARNING(MENU_WARN_INFO, ogq_range ? "stock limit until Open Gate 24-30p is on"
+                                                   : "stock limit (Canon's code is in RAM)");
     else
         MENU_SET_WARNING(MENU_WARN_INFO, "active from the next clip: QP %d-%d",
                          ranges[live].min, ranges[live].max);
@@ -334,12 +353,12 @@ static MENU_UPDATE_FUNC(ogq_update)
 static struct menu_entry ogq_menu[] = {
     {
         .name    = "OG 10-bit QP range",
-        .priv    = &ogq_want,
+        .priv    = &ogq_range,
         .update  = ogq_update,
         .max     = NUM_RANGES - 1,
         .choices = CHOICES("OFF", "QP 12-20", "QP 10-24", "QP 8-28"),
-        .help    = "Stripe test for Open Gate 2560 10-bit. Always OFF after power on.",
-        .help2   = "Acts only on HEVC taller than 2207 rows. Do not shoot HEIF while on.",
+        .help    = "Fewer stripes in Open Gate 10-bit. Active only while Open Gate 24-30p is on.",
+        .help2   = "Not auto-enabled for 50/60p. If a clip stops by itself, use a wider range. No HEIF while OG is on.",
     },
 };
 
@@ -365,3 +384,7 @@ MODULE_INFO_START()
     MODULE_INIT(ogq_init)
     MODULE_DEINIT(ogq_deinit)
 MODULE_INFO_END()
+
+MODULE_CONFIGS_START()
+    MODULE_CONFIG(ogq_range)
+MODULE_CONFIGS_END()
