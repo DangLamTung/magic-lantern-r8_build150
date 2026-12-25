@@ -509,7 +509,7 @@ static void ogate_restore_mnav_ram(void) {
   }
 }
 
-void ogate_finish_deferred_revert(void) {
+static void ogate_finish_deferred_revert(void) {
   if (og_mnav_applied) {
     ogate_restore_mnav_ram();
     og_mnav_applied = 0;

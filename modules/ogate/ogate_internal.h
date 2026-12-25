@@ -19,6 +19,8 @@ extern uint32_t mmu_patch_max_irqoff_us;
 extern void dcache_clean(uint32_t addr, uint32_t size);
 extern void dcache_clean_multicore(uint32_t addr, uint32_t size);
 
+static inline uint32_t ogate_rd32(uint32_t a) { return *(volatile uint32_t *)(uintptr_t)a; }
+
 /* Shared state across ogate compilation units */
 extern int og_ae_applied;
 extern int og_ae_np;
@@ -147,8 +149,9 @@ extern int ogate_boot_hooks_pending;
 extern char ogate_msg[64];
 
 /* Shared functions across ogate compilation units */
-void ogate_ae_grid_apply(void *priv, int delta);
+#ifdef OGATE_DIAG
 void ogate_apply(void *priv, int delta);
+#endif
 int ogate_apply_cells(const struct og_ae_cell *cells, int count,
                              const char *desc, uint32_t *out_addrs, int *out_n,
                              int *rc_res_out, int is_insn);
@@ -158,7 +161,6 @@ void ogate_canvas_apply(void *priv, int delta);
 int ogate_ceil_div(int a, int b);
 void ogate_clean_ram_range(uint32_t addr, uint32_t size);
 void ogate_clean_ram_u32(uint32_t addr);
-void ogate_cshd_apply(void *priv, int delta);
 void ogate_devpath_apply(void *priv, int delta);
 void ogate_dm_arm(void);
 void ogate_dm_arm_next_rec(void *priv, int delta);
@@ -174,7 +176,6 @@ void ogate_encpool_apply(void *priv, int delta);
 void ogate_encsize2_apply(void *priv, int delta);
 void ogate_encsize_apply(void *priv, int delta);
 void ogate_encsize_live_apply(void *priv, int delta);
-void ogate_finish_deferred_revert(void);
 uint32_t ogate_gcd(uint32_t a, uint32_t b);
 void ogate_heap_snap(const char *tag);
 void ogate_heap_snap_menu(void *priv, int delta);
@@ -190,21 +191,19 @@ void ogate_log_flush(int allow_rec);
 void ogate_log_ram(const char *s);
 void ogate_log_rec_tick(int sec);
 void ogate_lv_win_revert(void);
-void ogate_mnav_apply(void *priv, int delta);
 void ogate_mnav_recheck(void);
 void ogate_mode_line(void);
-void ogate_mvraw_apply(void *priv, int delta);
-void ogate_obinteg_apply(void *priv, int delta);
 void ogate_orbit_ram_revert(void);
 void ogate_orcactrl_apply(void *priv, int delta);
 void ogate_orcaparam_apply(void *priv, int delta);
 void ogate_postdev_apply(void *priv, int delta);
 void ogate_postdev_refresh_ratio(uint32_t th, uint32_t inH);
 int ogate_ram_ptr_ok(uint32_t v);
-int ogate_rawpipe_apply(int with_timing);
 void ogate_rec_track(void);
 int ogate_refuse_recording(const char *what);
+#ifdef OGATE_DIAG
 void ogate_report(void *priv, int delta);
+#endif
 void ogate_restore_blobs_ram(void);
 void ogate_revert(void *priv, int delta);
 void ogate_revert_impl(int force_ram);
@@ -213,23 +212,19 @@ void ogate_run_boot_hooks(void);
 
 #endif
 int ogate_safe_point(void);
-void ogate_sap_all_apply(void *priv, int delta);
-void ogate_sapinout_apply(void *priv, int delta);
-void ogate_sblob_rollback(int did_imgh, int did_ae, int did_timing,
-                                 int did_sapall, int did_mvraw, int did_sapio,
-                                 int did_obi, int did_shditg, int did_cshd);
 void ogate_scaler_apply(void *priv, int delta);
 void ogate_scaler_upgrade_inh(void);
 void ogate_sensor_blob_apply(void *priv, int delta);
 int ogate_sensor_check(void);
+#ifdef OGATE_DIAG
 void ogate_senwin_apply(void *priv, int delta);
-void ogate_shditg_apply(void *priv, int delta);
+#endif
 void ogate_sizeindex_apply(void *priv, int delta);
 void ogate_slot0_apply(void *priv, int delta);
-void ogate_slot_remap_apply(void *priv, int delta);
 void ogate_table_apply(void *priv, int delta);
+#ifdef OGATE_DIAG
 void ogate_table_report(void *priv, int delta);
-void ogate_timing_apply(void *priv, int delta);
+#endif
 void ogate_unpatch(uintptr_t addr);
 void ogate_unpatch_addrs(const uint32_t *addrs, int n);
 void ogate_verify(void *priv, int delta);

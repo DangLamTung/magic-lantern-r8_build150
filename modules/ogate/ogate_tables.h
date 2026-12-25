@@ -8,9 +8,6 @@
 #define OG_INSN_OLD  0x5480F44Fu /* little-endian u32 of "4F F4 80 54" */
 #define OG_LOOKUP    0xE0C9C0EAu /* int vsize(int mode, int subarg) */
 
-#define OG_INSN_ADDR 0xE0C9C110u /* mov.w r4, #4096 */
-#define OG_INSN_OLD 0x5480F44Fu  /* little-endian u32 of "4F F4 80 54" */
-#define OG_LOOKUP 0xE0C9C0EAu    /* int vsize(int mode, int subarg) */
 #define OG_FN_LV_SET_MULTI_ASPECT 0xE07231ECu
 #define OG_PROP_IMAGE_ASPECT 0x80040054u
 #define OG_FN_PROP_GET 0xE085B5FAu /* (prop, &ptr, &len) -> rc */

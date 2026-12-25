@@ -175,7 +175,7 @@ static void ogate_apply_og50_tall(void *priv, int delta) {
  * 4-page blocks (~2.2 MB total) instead of ~20 separate 1-page calls
  * (~3.4 MB due to 64 kB alignment padding per call, which caused
  * System::Memory.c:278 [MEM] NG AllocateMemory on 4K 50p). */
-struct menu_entry ogate_top_menu[] = {
+static struct menu_entry ogate_top_menu[] = {
     {
         .name = "Open Gate",
         .select = menu_open_submenu,

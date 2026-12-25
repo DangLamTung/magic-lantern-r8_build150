@@ -267,6 +267,7 @@ int og_senwin_applied;
  * re-apply. */
 int og_live_armed;
 
+#ifdef OGATE_DIAG
 void ogate_senwin_apply(void *priv, int delta) {
   struct patch p[2];
   char b[220];
@@ -328,7 +329,9 @@ void ogate_senwin_apply(void *priv, int delta) {
     NotifyBox(3500, "OG senwin failed rc=0x%x", (unsigned)rc);
   }
 }
+#endif
 
+#ifdef OGATE_DIAG
 void ogate_apply(void *priv, int delta) {
   struct patch p;
   char b[256];
@@ -379,6 +382,7 @@ void ogate_apply(void *priv, int delta) {
     NotifyBox(3500, "OG patch failed rc=0x%x", (unsigned)rc);
   }
 }
+#endif
 
 /* ------------------------------------------------------------------ *
  * Second, independent experiment: the movie recording-size table.
@@ -502,6 +506,7 @@ void ogate_table_apply(void *priv, int delta) {
   }
 }
 
+#ifdef OGATE_DIAG
 void ogate_table_report(void *priv, int delta) {
   char b[256];
   int i;
@@ -518,7 +523,9 @@ void ogate_table_report(void *priv, int delta) {
   }
   NotifyBox(3000, "OG table logged");
 }
+#endif
 
+#ifdef OGATE_DIAG
 void ogate_report(void *priv, int delta) {
   static const int modes[6] = {0, 2, 3, 5, 6, 7};
   char b[256];
@@ -540,10 +547,9 @@ void ogate_report(void *priv, int delta) {
   NotifyBox(4500, "m2s6 A=%d X=%d", ogate_vsize(2, 6),
             ogate_ceil_div(200000, ogate_vsize(2, 6)));
 }
+#endif
 
-void ogate_report(void *priv, int delta);
 void ogate_table_apply(void *priv, int delta);
-void ogate_table_report(void *priv, int delta);
 void ogate_enclevel_apply(void *priv, int delta);
 void ogate_encsize2_apply(void *priv, int delta);
 void ogate_orcaparam_apply(void *priv, int delta);

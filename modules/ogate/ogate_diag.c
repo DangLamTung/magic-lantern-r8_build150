@@ -63,6 +63,7 @@ static int ogate_aspect_read(void) {
   return (int)(*(volatile uint32_t *)((uint32_t)ptr & ~0x40000000u));
 }
 
+#ifdef OGATE_DIAG
 static void ogate_aspect_test(void *priv, int delta) {
   char b[200];
   int before = ogate_aspect_read();
@@ -84,10 +85,9 @@ static void ogate_aspect_test(void *priv, int delta) {
   ogate_log(b);
   snprintf(ogate_msg, sizeof(ogate_msg), "aspect %d -> %d", before, after);
 }
+#endif
 
 static char og_cv_sum[112];       /* "CvFull r=.. img=x/ring prm=y/cme" (CVFULL detector)       */
-
-static uint32_t ogate_rd32(uint32_t a) { return *(volatile uint32_t *)(uintptr_t)a; }
 
 /* Count a new REC exactly once, whichever of the 1 Hz CBR and the 40 ms watchdog sees the
  * RECORDING edge first. */

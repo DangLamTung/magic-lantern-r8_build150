@@ -1,6 +1,19 @@
 /* Open Gate sensor/pipeline patches: sblob, aegrid, canvas, postdev, encpool, timing, sap, mvraw, mnav, slot0. */
 #include "ogate_internal.h"
 
+static void ogate_ae_grid_apply(void *priv, int delta);
+static void ogate_timing_apply(void *priv, int delta);
+static void ogate_sap_all_apply(void *priv, int delta);
+static void ogate_mvraw_apply(void *priv, int delta);
+static void ogate_sapinout_apply(void *priv, int delta);
+static void ogate_obinteg_apply(void *priv, int delta);
+static void ogate_shditg_apply(void *priv, int delta);
+static void ogate_cshd_apply(void *priv, int delta);
+static void ogate_mnav_apply(void *priv, int delta);
+static void ogate_sblob_rollback(int did_imgh, int did_ae, int did_timing,
+                                 int did_sapall, int did_mvraw, int did_sapio,
+                                 int did_obi, int did_shditg, int did_cshd);
+
 void ogate_auto_cycle_lv(void) {
   extern void gui_stop_menu(void);
   og_safe_ticks = 0;
@@ -123,7 +136,7 @@ void ogate_restore_blobs_ram(void) {
  * and the 3:2 scaler upgrade.  with_timing adds the T0/T4 row-time bump that
  * only the legacy Slot #6 path needs (factory Slot #0 readout is 1030 HDs).
  */
-int ogate_rawpipe_apply(int with_timing) {
+static int ogate_rawpipe_apply(int with_timing) {
   int did_imgh = 0, did_ae = 0, did_timing = 0, did_sapall = 0;
   int did_mvraw = 0, did_sapio = 0, did_obi = 0;
   int did_shditg = 0, did_cshd = 0;
@@ -523,7 +536,7 @@ static const struct og_ae_cell og_r8_ae_cells[14] = {
 uint32_t og_ae_paddrs[14];
 int og_ae_np;
 
-void ogate_ae_grid_apply(void *priv, int delta) {
+static void ogate_ae_grid_apply(void *priv, int delta) {
   char b[160];
   int rc, rc_res = 0;
 
@@ -1210,7 +1223,7 @@ static const struct og_ae_cell og_r8_hfr_slot0_cells[5] = {
 uint32_t og_timing_paddrs[16];
 int og_timing_np;
 
-void ogate_timing_apply(void *priv, int delta) {
+static void ogate_timing_apply(void *priv, int delta) {
   char b[160];
   int n, rc, rc_res = 0;
   const struct og_ae_cell *cells;
@@ -1424,7 +1437,7 @@ void ogate_orbit_ram_revert(void) {
   og_orbit_ram_patched = 0;
 }
 
-void ogate_sap_all_apply(void *priv, int delta) {
+static void ogate_sap_all_apply(void *priv, int delta) {
   char b[180];
   int rc, rc2, rc3, rc_res = 0, rc_res2 = 0, rc_res3 = 0, def_n = 0;
 
@@ -1502,7 +1515,7 @@ void ogate_sap_all_apply(void *priv, int delta) {
  * (0xE22452E4, 0xE22453F8) to 4120/4020 rows, then redirect literal 0xE0C0BA50.
  */
 
-void ogate_mvraw_apply(void *priv, int delta) {
+static void ogate_mvraw_apply(void *priv, int delta) {
   static const uint32_t recs[3] = {0xE2243C8Cu, 0xE2243F98u, 0xE224409Cu};
   static const uint32_t stg2_recs[2] = {0xE2243C8Cu, 0xE224409Cu};
   static const uint32_t side_recs[2] = {0xE22452E4u, 0xE22453F8u};
@@ -1627,7 +1640,7 @@ void ogate_mvraw_apply(void *priv, int delta) {
  * 14 sub-RAW entries from (1004 x 564) -> (1004 x 668), matching RawShrink sub2
  * output height (2008x1340 -> crop(y=2, h=1336) -> 1004x668). */
 
-void ogate_sapinout_apply(void *priv, int delta) {
+static void ogate_sapinout_apply(void *priv, int delta) {
   char b[160];
   uint32_t i, hits = 0, base_dst0, base_dst1;
   int applied0 = 0, applied1 = 0;
@@ -1686,7 +1699,7 @@ void ogate_sapinout_apply(void *priv, int delta) {
  * literal): 86 entries x 8 B @ 0xE222C83C: expand all 15 entries of (6024 x
  * 3388) -> 4020. */
 
-void ogate_obinteg_apply(void *priv, int delta) {
+static void ogate_obinteg_apply(void *priv, int delta) {
   char b[160];
   uint32_t i, hits = 0, base_dst;
 
@@ -1728,7 +1741,7 @@ void ogate_obinteg_apply(void *priv, int delta) {
 
 static uint8_t og_shditg_ram[OG_SHDITG_LEN] __attribute__((aligned(32)));
 
-void ogate_shditg_apply(void *priv, int delta) {
+static void ogate_shditg_apply(void *priv, int delta) {
   static const uint32_t rec_ofs[2] = {0xC8u, 0x3D8u};
   char b[160];
   int i;
@@ -1798,7 +1811,7 @@ static struct og_ae_cell og_r8_cshd_cells[2] = {
 uint32_t og_cshd_paddrs[2];
 int og_cshd_np;
 
-void ogate_cshd_apply(void *priv, int delta) {
+static void ogate_cshd_apply(void *priv, int delta) {
   char b[160];
   int rc, rc_res = 0;
 
@@ -1821,7 +1834,7 @@ void ogate_cshd_apply(void *priv, int delta) {
     og_cshd_applied = 1;
 }
 
-void ogate_sblob_rollback(int did_imgh, int did_ae, int did_timing,
+static void ogate_sblob_rollback(int did_imgh, int did_ae, int did_timing,
                                  int did_sapall, int did_mvraw, int did_sapio,
                                  int did_obi, int did_shditg, int did_cshd) {
   if (did_cshd) {
@@ -1961,7 +1974,7 @@ static int ogate_mnav_patch_sub(uint32_t m, int s) {
   return 0;
 }
 
-void ogate_mnav_apply(void *priv, int delta) {
+static void ogate_mnav_apply(void *priv, int delta) {
   char b[200];
   uint32_t m;
   int s, hits = 0;
@@ -2097,7 +2110,7 @@ static uint32_t ogate_patch_dafcap_table(uint32_t rom_base, uint32_t *dst,
   return hits;
 }
 
-void ogate_slot_remap_apply(void *priv, int delta) {
+static void ogate_slot_remap_apply(void *priv, int delta) {
   struct og_ae_cell cells[2], dc_cells[2];
   char b[180];
   int ncells = 0, rc, rc_res = 0, rc_dm, rc_res_dm = 0, rc_dc, rc_res_dc = 0;
