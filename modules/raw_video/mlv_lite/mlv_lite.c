@@ -2515,7 +2515,11 @@ static void raw_rec_runtime_init()
 
     /* DIGIC X: 0x0F preempts Canon ISP tasks; 0x1C would wait for our writer task (0x19),
      * and frames have to be compressed before the next one arrives */
-    ASSERT(((uint32_t)task_create("compress_task", get_digic_version() >= 10 ? 0x18 : 0x1C, 0x1000, compress_task, (void*)0) & 1) == 0);
+    static void *compress_stack;
+    uint32_t ctid = task_create_own_stack("compress_task", get_digic_version() >= 10 ? 0x18 : 0x1C, 0x1000, compress_task, (void*)0, &compress_stack);
+    if (!ctid && !crx_supported)
+        ctid = (uint32_t)task_create("compress_task", get_digic_version() >= 10 ? 0x18 : 0x1C, 0x1000, compress_task, (void*)0);
+    ASSERT(ctid && (ctid & 1) == 0);
 
     static void * status_stack;
     task_create_own_stack("crx_status", 0x1b, 0x2000, crx_status_task, 0, &status_stack);
@@ -3977,6 +3981,9 @@ void init_vsync_vars()
     skipped_frames = 0;
 }
 
+static volatile int raw_rec_task_alive[2];
+static void *raw_rec_task_stack[2];
+
 REQUIRES(RawRecTask) EXCLUDES(settings_sem)
 void raw_video_rec_task(uint32_t card_index)
 {
@@ -4793,6 +4800,8 @@ cleanup:
         raw_recording_state = RAW_IDLE;
         mlv_rec_call_cbr(MLV_REC_EVENT_STOPPED, NULL);
     }
+    if (card_index < 2)
+        raw_rec_task_alive[card_index] = 0;
 }
 
 static REQUIRES(GuiMainTask)
@@ -4810,11 +4819,26 @@ void raw_start_stop()
         printf("Starting raw recording...\n");
         /* raw_rec_task will change state to RAW_PREPARING */
         gui_stop_menu();
-        task_create("raw_rec_task1", 0x19, 0x1200, raw_video_rec_task, (void*)0);
-
-        if (card_spanning)
-        { // Create second task for SD card
-            task_create("raw_rec_task2", 0x1a, 0x1200, raw_video_rec_task, (void*)1);
+        int n_cards = card_spanning ? 2 : 1;
+        for (int c = 0; c < n_cards; c++)
+        {
+            if (raw_rec_task_alive[c])
+            {
+                NotifyBox(3000, "RAW: task still closing");
+                continue;
+            }
+            if (raw_rec_task_stack[c]) { free(raw_rec_task_stack[c]); raw_rec_task_stack[c] = NULL; }
+            raw_rec_task_alive[c] = 1;
+            const char *tname = c ? "raw_rec_task2" : "raw_rec_task1";
+            uint32_t prio = c ? 0x1a : 0x19;
+            uint32_t tid = task_create_own_stack(tname, prio, 0x1200, raw_video_rec_task, (void*)(uintptr_t)c, &raw_rec_task_stack[c]);
+            if (!tid && !crx_supported)
+                tid = (uint32_t)task_create(tname, prio, 0x1200, raw_video_rec_task, (void*)(uintptr_t)c);
+            if (!tid)
+            {
+                raw_rec_task_alive[c] = 0;
+                NotifyBox(3000, "RAW: task_create failed");
+            }
         }
     }
 }

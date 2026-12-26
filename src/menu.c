@@ -44,6 +44,20 @@
 //~ #define CONFIG_MENU_DIM_HACKS
 #undef SUBMENU_DEBUG_JUNKIE
 
+/* Sidebar / Touch menu UI (ported from rizmarino/magiclantern-eosr). */
+#if (defined(CONFIG_R) || defined(CONFIG_R8)) && !defined(CONFIG_INSTALLER)
+#define MENU_SIDEBAR_UI
+static int mui_active(void);
+static int mui_last_frame;
+static void mui_menu_init(void);
+struct menu;
+static void menu_move(struct menu * menu, int direction);
+static void menu_entry_move(struct menu * menu, int direction);
+static void menu_entry_select(struct menu * menu, int mode);
+static void menu_redraw_full();
+static int mui_touch_event(struct event * ev);
+#endif
+
 #ifdef FEATURE_VRAM_RGBA
 // For D6+ RGBA we don't need double buffering
 #define DOUBLE_BUFFERING 0
@@ -438,6 +452,9 @@ static struct menu_entry mod_menu_placeholders[] = {
 
 void customize_menu_init()
 {
+#ifdef MENU_SIDEBAR_UI
+    mui_menu_init();
+#endif
     menu_add("Prefs", customize_menu, COUNT(customize_menu));
 
     // this is added at the end, after all the others
@@ -4011,6 +4028,10 @@ show_vscroll(struct menu * parent){
     }
 }
 
+#ifdef MENU_SIDEBAR_UI
+#include "menu_sidebar_r.c"
+#endif
+
 static EXCLUDES(menu_sem)
 void menus_display(
     struct menu *       menu,
@@ -4067,6 +4088,16 @@ void menus_display(
 
     // will override them only if rack focus items are selected
     reset_override_zoom_buttons();
+
+#ifdef MENU_SIDEBAR_UI
+    mui_last_frame = 0;
+    if (mui_active() && mui_display(menu, submenu))
+    {
+        give_semaphore( menu_sem );
+        return;
+    }
+    mui_hm.valid = 0;
+#endif
 
     // how many tabs should we display? we should know in order to adjust the spacing between them
     // keep the conditions in sync with the next loop
@@ -4797,7 +4828,11 @@ menu_redraw_do()
 
         if (!menu_lv_transparent_mode && !SUBMENU_OR_EDIT && !junkie_mode)
         {
+#ifdef MENU_SIDEBAR_UI
+            if (is_menu_active("Help") && !mui_last_frame)
+#else
             if (is_menu_active("Help"))
+#endif
                 menu_show_version();
         }
         
@@ -4945,7 +4980,17 @@ menu_redraw_task()
     {
         /* this loop will only receive redraw messages */
         int msg;
+#ifdef MENU_SIDEBAR_UI
+        /* While a Touch-style scroll glides, draw a frame every ~10 ms without waiting. */
+        int err = msg_queue_receive(menu_redraw_queue, (struct event**)&msg, mui_scroll_gliding() ? 10 : 500);
+        if (err && mui_scroll_gliding() && gui_menu_shown() && !menu_redraw_blocked)
+        {
+            menu_redraw_do();
+            continue;
+        }
+#else
         int err = msg_queue_receive(menu_redraw_queue, (struct event**)&msg, 500);
+#endif
         if (err) {
             //DryosDebugMsg(0, 15, "err from queue, continuing anyway: 0x%x", err);
             //SJE FIXME - we see 0x9 errors.
@@ -5178,6 +5223,12 @@ int handle_ml_menu_touch(struct event * event)
 int
 handle_ml_menu_keys(struct event * event) 
 {
+#ifdef MENU_SIDEBAR_UI
+    int touch = mui_touch_event(event);
+    if (touch >= 0)
+        return touch;
+#endif
+
     if (menu_shown || arrow_keys_shortcuts_active())
         handle_ml_menu_keyrepeat(event);
 
@@ -5686,7 +5737,6 @@ static int  menu_diag_len;
 void menu_diag(const char *msg)
 {
     int n;
-    FILE *f;
 
     if (menu_diag_len >= (int)sizeof(menu_diag_buf) - 64) return;
 
@@ -5696,11 +5746,6 @@ void menu_diag(const char *msg)
                  msg, lv ? 1 : 0, is_movie_mode() ? 1 : 0, menu_shown ? 1 : 0);
     if (n <= 0) return;
     menu_diag_len += n;
-
-    f = FIO_CreateFile("ML/LOGS/MENU.LOG");
-    if (!f) return;
-    FIO_WriteFile(f, menu_diag_buf, menu_diag_len);
-    FIO_CloseFile(f);
 }
 
 static void menu_open() 
@@ -5754,6 +5799,9 @@ static void menu_close()
 { 
     if (!menu_shown)
         return;
+#ifdef MENU_SIDEBAR_UI
+    mui_menu_closing(1);
+#endif
     menu_shown = false;
     menu_diag("CLOSE");
 
@@ -5778,6 +5826,9 @@ static void menu_close()
 
     if (lv)
         bmp_on();
+#ifdef MENU_SIDEBAR_UI
+    mui_menu_closing(0);
+#endif
 }
 
 /*

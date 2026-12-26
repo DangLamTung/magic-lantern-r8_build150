@@ -78,6 +78,9 @@ static int module_load_symbols(TCCState *s, char *filename)
     }
     FIO_ReadFile(file, buf, size);
     FIO_CloseFile(file);
+#ifdef CONFIG_R8
+    msleep(10);
+#endif
 
     while(pos < size && buf[pos])
     {
@@ -125,6 +128,13 @@ static int module_load_symbols(TCCState *s, char *filename)
 
         tcc_add_symbol(s, symbol_buf, (void*)address);
         count++;
+#ifdef CONFIG_R8
+        /* Yield every 64 symbols so 1370+ tcc_add_symbol() -> AllocateMemory()
+         * calls never starve Canon's 50 fps (20 ms) Photo LiveView ISP job
+         * (CRASH13 / CRASH20: SensorDriverState.c:2858 right after Close(R8_150.sym)). */
+        if ((count & 63) == 0)
+            msleep(10);
+#endif
     }
     
     fio_free(buf);
@@ -626,6 +636,9 @@ static void _module_load_all(uint32_t list_only)
             }
 
             module_cnt++;
+#ifdef CONFIG_R8
+            msleep(10);
+#endif
             if (module_cnt >= MODULE_COUNT_MAX)
             {
                 NotifyBox(2000, "Too many modules" );
@@ -714,6 +727,9 @@ static void _module_load_all(uint32_t list_only)
     }
 
     printf("Linking..\n");
+#ifdef CONFIG_R8
+    msleep(20);
+#endif
 #ifdef CONFIG_TCC_UNLOAD
     int32_t size = tcc_relocate(state, NULL);
     int32_t reloc_status = -1;
@@ -812,6 +828,9 @@ static void _module_load_all(uint32_t list_only)
             char filename[64];
             snprintf(filename, sizeof(filename), "%s%s.cfg", get_config_dir(), module_list[mod].name);
             module_config_load(filename, &module_list[mod]);
+#ifdef CONFIG_R8
+            msleep(10);
+#endif
         }
     }
     
@@ -1588,7 +1607,7 @@ static MENU_UPDATE_FUNC(module_menu_update_entry)
             MENU_SET_HELP("%s%s", summary, has_dot ? "" : ".");
         }
 
-        if (module_list[mod_number].valid == module_list[mod_number].enabled)
+        if (info->can_custom_draw && module_list[mod_number].valid == module_list[mod_number].enabled)
         {
             const char* name = module_get_string(mod_number, "Name");
             if (name)
@@ -2227,11 +2246,17 @@ static void module_load_task(void* unused)
         }
         else
         {
-            FILE *handle = FIO_CreateFile(module_lockfile);
-            if (handle)
+            if (!module_ignore_crashes)
             {
-                FIO_WriteFile(handle, lockstr, strlen(lockstr));
-                FIO_CloseFile(handle);
+                FILE *handle = FIO_CreateFile(module_lockfile);
+                if (handle)
+                {
+                    FIO_WriteFile(handle, lockstr, strlen(lockstr));
+                    FIO_CloseFile(handle);
+                }
+#ifdef CONFIG_R8
+                msleep(50);
+#endif
             }
             
             /* now load modules */
@@ -2309,7 +2334,7 @@ int module_shutdown()
 {
     _module_unload_all();
     
-    if(!module_autoload_disabled)
+    if(!module_autoload_disabled && !module_ignore_crashes)
     {
         /* remove lockfile */
         FIO_RemoveFile(module_lockfile);
@@ -2317,7 +2342,11 @@ int module_shutdown()
     return 0;
 }
 
+#ifdef CONFIG_R8
+TASK_CREATE("module_task", module_load_task, 0, 0x1f, 0x4000 );
+#else
 TASK_CREATE("module_task", module_load_task, 0, 0x1e, 0x4000 );
+#endif
 
 INIT_FUNC(__FILE__, module_init);
 
