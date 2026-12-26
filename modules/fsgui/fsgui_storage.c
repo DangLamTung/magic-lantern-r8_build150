@@ -1048,7 +1048,7 @@ unsigned int fsgui_probe_cbr(unsigned int ctx)
         }
     }
 
-    if (fsgui_probe_ticks < 0)
+    if (fsgui_probe_ticks == -1)
     {
         uint32_t sz = 0;
         if (FIO_GetFileSize("ML/SETTINGS/FSGUI_TEST.RUN", &sz) != 0)

@@ -2515,7 +2515,11 @@ static void raw_rec_runtime_init()
 
     /* DIGIC X: 0x0F preempts Canon ISP tasks; 0x1C would wait for our writer task (0x19),
      * and frames have to be compressed before the next one arrives */
-    ASSERT(((uint32_t)task_create("compress_task", get_digic_version() >= 10 ? 0x18 : 0x1C, 0x1000, compress_task, (void*)0) & 1) == 0);
+    static void *compress_stack;
+    uint32_t ctid = task_create_own_stack("compress_task", get_digic_version() >= 10 ? 0x18 : 0x1C, 0x1000, compress_task, (void*)0, &compress_stack);
+    if (!ctid && !crx_supported)
+        ctid = (uint32_t)task_create("compress_task", get_digic_version() >= 10 ? 0x18 : 0x1C, 0x1000, compress_task, (void*)0);
+    ASSERT(ctid && (ctid & 1) == 0);
 
     static void * status_stack;
     task_create_own_stack("crx_status", 0x1b, 0x2000, crx_status_task, 0, &status_stack);
