@@ -46,7 +46,7 @@ Legend: ✅ verified on a real EOS R8 with logs/clips · 🟡 works with caveats
 
 <table>
 <tr>
-<td width="50%" align="center"><img src="docs/img/crm_6k_tree.jpg" alt="One whole 6K CRM frame"><br><sub><b>12-bit RAW — one whole 6016×3400 <code>.CRM</code> frame, 25p, 1/45, f/2.8, EF40mm f/2.8 STM (<a href="docs/img/crm_6k_tree_6016.jpg">full size</a>, brightened and denoised in post, faces blurred)</b></sub></td>
+<td width="50%" align="center"><img src="docs/img/crm_6k_tree.jpg" alt="One whole 6K CRM frame"><br><sub><b>12-bit RAW — one whole 6016×3400 <code>.CRM</code> frame, 25p, 1/45, f/2.8, EF40mm f/2.8 STM (<a href="docs/img/crm_6k_tree_6016.jpg">full size</a>, pushed +4 EV and denoised in post, faces blurred)</b></sub></td>
 <td width="50%" align="center"><img src="docs/img/site_r8_film_shelf.jpg" alt="EOS R8 showing the Film Shelf"><br><sub><b>Film Shelf on the R8 — Film Simulation / User Def 1 recipes</b></sub></td>
 </tr>
 <tr>
