@@ -11,10 +11,11 @@ Labels: **[V]** verified on the camera, in clips or in the ROM; **[I]** inferred
 |---|---|---|
 | Open Gate 3840x2560 25p, 8 or 10-bit, all conditions below met | `MVI_xxxx.GCSV`, 1 kHz | Yes, checked against the picture at 1/50 s |
 | 4K 25p, 3840x2160, all conditions below met | `MVI_xxxx.GCSV`, 1 kHz | Written as aligned, but the accuracy is **not proven** |
-| 24/30/50/60p, or any condition not met | `MVI_xxxx_RAW.GCSV`, up to 2 kHz | **No**; Gyroflow cannot use it as it is, because its rows are not evenly spaced |
+| 24/30/50/60p, or any condition not met | `MVI_xxxx_RAW.GCSV`, up to 2 kHz, from 1 s before REC; time 0 is the start of REC to about 50 ms | **No**; Gyroflow cannot use it as it is, because its rows are not evenly spaced |
 
 Every RAW fallback clip also gets `ML/LOGS/MVI_xxxx.SYNC` explaining why on its `# RAWREASON`
-line. Synced clips skip `.SYNC` by default for faster saving; set *Save .SYNC debug log* to
+line. Its times are those of the log: add `rec_start_us` from the RAW file's header to the RAW times to compare
+them. Synced clips skip `.SYNC` by default for faster saving; set *Save .SYNC debug log* to
 *Always* to keep diagnostics for synced clips too.
 
 Verified on the camera:
@@ -32,12 +33,15 @@ Not verified: an aligned Open Gate file written by the camera itself.
 
 ## How to record
 
-With **Auto log on REC: ON** (default):
+Switch **Auto log on REC** to ON first (it is OFF by default; the setting is saved). It takes about
+3.9 MB of memory while the camera is in Movie LiveView, which RAW recording then can't use for buffers.
 
 1. Set *Movie Digital IS* to OFF. Use M (or Tv) and a fixed shutter; 25p if you want the aligned file.
 2. Stay in Movie LiveView for ~1 s so the RAM ring buffers arm (zero SD card writes in standby or REC).
 3. Press REC, film (buffer holds ~90 s at 2 kHz / 500 us), then stop REC.
 4. About 1.5 s after stop, `MVI_xxxx.GCSV` is written next to the MP4 in the active `DCIM/xxxCANON/` folder.
+   Wait for the message before the next REC. If REC starts during the save, the save stops, because the
+   card must be free for the video, and that clip gets no gyro file.
 
 *Calibrate: gyro bias (still 10s)* measures the bias with the camera on a table and persists it in
 `ML/SETTINGS/gyroprb.cfg` (mirrored to `ML/LOGS/GYRO_CAL.CFG`). *Calibrate: accel pose (2s)* saves

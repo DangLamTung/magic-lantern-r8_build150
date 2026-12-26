@@ -276,6 +276,48 @@ static void test_case_empty_card_and_defer(void)
     printf("[PASS] test_case_empty_card_and_defer\n");
 }
 
+/* LiveView stays on from power-on until the first photo: the baseline is taken after it. */
+static void test_case_first_photo_before_baseline(void)
+{
+    struct mock_fs fs;
+    struct fp_poll_state st;
+    char out[32];
+    fs_reset(&fs);
+    memset(&st, 0, sizeof(st));
+    fs_add(&fs, "B:/DCIM/100CANON", "IMG_0100.JPG", 100, 0);
+    assert(fp_poll_step(&st, 1000, 0, 1, 0, mock_find_latest_jpg, &fs, out, sizeof(out)) == FP_POLL_NONE);
+    trigger_shot(&st, 2000);
+    fs_add(&fs, "B:/DCIM/100CANON", "IMG_0101.JPG", 110, 0);
+    st.cur_file_number = 101;
+    assert(fp_poll_step(&st, 2100, 0, 0, 0, mock_find_latest_jpg, &fs, out, sizeof(out)) == FP_POLL_TRIGGER);
+    assert(strcmp(out, "IMG_0101.JPG") == 0 && !st.shot_pending);
+
+    /* RAW-only shot: the newest JPG is an old one and must not be processed. */
+    memset(&st, 0, sizeof(st));
+    trigger_shot(&st, 3000);
+    st.cur_file_number = 102;
+    assert(fp_poll_step(&st, 3100, 0, 0, 0, mock_find_latest_jpg, &fs, out, sizeof(out)) == FP_POLL_BASELINE);
+    printf("[PASS] test_case_first_photo_before_baseline\n");
+}
+
+/* A photo taken while the previous one was processed for over 5 s. */
+static void test_case_photo_during_processing(void)
+{
+    struct mock_fs fs;
+    struct fp_poll_state st;
+    char out[32];
+    fs_reset(&fs);
+    memset(&st, 0, sizeof(st));
+    fs_add(&fs, "B:/DCIM/100CANON", "IMG_0100.JPG", 100, 0);
+    assert(fp_poll_step(&st, 1000, 0, 0, 0, mock_find_latest_jpg, &fs, out, sizeof(out)) == FP_POLL_BASELINE);
+    trigger_shot(&st, 2000);
+    fs_add(&fs, "B:/DCIM/100CANON", "IMG_0101.JPG", 110, 0);
+    assert(fp_poll_step(&st, 9000, 0, 0, 0, mock_find_latest_jpg, &fs, out, sizeof(out)) == FP_POLL_TRIGGER);
+    trigger_shot(&st, 10000);
+    assert(fp_poll_step(&st, 16000, 0, 0, 0, mock_find_latest_jpg, &fs, out, sizeof(out)) == FP_POLL_TIMEOUT);
+    printf("[PASS] test_case_photo_during_processing\n");
+}
+
 int main(void)
 {
     test_case_jpg_before_first_poll();
@@ -284,6 +326,8 @@ int main(void)
     test_case_five_photos_in_a_row();
     test_case_rollover_9999_to_0001();
     test_case_empty_card_and_defer();
+    test_case_first_photo_before_baseline();
+    test_case_photo_during_processing();
     printf("ALL fspost_poll TESTS PASSED\n");
     return 0;
 }

@@ -1029,7 +1029,9 @@ void ogate_enable_all(void *priv, int delta) {
   ogate_log("enable-all: start\n");
   if (ogate_pre_reserve_mmu(og_th > 2160, ogate_want_sblob()) != 0) {
     ogate_log("enable-all: refused - MMU pages/heap exhausted\n");
-    NotifyBox(5000, "OG: not enough memory, reboot or disable gyroprb");
+    NotifyBox(8000, "Open Gate: not enough memory\nFree %d KB, needs about 2900 KB\n"
+              "Switch gyroprb or others off, restart",
+              GetFreeMemForAllocateMemory() / 1024);
     return;
   }
   if (!og_pbidx_applied)

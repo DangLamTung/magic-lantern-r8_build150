@@ -60,6 +60,7 @@ volatile int   fsg_wb_save_req;   /* 1 = PLAY pressed on the WB screen */
 static CONFIG_INT("fsgui.shortcut_btn", fsg_shortcut_btn, 1);
 static volatile int fsg_trash_down;
 static volatile int fsg_trash_task_active;
+static void *fsg_trash_stack;
 static volatile int fsg_shortcut_eat_up;
 volatile int   fsg_aspect_req;    /* 1..FSGUI_ASPECT_N = aspect idx+1 to save */
 volatile int   fsg_tool_req;      /* 1..3 = tool index+1 requested */
@@ -989,7 +990,8 @@ static unsigned int fsgui_keypress_raw(unsigned int ctx)
                     return FSGUI_KEY_EATEN;
                 fsg_trash_down = 1;
                 fsg_trash_task_active = 1;
-                if (!task_create("fsg_trash", 0x1e, 0x1000, fsg_trash_hold_task, 0))
+                if (fsg_trash_stack) { free(fsg_trash_stack); fsg_trash_stack = NULL; }
+                if (!task_create_own_stack("fsg_trash", 0x1e, 0x1000, fsg_trash_hold_task, 0, &fsg_trash_stack))
                 {
                     fsg_trash_down = 0;
                     fsg_trash_task_active = 0;

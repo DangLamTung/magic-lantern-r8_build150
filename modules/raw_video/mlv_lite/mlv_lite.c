@@ -2505,12 +2505,12 @@ static void raw_rec_runtime_init()
     }
 
     /* allocate queue that other modules will fill with blocks to write to the current file */
-    mlv_block_queue = msg_queue_create("mlv_block_queue", 100);
+    if (!mlv_block_queue) mlv_block_queue = msg_queue_create("mlv_block_queue", 100);
 
     lossless_init();
 
-    settings_sem = create_named_semaphore(NULL, SEM_CREATE_UNLOCKED);
-    if (is_card_spanning_possible)
+    if (!settings_sem) settings_sem = create_named_semaphore(NULL, SEM_CREATE_UNLOCKED);
+    if (is_card_spanning_possible && !write_queue_sem)
         write_queue_sem = create_named_semaphore("queue_sem", SEM_CREATE_UNLOCKED);
 
     /* DIGIC X: 0x0F preempts Canon ISP tasks; 0x1C would wait for our writer task (0x19),
@@ -2519,7 +2519,14 @@ static void raw_rec_runtime_init()
     uint32_t ctid = task_create_own_stack("compress_task", get_digic_version() >= 10 ? 0x18 : 0x1C, 0x1000, compress_task, (void*)0, &compress_stack);
     if (!ctid && !crx_supported)
         ctid = (uint32_t)task_create("compress_task", get_digic_version() >= 10 ? 0x18 : 0x1C, 0x1000, compress_task, (void*)0);
-    ASSERT(ctid && (ctid & 1) == 0);
+    if (!ctid || (ctid & 1))
+    {
+        /* No memory for its stack or no free task slot. RAW can't work without it: switch it off
+         * instead of stopping the camera; it can be switched on again later. */
+        raw_video_enabled = 0;
+        NotifyBox(8000, "RAW is off: compress_task not created\nFree memory: %d KB", GetFreeMemForAllocateMemory() / 1024);
+        return;
+    }
 
     static void * status_stack;
     task_create_own_stack("crx_status", 0x1b, 0x2000, crx_status_task, 0, &status_stack);
