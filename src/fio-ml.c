@@ -6,6 +6,9 @@
 #include "beep.h"
 #include "config.h"
 #include "fio-ml.h"
+#ifdef CONFIG_R8
+#include "mmu_utils.h"
+#endif
 
 #if defined(MODULE)
     #error "Module builds shouldn't use fio-ml.c directly!  Call the exports of ML!"
@@ -627,6 +630,19 @@ FILE* FIO_CreateFile(const char* name)
 extern int _FIO_ReadFile( FILE* stream, void* ptr, size_t count );
 extern int _FIO_WriteFile( FILE* stream, const void* ptr, size_t count );
 
+#ifdef CONFIG_R8
+/* When ML's last card read or write ended, for the crash box. A read or write in progress has
+ * ml_fio_busy > 0. */
+volatile int ml_fio_last_ms = 0;
+volatile int ml_fio_busy = 0;
+#define FIO_MARK(call) \
+    ({ uint32_t _i = cli(); ml_fio_busy++; sei(_i); \
+       int _r = (call); \
+       _i = cli(); ml_fio_busy--; sei(_i); ml_fio_last_ms = get_ms_clock(); _r; })
+#else
+#define FIO_MARK(call) (call)
+#endif
+
 int FIO_ReadFile( FILE* stream, void* ptr, size_t count )
 {
     if (ptr == CACHEABLE(ptr))
@@ -646,13 +662,13 @@ int FIO_ReadFile( FILE* stream, void* ptr, size_t count )
             return 0;
         }
         ASSERT(stream != NULL) // no sensible way to return error given how we use it
-        int ans = _FIO_ReadFile(stream, ubuf, count);
+        int ans = FIO_MARK(_FIO_ReadFile(stream, ubuf, count));
         memcpy(ptr, ubuf, count);
         free(ubuf);
         return ans;
     }
 
-    return _FIO_ReadFile(stream, ptr, count);
+    return FIO_MARK(_FIO_ReadFile(stream, ptr, count));
 }
 
 // Data written may not read back until the file has been closed and re-opened.
@@ -668,7 +684,14 @@ int FIO_WriteFile( FILE* stream, const void* ptr, size_t count )
     {
         /* write back all data to RAM */
         /* overhead is minimal (see selftest.mo for benchmark) */
+#ifdef CONFIG_R8
+        /* Only this buffer, and with interrupts on. sync_caches() cleans the whole cache with
+         * interrupts off, and many INT-10h crashes come within 20 ms of a card access. */
+        dcache_clean((uint32_t)ptr, count);
+        dcache_clean_multicore((uint32_t)ptr, count);
+#else
         sync_caches();
+#endif
     }
 
     // Here we force uncacheable, as new cams require this for FIO ops.
@@ -676,7 +699,7 @@ int FIO_WriteFile( FILE* stream, const void* ptr, size_t count )
     // the DMA engine will work directly on the uncacheable data.
     // We've just flushed cache above, so the window for inconsistency is small,
     // and we should never be making the situation worse.
-    return _FIO_WriteFile(stream, UNCACHEABLE(ptr), count);
+    return FIO_MARK(_FIO_WriteFile(stream, UNCACHEABLE(ptr), count));
 }
 
 FILE* FIO_CreateFileOrAppend(const char* name)

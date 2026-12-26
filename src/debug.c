@@ -669,11 +669,14 @@ static void save_crash_log()
 
     if (crash_log_requested == 1)
     {
-        NotifyBox(5000, "Crash detected - CRASH%02d.LOG saved.\n"
-                        "UNOFFICIAL R8 build - report ONLY to:\n"
-                        "github.com/DangLamTung/magic-lantern-r8_build150\n"
-                        "\n"
-                        "%s", log_number, get_assert_msg());
+        /* The assert first: a photo of this box is often all there is after a crash. */
+        char assert_text[140];
+        snprintf(assert_text, sizeof(assert_text), "%s", get_assert_msg());
+        char *end = strstr(assert_text, "\nlv:");
+        if (end) *end = 0;
+        NotifyBox(8000, "CRASH%02d.LOG saved\n%s\n"
+                        "UNOFFICIAL R8 build",
+                        log_number, assert_text);
     }
     else
     {

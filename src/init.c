@@ -744,7 +744,7 @@ static void r8_evflag_read(uint32_t st_addr, uint32_t exp_arr,
  * Custom assert handler - intercept ERR70 and try to save a crash log.
  * Crash log should contain Canon error message.
  */
-static char assert_msg[512] = "";
+static char assert_msg[896] = "";
 const char* get_assert_msg() { return assert_msg; }
 
 static void assert_save_crash_log(char* msg, char* file, int line, uint32_t lr)
@@ -765,6 +765,14 @@ static void assert_save_crash_log(char* msg, char* file, int line, uint32_t lr)
     uint32_t corr_msk = *(volatile uint32_t *)0x00015E8Cu;
     uint32_t sd_acc   = *(volatile uint32_t *)0x00016038u;
     uint32_t dp_flg   = *(volatile uint32_t *)0x0013BB98u;
+    /* MainRaw, the sensor picture the ISP writes to memory (path channel 1): where the DMA stands
+     * now and where it started. now - start tells how much of the last frame arrived.
+     * 0xE08488AC only reads the channel's address register; ISP code calls it for its own
+     * "Prev-Job is Not Complete" message, also only when MainRaw (bit 1) is missing. */
+    uint32_t raw_now = (lv && (isp_miss & 2u)) ? ((uint32_t (*)(uint32_t))0xE08488ADu)(1) : 0u;
+    uint32_t raw_start = 0;
+    extern uint32_t sync_caches_max_us;
+    extern volatile int ml_fio_last_ms, ml_fio_busy;
     int job_pprch = -1, job_mode = -1;
     uint32_t job_err = 0;
     uint32_t isp_obj = *(volatile uint32_t *)0x0000F710u;
@@ -782,6 +790,7 @@ static void assert_save_crash_log(char* msg, char* file, int line, uint32_t lr)
                     job_pprch = (int)*(volatile uint32_t *)(job + 0x324u);
                     job_mode  = (int)*(volatile uint32_t *)(job + 0x1C8u);
                     job_err   = *(volatile uint32_t *)(job + 0x1CCu);
+                    raw_start = *(volatile uint32_t *)(job + (job_mode == 3 ? 0x180u : 8u));
                 }
             }
         }
@@ -799,13 +808,15 @@ static void assert_save_crash_log(char* msg, char* file, int line, uint32_t lr)
         "at %s:%d, %s:%x\n"
         "lv:%d mode:%d\n"
         "isp: comp=%x wait=%x miss=%x corr=%x vd=%d sd=%d dp=%d\n"
-        "job: pprch=%d mode=%d err=%x\n"
+        "job: pprch=%d mode=%d err=%x raw=%x/%x\n"
+        "ml: card=%d ms ago busy=%d irqoff=%d us t=%d ms\n"
         "r8rp: rp=%x/%x r1=%x/%x rs=%x/%x ol=%x/%x en=%d/%d c5=%x\n\n",
         msg,
         file, line, get_current_task_name(), lr,
         lv, shooting_mode,
         isp_comp, isp_wait, isp_miss, corr_msk, (int)isp_vd, (int)sd_acc, (int)dp_flg,
-        job_pprch, job_mode, job_err,
+        job_pprch, job_mode, job_err, (unsigned)raw_now, (unsigned)raw_start,
+        get_ms_clock() - ml_fio_last_ms, ml_fio_busy, (int)sync_caches_max_us, get_ms_clock(),
         (unsigned)rp_got, (unsigned)rp_exp,
         (unsigned)r1_got, (unsigned)r1_exp,
         (unsigned)rs_got, (unsigned)rs_exp,

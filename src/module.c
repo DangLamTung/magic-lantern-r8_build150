@@ -129,9 +129,9 @@ static int module_load_symbols(TCCState *s, char *filename)
         tcc_add_symbol(s, symbol_buf, (void*)address);
         count++;
 #ifdef CONFIG_R8
-        /* Yield every 64 symbols so 1370+ tcc_add_symbol() -> AllocateMemory()
-         * calls never starve Canon's 50 fps (20 ms) Photo LiveView ISP job
-         * (CRASH13 / CRASH20: SensorDriverState.c:2858 right after Close(R8_150.sym)). */
+        /* CRASH13 and CRASH20 (SensorDriverState.c:2858) came 15-20 ms after this file was read,
+         * so spread the work out. Not proven to help: ImgSche (priority 0x0E) runs before this
+         * task anyway, and there are only a few allocations here, not one per symbol. */
         if ((count & 63) == 0)
             msleep(10);
 #endif
