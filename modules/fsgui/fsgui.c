@@ -10,6 +10,9 @@ int            fsg_real_files;
 
 volatile int   fsg_run;
 static volatile int   fsg_task_alive;     /* draw task has not finished its cleanup */
+static void          *fsg_draw_stack;
+extern WEAK_FUNC(ret_0) uint32_t task_create_own_stack(const char *name, uint32_t prio, uint32_t stack_size,
+                                                       void *entry, void *arg, void **stack_mem);
 volatile int   fsg_screen;        /* 0 shelf, 1 aspect, 2 wb,
                                    * 3 tools, 4 colour creator      */
 fs_creator_t   fsg_cr;             /* the 12-wedge wheel's state     */
@@ -627,7 +630,8 @@ void fsgui_open(int screen)
     }
     fsg_task_alive = 1;
     fsg_run = 1;
-    if (!task_create("fsgui_draw", 0x1e, 0x2000, fsgui_draw_task, 0))
+    if (fsg_draw_stack) { free(fsg_draw_stack); fsg_draw_stack = NULL; }
+    if (!task_create_own_stack("fsgui_draw", 0x1e, 0x2000, fsgui_draw_task, 0, &fsg_draw_stack))
     {
         fsg_run = 0;
         fsg_task_alive = 0;
@@ -1336,6 +1340,7 @@ static unsigned int fsgui_deinit(void)
     fsg_trash_down = 0;
     ml_ui_capture_inputs = 0;
     for (i = 0; i < 40 && (fsg_task_alive || fsg_trash_task_active); i++) msleep(50);
+    if (!fsg_task_alive && fsg_draw_stack) { free(fsg_draw_stack); fsg_draw_stack = NULL; }
     return 0;
 }
 

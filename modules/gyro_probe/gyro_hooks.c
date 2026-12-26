@@ -356,9 +356,20 @@ int gp_eis_hook_install(void)
         gp_eis_hook_rc = -20;   /* no pages/heap: leave the ROM untouched */
         return gp_eis_hook_rc;
     }
-    int rc = apply_patches(ps, 6);
+    int rc = apply_patches(&ps[0], 4);
     if (rc != 0)
     {
+        gp_eis_hook_rc = -10 - rc;
+        return gp_eis_hook_rc;
+    }
+    msleep(40);
+    rc = apply_patches(&ps[4], 2);
+    if (rc != 0)
+    {
+        unpatch_memory((uintptr_t)EIS0_HOOK_ADDR);
+        unpatch_memory((uintptr_t)(EIS0_HOOK_ADDR + 4));
+        unpatch_memory((uintptr_t)EIS1_HOOK_ADDR);
+        unpatch_memory((uintptr_t)(EIS1_HOOK_ADDR + 4));
         gp_eis_hook_rc = -10 - rc;
         return gp_eis_hook_rc;
     }
@@ -413,9 +424,18 @@ int gp_mp4tc_hook_install(void)
         gp_mp4tc_hook_rc = -20;   /* no pages/heap: leave the ROM untouched */
         return gp_mp4tc_hook_rc;
     }
-    int rc = apply_patches(ps, 4);
+    int rc = apply_patches(&ps[0], 2);
     if (rc != 0)
     {
+        gp_mp4tc_hook_rc = -10 - rc;
+        return gp_mp4tc_hook_rc;
+    }
+    msleep(40);
+    rc = apply_patches(&ps[2], 2);
+    if (rc != 0)
+    {
+        unpatch_memory((uintptr_t)MP4TC_HOOK_ADDR);
+        unpatch_memory((uintptr_t)(MP4TC_HOOK_ADDR + 4));
         gp_mp4tc_hook_rc = -10 - rc;
         return gp_mp4tc_hook_rc;
     }

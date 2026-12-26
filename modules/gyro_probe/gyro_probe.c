@@ -857,6 +857,24 @@ static int sync_alloc(void)
            (!gp_sync_sensor || gp_sync_sens) && (!gp_sync_eis || (gp_sync_eis_buf && gp_sync_caller));
 }
 
+static void sync_free(void)
+{
+    if (gp_sync_imu) { free((void *)gp_sync_imu); gp_sync_imu = NULL; }
+    if (sync_rec) { free((void *)sync_rec); sync_rec = NULL; }
+    if (gp_sync_vsync) { free((void *)gp_sync_vsync); gp_sync_vsync = NULL; }
+    if (gp_sync_sens) { free((void *)gp_sync_sens); gp_sync_sens = NULL; }
+    if (gp_sync_eis_buf) { free((void *)gp_sync_eis_buf); gp_sync_eis_buf = NULL; }
+    if (gp_sync_caller) { free((void *)gp_sync_caller); gp_sync_caller = NULL; }
+    if (gp_sync_mp4tc) { free((void *)gp_sync_mp4tc); gp_sync_mp4tc = NULL; }
+    if (gp_sync_mvrtc) { free((void *)gp_sync_mvrtc); gp_sync_mvrtc = NULL; }
+    gp_sync_imu_head = gp_sync_imu_n = gp_sync_imu_wrapped = gp_sync_imu_lost = 0;
+    gp_sync_vsync_n = sync_rec_n = 0;
+    gp_sync_sens_head = gp_sync_sens_total = 0;
+    gp_sync_eis_head = gp_sync_eis_total = gp_sync_eis_lost = 0;
+    gp_sync_caller_head = gp_sync_caller_total = 0;
+    gp_sync_mp4tc_n = gp_sync_mp4tc_lost = gp_sync_mvrtc_n = 0;
+}
+
 /* Arm RAM ring buffers and HPTimer sampler. ZERO FIO. */
 static int gyro_arm(int is_auto)
 {
@@ -1229,6 +1247,8 @@ static void auto_rec_task(void *arg)
             if (!gp_auto_rec || !lv || !is_movie_mode())
             {
                 if (gp_sync_active) gyro_disarm();
+                if (!gp_auto_rec && !sync_manual && !auto_saving && !gp_sync_active)
+                    sync_free();
                 lv_stable = 0;
                 msleep(100);
                 continue;
@@ -1518,14 +1538,7 @@ static unsigned int gyro_deinit(void)
     {
         if (auto_stack) { free(auto_stack); auto_stack = NULL; }
         if (sync_done && sync_stack) { free(sync_stack); sync_stack = NULL; }
-        if (gp_sync_imu) { free((void *)gp_sync_imu); gp_sync_imu = NULL; }
-        if (sync_rec) { free((void *)sync_rec); sync_rec = NULL; }
-        if (gp_sync_vsync) { free((void *)gp_sync_vsync); gp_sync_vsync = NULL; }
-        if (gp_sync_sens) { free((void *)gp_sync_sens); gp_sync_sens = NULL; }
-        if (gp_sync_eis_buf) { free((void *)gp_sync_eis_buf); gp_sync_eis_buf = NULL; }
-        if (gp_sync_caller) { free((void *)gp_sync_caller); gp_sync_caller = NULL; }
-        if (gp_sync_mp4tc) { free((void *)gp_sync_mp4tc); gp_sync_mp4tc = NULL; }
-        if (gp_sync_mvrtc) { free((void *)gp_sync_mvrtc); gp_sync_mvrtc = NULL; }
+        sync_free();
     }
     return 0;
 }

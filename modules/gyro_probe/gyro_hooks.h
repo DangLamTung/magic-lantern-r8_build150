@@ -17,14 +17,14 @@
 #define OFF_GYRO_YAW    0x48
 #define OFF_GYRO_ROLL   0x4C
 
-#define SYNC_IMU_MAX     180000u   /* change samples; 16 B each = 2.88 MB, ~90 s at 500 us */
-#define SYNC_VSYNC_MAX   6000u     /* 2 min at 50 fps */
-#define SYNC_REC_MAX     4096u
-#define SYNC_SENS_MAX    16384u    /* power-of-2 ring buffer (256 KB) */
-#define SYNC_CALLER_MAX  8192u     /* power-of-2 ring buffer (96 KB) */
-#define SYNC_MP4TC_MAX   8192u     /* ~5.4 min at 25p */
-#define SYNC_MVRTC_MAX   1024u
-#define SYNC_EIS_MAX     16384u    /* power-of-2 ring buffer (~768 KB) */
+#define SYNC_IMU_MAX     100000u   /* change samples; 16 B each = 1.60 MB, ~50-60 s at 500 us */
+#define SYNC_VSYNC_MAX   4096u     /* ~2.7 min at 25 fps (16 KB) */
+#define SYNC_REC_MAX     1024u     /* ~102 s at 10 Hz (28 KB) */
+#define SYNC_SENS_MAX    4096u     /* power-of-2 ring buffer (64 KB, ~41 s at 100 Hz) */
+#define SYNC_CALLER_MAX  2048u     /* power-of-2 ring buffer (24 KB, ~82 s at 25p) */
+#define SYNC_MP4TC_MAX   2048u     /* ~82 s at 25p (32 KB) */
+#define SYNC_MVRTC_MAX   1024u     /* 16 KB */
+#define SYNC_EIS_MAX     4096u     /* power-of-2 ring buffer (192 KB, ~41 s at 100 Hz) */
 
 #define R8_SENSOR_DRIVER_STATE_GLOBAL 0x16030u
 #define EIS0_HOOK_ADDR       0xE0A0E2F6u
