@@ -483,15 +483,18 @@ static void r8_diag_task(void *unused);
  * that is not from ML's fonts, config or tasks. */
 #define ML_START_DELAY_MS   4000
 
-/* Keys belong to Canon during the delay, see handle_common_events_startup() */
+/* Keys belong to Canon during the delay, except SET in the first half (value 2): it skips ML, as
+ * before. See handle_common_events_startup(). */
 volatile int ml_start_delay = 0;
 #endif
 
 static void my_big_init_task()
 {
 #if defined(CONFIG_R8)
+    ml_start_delay = 2;
+    msleep(ML_START_DELAY_MS / 2);
     ml_start_delay = 1;
-    msleep(ML_START_DELAY_MS);
+    msleep(ML_START_DELAY_MS / 2);
     ml_start_delay = 0;
 #endif
     _mem_init();

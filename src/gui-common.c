@@ -167,7 +167,8 @@ int handle_common_events_startup(struct event * event)
 
 #ifdef CONFIG_R8
     extern volatile int ml_start_delay;
-    if (ml_start_delay) return 1;       /* ML waits for LiveView: the keys go to Canon */
+    if (ml_start_delay == 2 && event->param == BGMT_PRESS_SET) { _disable_ml_startup(); return 0; }
+    if (ml_start_delay) return 1;       /* ML waits for LiveView: the other keys go to Canon */
 #endif
 
     extern int ml_started;
