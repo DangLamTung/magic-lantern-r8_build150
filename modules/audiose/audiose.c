@@ -924,6 +924,11 @@ static unsigned int audiose_tick_cbr(unsigned int ctx)
      * played from audiose_init() instead, where R8 boot has fps=0 (no LV yet). */
     audiose_log_flush();
 
+    /* One-shot scan on the first tick where LiveView is off. It comes before any clip
+     * is loaded: the numbers in audiose.cfg count the files on the card, sorted by name,
+     * and mean other clips in the built-in list. */
+    if (!snd_scanned && !lv) audiose_scan_clips();
+
     /* AU6: if the configured half clip changed, drop the cached PCM so the next
      * press/preview loads the new file (SD read only happens when !lv). */
     if (audiose_halfshutter && !lv)
@@ -940,11 +945,6 @@ static unsigned int audiose_tick_cbr(unsigned int ctx)
             else snprintf(bad, sizeof(bad), "%s", hp);
         }
     }
-
-    /* Lazy one-shot scan: if the module was loaded while LiveView was already
-     * streaming, init could not read the SD. Do it on the first tick where LV is
-     * off, so the Clip picker shows the real file list without a reboot. */
-    if (!snd_scanned && !lv) audiose_scan_clips();
 
     /* Arm the shutter clip as soon as it can be loaded, independently of the
      * chime: the chime may have to wait for LiveView to stop (its WAV cannot be
@@ -1050,6 +1050,8 @@ static unsigned int audiose_keypress_raw_cbr(unsigned int ctx)
     if (!audiose_halfshutter || !ev || gui_menu_shown())
         return 1;
     if (ev->param != 0x9F) /* BGMT_PRESS_HALFSHUTTER */
+        return 1;
+    if (RECORDING) /* it would be heard in the clip */
         return 1;
     if (!(pcm_buf && pcm_len) && !(half_loaded && half_buf && half_len))
         return 1;
