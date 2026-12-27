@@ -572,8 +572,9 @@ int fsgui_save_wb_rec(int idx)
 
     f = FIO_CreateFile(path);
     if (!f) return -4;
-    FIO_WriteFile(f, buf, (uint32_t)len);
+    int wrote = FIO_WriteFile(f, buf, (uint32_t)len);
     FIO_CloseFile(f);
+    if (wrote != len) return -5;
 
     fsg_recs[idx].valid = 1;
     fsg_recs[idx].wb_mode = fsg_wb.wb_mode;
@@ -812,10 +813,11 @@ int fsgui_save_aspect(int sel)
     if (sel < 0 || sel >= FSGUI_ASPECT_N) return -1;
     f = FIO_CreateFile(FSGUI_ASPECT_PATH);
     if (!f) return -2;
-    FIO_WriteFile(f, (void *)fsg_aspects[sel].label,
-                  (uint32_t)strlen(fsg_aspects[sel].label));
-    FIO_WriteFile(f, "\n", 1);
+    int len = (int)strlen(fsg_aspects[sel].label);
+    int ok = FIO_WriteFile(f, (void *)fsg_aspects[sel].label, (uint32_t)len) == len;
+    if (FIO_WriteFile(f, "\n", 1) != 1) ok = 0;
     FIO_CloseFile(f);
+    if (!ok) return -3;
     fsg_aspect_saved = sel;
     return 0;
 }

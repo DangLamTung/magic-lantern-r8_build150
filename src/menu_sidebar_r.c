@@ -546,7 +546,7 @@ static void mui_draw_choices(struct menu_entry * entry, int row_y, struct mui_hi
     int C = MUI_C;
     int lo = entry->min;
     int hi = entry->max;
-    int sel = SELECTED_INDEX(entry) + lo;
+    int sel = COERCE(SELECTED_INDEX(entry) + lo, lo, hi);    /* Global Draw starts at 3, above its max here */
 
     if (T)
     {
@@ -896,10 +896,11 @@ static void mc_load_font(void)
     if (mc_font && !bmp_string_width(mc_font, "\xC1")) mc_font = 0;
 }
 
-/* at startup, so that the card isn't read when the menu opens */
+/* At startup, together with ML's other fonts: the card isn't read when the menu opens, or later in
+ * the boot while LiveView starts. The menu style isn't known yet at that point. */
 void menu_style_load_font(void)
 {
-    if (MUI_C) mc_load_font();
+    mc_load_font();
 }
 
 struct mc_text { int font; int w; int clipped; char s[MENU_MAX_NAME_LEN + MENU_MAX_VALUE_LEN]; };
@@ -1233,7 +1234,7 @@ static void mui_draw_choices_canon(struct menu_entry * entry, int sub_col, int c
     (void)sub_col;
     int lo = entry->min;
     int hi = entry->max;
-    int sel = SELECTED_INDEX(entry) + lo;
+    int sel = COERCE(SELECTED_INDEX(entry) + lo, lo, hi);    /* Global Draw starts at 3, above its max here */
 
     if (hi - lo > MC_ROWS - 1)
     {
@@ -1472,13 +1473,15 @@ static int mui_display_canon(struct menu * root, struct menu * submenu, struct m
         }
     }
 
-    /* Top level: only the page numbers, as in the Canon menu. A tap at the right end still closes the menu
-     * and one left of it opens the help. Submenu: its name, and "Back" or "Done". */
-    if (submenu || edit_mode)
+    /* Top level: only the page numbers (up to 10, the full width), as in the Canon menu.
+     * Submenu: its name, and "Back" or "Done"; a tap left of that opens the help. */
+    if ((submenu || edit_mode) && pvis * MC_PAGE_W <= 640)
+    {
         mc_back_label(edit_mode ? "Done" : "Back");
-    hm->back_r = (struct mui_rect) { 640, MC_SUB_Y, 80, MC_SUB_H };
-    if (pvis * MC_PAGE_W <= 500)
-        hm->info_r = (struct mui_rect) { 500, MC_SUB_Y, 138, MC_SUB_H };
+        hm->back_r = (struct mui_rect) { 640, MC_SUB_Y, 80, MC_SUB_H };
+        if (pvis * MC_PAGE_W <= 500)
+            hm->info_r = (struct mui_rect) { 500, MC_SUB_Y, 138, MC_SUB_H };
+    }
     if (submenu)
     {
         int l = page_nums ? pvis * MC_PAGE_W + 16 : MC_NAME_X;
@@ -1571,9 +1574,30 @@ static int mui_display_canon(struct menu * root, struct menu * submenu, struct m
             if (val[0])
             {
                 mc_fit(&tv, val, 180);
-                int px = r_edge - tv.w - 14;
-                bmp_fill(cap_col, px, ry + 6, tv.w + 14, MC_ROW_IN - 12);
-                mc_print(&tv, px + 7, ry, MC_ROW_IN, MC_WHITE);
+                /* digit by digit: the caret counts from the right end of the value, and can stand
+                 * left of its first digit */
+                int car_x = 0, car_w = 0, pad = 0;
+                if (editing_with_caret(entry) && !tv.clipped)
+                {
+                    int len = strlen(info.value);
+                    if (caret_position < len)
+                    {
+                        const char * c = tv.s + len - 1 - caret_position;
+                        car_x = tv.w - bmp_string_width(tv.font, c);
+                        car_w = bmp_string_width(tv.font, c) - bmp_string_width(tv.font, c + 1);
+                    }
+                    else
+                    {
+                        car_w = bmp_string_width(tv.font, "0");
+                        pad = car_w * (caret_position - len + 1);
+                        car_x = -pad;
+                    }
+                }
+                int px = r_edge - tv.w - pad - 14;
+                bmp_fill(cap_col, px, ry + 6, tv.w + pad + 14, MC_ROW_IN - 12);
+                mc_print(&tv, px + pad + 7, ry, MC_ROW_IN, MC_WHITE);
+                if (car_w)
+                    bmp_fill(MC_WHITE, px + pad + 7 + car_x, ry + MC_ROW_IN - 11, car_w, 3);
                 r_edge = px - 12;
             }
             name_max = r_edge - MC_NAME_X;
@@ -2552,7 +2576,7 @@ static void mui_touch_drag(int y)
 {
     int kind = mt.hit.kind;
     int panel = kind == MH_CHOICE || kind == MH_PANEL;
-    int step = kind == MH_TAB ? MUI_TAB_H : panel ? MUI_OPT_H : MUI_ROW_H;
+    int step = kind == MH_TAB ? MUI_TAB_H : panel ? (mui_hm.opt_h ? mui_hm.opt_h : MUI_OPT_H) : mui_hm.canon ? mui_hm.row_h : MUI_ROW_H;
     int d = 0;
     while (y - mt.ly >= step) { d--; mt.ly += step; }   /* finger down: earlier items */
     while (mt.ly - y >= step) { d++; mt.ly -= step; }   /* finger up: later items */

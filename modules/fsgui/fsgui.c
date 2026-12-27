@@ -459,7 +459,7 @@ static void fsgui_draw_task(void *unused)
             int rc;
             fsg_wb_save_req = 0;
             rc = fsgui_save_wb_rec(target);
-            if (target >= 0 && target < fsg_shelf.count)
+            if (rc == 0 && target >= 0 && target < fsg_shelf.count)
                 snprintf(fsg_status, sizeof(fsg_status),
                          "SAVED WB -> %s.REC (rc=%d)", fsg_names[target], rc);
             else
@@ -941,15 +941,13 @@ static void fsg_trash_hold_task(void *unused)
         /* Held >= 450 ms: open ML Menu as usual. */
         fsg_shortcut_eat_up = 1;
         fsg_trash_down = 0;
-        fsg_trash_task_active = 0;
         gui_open_menu();
-        return;
     }
-    fsg_trash_task_active = 0;
-    if (!gui_menu_shown() && !RECORDING && lv && !is_movie_mode())
+    else if (!gui_menu_shown() && !RECORDING && lv && !is_movie_mode())
     {
         fsgui_open(0);
     }
+    fsg_trash_task_active = 0;   /* last: from here on the next TRASH press frees this stack */
 }
 
 /* Raw keypress handler: catches R8 hardware keycodes directly (including

@@ -535,6 +535,10 @@ static void my_big_init_task()
 #endif
 
     _load_fonts();
+#ifdef CONFIG_R8
+    extern void menu_style_load_font(void);
+    menu_style_load_font();
+#endif
 
     // SJE not sure on best place to do this.  Before HELLO_WORLD is nice
     // if possible, needs to be after DryOS inits task scheduler.  I assume
@@ -579,11 +583,6 @@ static void my_big_init_task()
 
     /* Read ML config. if feature disabled, nothing happens */
     config_load();
-
-#ifdef CONFIG_R8
-    extern void menu_style_load_font(void);
-    menu_style_load_font();
-#endif
 
     debug_init_stuff();
 
