@@ -56,18 +56,24 @@ enum {
     Z_CR_FX2,
     Z_CR_FX3,
     Z_CR_FX4,
+    Z_LV_HEADER_BTN,
+    Z_LV_CAROUSEL,
+    Z_LV_WB_KELVIN,
+    Z_LV_WB_PAD,
 };
 
 static struct {
     int     down;
     uint8_t fid;
-    int     owner;      /* 0 idle, 1 fsgui, 2 Canon, 3 close-grace swallow */
+    int     owner;      /* 0 idle, 1 fsgui, 2 Canon, 3 close-grace swallow,
+                         * 4 LV [FILM] pill, 5 LV Film Bar */
     int     drag;
     int     x0, y0;
     int     lx, ly;
     int     zone;
     int     screen0;
     int     cr_screen0;
+    int     lv_tab0;
     int     drag_steps;
     int     close_ms;
     int     close_n;
@@ -726,6 +732,161 @@ static void fsg_handle_tap(int x, int y)
     }
 }
 
+static int fsg_lv_zone_at(int tab, int x, int y)
+{
+    if (y >= FSG_LV_BAR_Y && y < FSG_LV_BODY_Y)
+        return Z_LV_HEADER_BTN;
+    if (y >= FSG_LV_BODY_Y && y < FSG_LV_FTR_Y)
+    {
+        if (tab == 1)
+        {
+            if (x >= FSG_LV_WB_K_SLD_X0 && x <= FSG_LV_WB_K_SLD_X1 &&
+                y >= FSG_LV_WB_K_Y0 && y <= FSG_LV_WB_K_Y1)
+                return Z_LV_WB_KELVIN;
+            if (x >= FSG_LV_WB_PAD_X0 && x <= FSG_LV_WB_PAD_X1 &&
+                y >= FSG_LV_WB_PAD_Y0 && y <= FSG_LV_WB_PAD_Y1)
+                return Z_LV_WB_PAD;
+            return Z_NONE;
+        }
+        return Z_LV_CAROUSEL;
+    }
+    return Z_NONE;
+}
+
+static void fsg_lv_apply_wb_zone(int zone, int x, int y)
+{
+    if (zone == Z_LV_WB_KELVIN)
+    {
+        int sw = FSG_LV_WB_K_SLD_X1 - FSG_LV_WB_K_SLD_X0;
+        fsg_wb.kelvin = map_range_step(x, FSG_LV_WB_K_SLD_X0, sw,
+                                       FSG_WB_K_MIN, FSG_WB_K_MAX, FSG_WB_K_STEP);
+        fsg_wb.wb_mode = FSG_WB_MODE_KELVIN;
+        fsg_wb.moved = 1;
+        fsg_wb.saved_rec = 0;
+        fsgui_lv_schedule_wb(120);
+        return;
+    }
+    if (zone == Z_LV_WB_PAD)
+    {
+        int r = map_range_step(x, FSG_LV_WB_PAD_X0 + 8, FSG_LV_WB_PAD_W - 16, -9, 9, 1);
+        int b = -map_range_step(y, FSG_LV_WB_PAD_Y0 + 8, FSG_LV_WB_PAD_H - 16, -9, 9, 1);
+        fsg_wb.r = clamp_i(r, -9, 9);
+        fsg_wb.b = clamp_i(b, -9, 9);
+        fsg_wb.moved = 1;
+        fsg_wb.saved_rec = 0;
+        fsgui_lv_schedule_wb(120);
+    }
+}
+
+static void fsg_lv_handle_tap(int x, int y)
+{
+    if (y >= FSG_LV_BAR_Y && y < FSG_LV_BODY_Y)
+    {
+        if (x >= FSG_LV_BTN_FILM_X0 && x <= FSG_LV_BTN_FILM_X1)
+        {
+            fsg_lv_tab = 0;
+            fsg_lv_dirty = 1;
+        }
+        else if (x >= FSG_LV_BTN_WB_X0 && x <= FSG_LV_BTN_WB_X1)
+        {
+            fsg_lv_tab = 1;
+            fsg_lv_dirty = 1;
+        }
+        else if (x >= FSG_LV_BTN_FULL_X0 && x <= FSG_LV_BTN_FULL_X1)
+        {
+            fsg_lv_open_full_req = 1;
+            fsgui_lv_close();
+        }
+        else if (x >= FSG_LV_BTN_CLOSE_X0 && x <= FSG_LV_BTN_CLOSE_X1)
+        {
+            fsgui_lv_close();
+        }
+        return;
+    }
+    if (y < FSG_LV_BODY_Y || y >= FSG_LV_FTR_Y)
+        return;
+
+    if (fsg_t.lv_tab0 == 0)
+    {
+        int cnt = fsg_shelf.count;
+        if (cnt <= 0) return;
+        if (x < 28)
+        {
+            fsgui_lv_step(-1, 80);
+            return;
+        }
+        if (x > 692)
+        {
+            fsgui_lv_step(1, 80);
+            return;
+        }
+        int dx = x - 360;
+        int offset = (dx >= 0) ? (dx + FSG_LV_CARD_PITCH / 2) / FSG_LV_CARD_PITCH
+                               : -((-dx + FSG_LV_CARD_PITCH / 2) / FSG_LV_CARD_PITCH);
+        fsgui_lv_step(offset, 60);
+        return;
+    }
+
+    /* WB sub-tab taps */
+    if (y >= FSG_LV_WB_PILL_Y0 && y <= FSG_LV_WB_PILL_Y1)
+    {
+        int i;
+        for (i = 0; i < FSG_LV_WB_PILL_N; i++)
+        {
+            int px0 = FSG_LV_WB_PILL_X0 + i * (FSG_LV_WB_PILL_W + FSG_LV_WB_PILL_GAP);
+            if (x >= px0 && x <= px0 + FSG_LV_WB_PILL_W)
+            {
+                fsg_wb.wb_mode = fsgui_lv_wb_mode_from_pill(i);
+                if (fsg_wb.wb_mode == FSG_WB_MODE_KELVIN &&
+                    (fsg_wb.kelvin < FSG_WB_K_MIN || fsg_wb.kelvin > FSG_WB_K_MAX))
+                    fsg_wb.kelvin = 5500;
+                fsg_wb.moved = 1;
+                fsg_wb.saved_rec = 0;
+                fsgui_lv_schedule_wb(80);
+                return;
+            }
+        }
+    }
+    if (y >= FSG_LV_WB_K_Y0 && y <= FSG_LV_WB_K_Y1)
+    {
+        if (x >= FSG_LV_WB_K_MIN_X0 && x <= FSG_LV_WB_K_MIN_X1)
+        {
+            int k = (fsg_wb.kelvin >= FSG_WB_K_MIN && fsg_wb.kelvin <= FSG_WB_K_MAX)
+                    ? fsg_wb.kelvin : 5500;
+            fsg_wb.kelvin = clamp_i(k - FSG_WB_K_STEP, FSG_WB_K_MIN, FSG_WB_K_MAX);
+            fsg_wb.wb_mode = FSG_WB_MODE_KELVIN;
+            fsg_wb.moved = 1;
+            fsg_wb.saved_rec = 0;
+            fsgui_lv_schedule_wb(80);
+            return;
+        }
+        if (x >= FSG_LV_WB_K_PLS_X0 && x <= FSG_LV_WB_K_PLS_X1)
+        {
+            int k = (fsg_wb.kelvin >= FSG_WB_K_MIN && fsg_wb.kelvin <= FSG_WB_K_MAX)
+                    ? fsg_wb.kelvin : 5500;
+            fsg_wb.kelvin = clamp_i(k + FSG_WB_K_STEP, FSG_WB_K_MIN, FSG_WB_K_MAX);
+            fsg_wb.wb_mode = FSG_WB_MODE_KELVIN;
+            fsg_wb.moved = 1;
+            fsg_wb.saved_rec = 0;
+            fsgui_lv_schedule_wb(80);
+            return;
+        }
+    }
+    if (y >= FSG_LV_WB_ACT_Y0 && y <= FSG_LV_WB_ACT_Y1)
+    {
+        if (x >= FSG_LV_WB_RST_X0 && x <= FSG_LV_WB_RST_X1)
+        {
+            fsg_lv_wb_reset_req = 1;
+            return;
+        }
+        if (x >= FSG_LV_WB_SAV_X0 && x <= FSG_LV_WB_SAV_X1)
+        {
+            fsg_lv_wb_save_req = 1;
+            return;
+        }
+    }
+}
+
 int fsgui_touch_c5(struct event *ev)
 {
     int x = 0, y = 0, is_touch = 0;
@@ -739,13 +900,13 @@ int fsgui_touch_c5(struct event *ev)
         return FSGUI_KEY_PASS; /* malformed: pass untouched, never free */
 
     /* Clear stale close-grace ownership if ML Menu intervened before UP */
-    if (!fsg_run && !fsg_touch_grace() && fsg_t.owner == 3)
+    if (!fsg_run && !fsg_lv_open && !fsg_touch_grace() && fsg_t.owner == 3)
     {
         fsg_t.owner = 0;
         fsg_t.down = 0;
     }
-    /* Never track Canon LiveView touches when fsgui is closed and past grace */
-    if (!fsg_run && !fsg_touch_grace() && fsg_t.owner == 0)
+    /* Never track Canon LiveView touches when closed and pill hidden */
+    if (!fsg_run && !fsg_lv_open && !fsg_lv_pill_shown && !fsg_touch_grace() && fsg_t.owner == 0)
         return FSGUI_KEY_PASS;
 
     if (is_touch)
@@ -763,7 +924,8 @@ int fsgui_touch_c5(struct event *ev)
         else
         {
             /* 2nd finger: swallow + free if fsgui owns gesture, else pass */
-            if (fsg_t.owner == 1 || fsg_t.owner == 3)
+            if (fsg_t.owner == 1 || fsg_t.owner == 3 ||
+                fsg_t.owner == 4 || fsg_t.owner == 5)
             {
                 __priv_FreeMemory(ev->obj);
                 return FSGUI_KEY_EATEN;
@@ -780,7 +942,8 @@ int fsgui_touch_c5(struct event *ev)
         }
         else
         {
-            if (fsg_t.owner == 1 || fsg_t.owner == 3)
+            if (fsg_t.owner == 1 || fsg_t.owner == 3 ||
+                fsg_t.owner == 4 || fsg_t.owner == 5)
             {
                 __priv_FreeMemory(ev->obj);
                 return FSGUI_KEY_EATEN;
@@ -790,10 +953,114 @@ int fsgui_touch_c5(struct event *ev)
     }
 
     if (kind == 1 || fsg_t.owner == 0)
-        fsg_t.owner = fsg_run ? 1 : fsg_touch_grace() ? 3 : 2;
-    take = (fsg_t.owner == 1 || fsg_t.owner == 3);
+    {
+        if (fsg_run)
+        {
+            fsg_t.owner = 1;
+        }
+        else if (fsg_lv_open)
+        {
+            if (y < FSG_LV_BAR_Y)
+            {
+                /* Tap above the bottom bar dismisses it and swallows the whole gesture. */
+                fsgui_lv_close();
+                fsg_t.owner = 3;
+            }
+            else
+            {
+                fsg_t.owner = 5;
+            }
+        }
+        else if (fsg_lv_pill_shown &&
+                 x >= FSG_LV_PILL_HIT_X0 && x <= FSG_LV_PILL_HIT_X1 &&
+                 y >= FSG_LV_PILL_HIT_Y0 && y <= FSG_LV_PILL_HIT_Y1)
+        {
+            fsg_t.owner = 4;
+        }
+        else if (fsg_touch_grace())
+        {
+            fsg_t.owner = 3;
+        }
+        else
+        {
+            fsg_t.owner = 2;
+        }
+    }
+    take = (fsg_t.owner == 1 || fsg_t.owner == 3 ||
+            fsg_t.owner == 4 || fsg_t.owner == 5);
 
-    if (fsg_t.owner == 1 && fsg_run)
+    if (fsg_t.owner == 4)
+    {
+        if (kind == 1)
+        {
+            fsg_t.x0 = x;
+            fsg_t.y0 = y;
+        }
+        else if (kind == 3)
+        {
+            if (abs_i(x - fsg_t.x0) <= 48 && abs_i(y - fsg_t.y0) <= 48)
+                fsgui_lv_open(0);
+        }
+    }
+    else if (fsg_t.owner == 5 && fsg_lv_open)
+    {
+        if (kind == 1)
+        {
+            fsg_t.drag = 0;
+            fsg_t.x0 = x;
+            fsg_t.y0 = y;
+            fsg_t.lx = x;
+            fsg_t.ly = y;
+            fsg_t.lv_tab0 = fsg_lv_tab;
+            fsg_t.zone = fsg_lv_zone_at(fsg_t.lv_tab0, x, y);
+            if (fsg_t.zone == Z_LV_WB_KELVIN || fsg_t.zone == Z_LV_WB_PAD)
+                fsg_lv_apply_wb_zone(fsg_t.zone, x, y);
+        }
+        else if (kind == 2)
+        {
+            if (fsg_t.zone == Z_LV_CAROUSEL)
+            {
+                if (!fsg_t.drag && abs_i(x - fsg_t.x0) > 12)
+                    fsg_t.drag = 1;
+                if (fsg_t.drag)
+                {
+                    fsg_lv_drag_active = 1;
+                    fsg_lv_drag_px = x - fsg_t.x0;
+                    fsg_lv_dirty = 1;
+                }
+            }
+            else if (fsg_t.zone == Z_LV_WB_KELVIN || fsg_t.zone == Z_LV_WB_PAD)
+            {
+                fsg_lv_apply_wb_zone(fsg_t.zone, x, y);
+            }
+        }
+        else
+        {
+            if (fsg_t.drag && fsg_t.zone == Z_LV_CAROUSEL)
+            {
+                int dx = x - fsg_t.x0;
+                int d = -dx;
+                int step = (d >= 0) ? (d + FSG_LV_CARD_PITCH / 2) / FSG_LV_CARD_PITCH
+                                    : -((-d + FSG_LV_CARD_PITCH / 2) / FSG_LV_CARD_PITCH);
+                if (step == 0 && abs_i(dx) >= 24)
+                    step = (dx < 0) ? 1 : -1;
+                /* fsg_lv_drag_px stays: the bar moves its strip by it, then clears it */
+                fsgui_lv_step(step, 80);
+                fsg_lv_drag_active = 0;
+            }
+            else if (!fsg_t.drag)
+            {
+                fsg_lv_handle_tap(x, y);
+            }
+            else if (fsg_t.zone == Z_LV_WB_KELVIN || fsg_t.zone == Z_LV_WB_PAD)
+            {
+                fsg_lv_apply_wb_zone(fsg_t.zone, x, y);
+            }
+            fsg_t.zone = Z_NONE;
+            fsg_t.drag = 0;
+        }
+    }
+    else if (fsg_t.owner == 1 && fsg_run)
     {
         if (kind == 1)
         {

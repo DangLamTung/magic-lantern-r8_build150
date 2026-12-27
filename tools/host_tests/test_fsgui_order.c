@@ -58,6 +58,15 @@ int main(void)
         assert(fsg_group_step(g, 7, 2, -1) == 6);
         assert(fsg_group_step(one, 3, 1, 1) == 1);
         assert(fsg_group_step(g, 0, 0, 1) == 0);
+
+        /* the film bar's ring */
+        assert(fsg_ring_step(0, -1, 43) == 42 && fsg_ring_step(42, 1, 43) == 0);
+        assert(fsg_ring_step(5, 0, 43) == 5 && fsg_ring_step(1, -4, 2) == 1);
+        assert(fsg_ring_step(0, -1, 0) == 0);
+        /* from card 0 to card 42 is one step to the left, not 42 to the right */
+        assert(fsg_ring_near(0, 42 * 65536, 43) == 43 * 65536);
+        assert(fsg_ring_near(42 * 65536, 0, 43) == -65536);
+        assert(fsg_ring_near(5 * 65536, 7 * 65536, 43) == 5 * 65536);
     }
     printf("film order: ok\n");
     return 0;
