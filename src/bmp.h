@@ -292,6 +292,8 @@ extern struct font font_dynamic[MAX_DYN_FONTS+1];   /* the extra entry is Canon 
 
 /* this function is used to dynamically load a font identified by its filename without extension */
 extern uint32_t font_by_name(char *file, uint32_t fg_color, uint32_t bg_color);
+/* returns 0, without a message, if the font is not on the card */
+extern uint32_t font_by_name_optional(char *file);
 
 static inline struct font *
 fontspec_font(

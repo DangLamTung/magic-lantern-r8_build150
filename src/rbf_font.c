@@ -108,6 +108,19 @@ uint32_t font_by_name(char *file, uint32_t fg_color, uint32_t bg_color)
     return FONT_DYN(dyn_fonts - 1, fg_color, bg_color);
 }
 
+/* Like font_by_name(), for a font that need not be on the card: returns 0, without a message, if
+ * the file is missing, doesn't load, or no font slot is free. */
+uint32_t font_by_name_optional(char *file)
+{
+    char filename[64];
+    uint32_t size;
+    snprintf(filename, sizeof(filename), "ML/FONTS/%s.RBF", file);
+    if (dyn_fonts >= MAX_DYN_FONTS || FIO_GetFileSize(filename, &size) != 0 || size == 0)
+        return 0;
+    uint32_t f = font_by_name(file, COLOR_WHITE, COLOR_BLACK);
+    return FONT_ID(f) == FONT_ID(FONT_CANON) ? 0 : f;
+}
+
 static void alloc_cTable(font *f) {
 
     // Calculate additional values for font

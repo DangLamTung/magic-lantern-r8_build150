@@ -12,3 +12,6 @@
 *.log
 .DS_Store
 __pycache__/
+# made from a Canon ROM, not ours to share
+CANON40.RBF
+canon40.rbf

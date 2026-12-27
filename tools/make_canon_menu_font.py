@@ -23,40 +23,39 @@ ICP2GAIJI_ADDR  = 0xE3A85898   # TrueType symbol font (ICP2gaijiVer6)
 
 # Canon "Jedi" 0x000C9999 OpenVG vector sprites: bold narrow page digits '1'..'9'
 DIGIT_SPRITES = {
-    161: 0xE387B0B4,  # 1
-    162: 0xE3881A84,  # 2
-    163: 0xE38890C0,  # 3
-    164: 0xE388E190,  # 4
-    165: 0xE3893D88,  # 5
-    166: 0xE389A254,  # 6
-    167: 0xE389DD58,  # 7
-    168: 0xE38A42C4,  # 8
-    169: 0xE38A8888,  # 9
+    129: 0xE387B0B4,  # 1
+    130: 0xE3881A84,  # 2
+    131: 0xE38890C0,  # 3
+    132: 0xE388E190,  # 4
+    133: 0xE3893D88,  # 5
+    134: 0xE389A254,  # 6
+    135: 0xE389DD58,  # 7
+    136: 0xE38A42C4,  # 8
+    137: 0xE38A8888,  # 9
 }
 
 # Canon "Jedi" 0x000C9999 OpenVG vector sprites: top-bar tab icons (code, addr, dw, dh, adv)
 TAB_SPRITES = [
-    (170, 0xE3954B84, 50, 38, 52),  # Shoot
-    (171, 0xE39543BC, 47, 36, 48),  # AF
-    (172, 0xE395482C, 47, 36, 48),  # Play
-    (173, 0xE395492C, 47, 36, 48),  # Setup wrench
-    (174, 0xE39544F0, 47, 36, 48),  # C.Fn / Modules
-    (175, 0xE395474C, 47, 36, 48),  # My Menu star
+    (138, 0xE3954B84, 50, 38, 52),  # Shoot
+    (139, 0xE39543BC, 47, 36, 48),  # AF
+    (140, 0xE395482C, 47, 36, 48),  # Play
+    (141, 0xE395492C, 47, 36, 48),  # Setup wrench
+    (142, 0xE39544F0, 47, 36, 48),  # C.Fn / Modules
+    (143, 0xE395474C, 47, 36, 48),  # My Menu star
 ]
 
 # ICP2gaijiVer6 symbol font glyphs for ML-only tabs (code, unicode_cp)
 GAIJI_ICONS = [
-    (176, 0xE69B),  # Movie / Open Gate
-    (177, 0xE5A3),  # RAW
-    (178, 0xE691),  # Expo
-    (179, 0xE696),  # Overlay
-    (180, 0xE682),  # Audio
-    (181, 0xE5B5),  # Film
-    (182, 0xE5BE),  # Display / Live
-    (183, 0xE0AA),  # Gyro
-    (184, 0xE02F),  # Help
-    (185, 0xE71A),  # Debug
-    (186, 0xE695),  # Modified
+    (144, 0xE69B),  # Movie / Open Gate
+    (145, 0xE5A3),  # RAW
+    (146, 0xE691),  # Expo
+    (147, 0xE696),  # Overlay
+    (148, 0xE682),  # Audio
+    (149, 0xE5B5),  # Film
+    (150, 0xE5BE),  # Display / Live
+    (151, 0xE0AA),  # Gyro
+    (152, 0xE02F),  # Help
+    (153, 0xE6EB),  # Modified
 ]
 
 # RBF v3 geometry (single file fits inside ML's last dynamic font slot)
@@ -69,7 +68,9 @@ MAX_W = 56          # multiple of 8
 ROW_BYTES = MAX_W // 8
 CHAR_SIZE = ROW_BYTES * H   # 280 bytes/glyph
 CHAR_FIRST = 32
-CHAR_LAST = 191     # 160 glyphs total
+CHAR_LAST = 254     # 223 glyphs, 62 KB
+SMALL = 128         # added to an ASCII code: the same character at SMALL_EM px
+SMALL_EM = 30       # for names and values that are too long at EM px
 ASC = int(EM * 0.80)        # 32 px baseline inside 40 px cell
 SS = 8              # supersampling factor
 
@@ -375,6 +376,7 @@ def build_font(rom_path, out_path, preview_path=None):
     gaiji_ttf = extract_ttf(rom, ICP2GAIJI_ADDR)
 
     f_cud = ImageFont.truetype(io.BytesIO(cud_ttf), EM * SS)
+    f_small = ImageFont.truetype(io.BytesIO(cud_ttf), SMALL_EM * SS)
     f_gaiji = ImageFont.truetype(io.BytesIO(gaiji_ttf), EM * SS * 2)
 
     count = CHAR_LAST - CHAR_FIRST + 1
@@ -386,20 +388,20 @@ def build_font(rom_path, out_path, preview_path=None):
         widths[idx] = max(1, min(MAX_W, int(adv_w)))
         bitmaps[idx] = bmp
 
-    # 1. ASCII 32..126 from CUD Gothic at 40 px, 90% horizontal scale
-    for c in range(32, 127):
-        ch = chr(c)
-        adv = max(1, min(MAX_W, round(f_cud.getlength(ch) * XSCALE / SS)))
-        if c == 32:
+    # 1. ASCII 32..126 from CUD Gothic at 40 px, 90% horizontal scale, and at 30 px in 160..254
+    for c, ch, font in [(c, chr(c), f_cud) for c in range(32, 127)] + \
+                       [(c + SMALL, chr(c), f_small) for c in range(32, 127)]:
+        adv = max(1, min(MAX_W, round(font.getlength(ch) * XSCALE / SS)))
+        if ch == " ":
             set_glyph(c, adv, bytes(CHAR_SIZE))
             continue
         raw_w = int(MAX_W / XSCALE * SS) + SS * 2
         im = Image.new("L", (raw_w, H * SS), 0)
-        ImageDraw.Draw(im).text((0, ASC * SS), ch, font=f_cud, fill=255, anchor="ls")
+        ImageDraw.Draw(im).text((0, ASC * SS), ch, font=font, fill=255, anchor="ls")
         im_scaled = im.resize((max(1, round(im.width * XSCALE / SS)), H), Image.BOX)
         set_glyph(c, adv, pack_bitmap(im_scaled))
 
-    # 2. Bold narrow page digits '0'..'9' at 160..169 (15x30 px centered in 16x40)
+    # 2. Bold narrow page digits '0'..'9' at 128..137 (30 px high)
     # '0' synthesized from bolded CUD Gothic '0' squeezed to 15x30 px to match '1'..'9' sprites
     im0 = Image.new("L", (EM * SS, H * SS), 0)
     d0 = ImageDraw.Draw(im0)
@@ -410,20 +412,23 @@ def build_font(rom_path, out_path, preview_path=None):
         im0 = im0.crop(bb0).resize((15, 30), Image.BOX)
     else:
         im0 = Image.new("L", (15, 30), 0)
-    set_glyph(160, 16, pack_bitmap(im0, x_off=0, y_off=(H - 30) // 2))
+    set_glyph(128, 16, pack_bitmap(im0, x_off=0, y_off=(H - 30) // 2))
 
     for code, addr in DIGIT_SPRITES.items():
-        di = rasterize_jedi_sprite(rom, addr, 15, 30)
-        set_glyph(code, 16, pack_bitmap(di, x_off=0, y_off=(H - 30) // 2))
+        # drawn large, then without the sprite's margin scaled to 30 px, the height in Canon's menu
+        di = rasterize_jedi_sprite(rom, addr, 120, 240)
+        di = di.crop(di.getbbox())
+        di = di.resize((max(1, round(di.width * 30 / di.height)), 30), Image.BOX)
+        set_glyph(code, di.width, pack_bitmap(di, x_off=0, y_off=(H - 30) // 2))
 
-    # 3. Canon ROM vector tab icons at 170..175
+    # 3. Canon ROM vector tab icons at 138..143
     for code, addr, dw, dh, adv in TAB_SPRITES:
         ic = rasterize_jedi_sprite(rom, addr, dw, dh)
         x_off = max(0, (adv - dw) // 2)
         y_off = max(0, (H - dh) // 2)
         set_glyph(code, adv, pack_bitmap(ic, x_off=x_off, y_off=y_off))
 
-    # 4. ICP2gaijiVer6 symbol font icons at 176..186 (scaled uniformly to fit 44x34 inside 48x40)
+    # 4. ICP2gaijiVer6 symbol font icons at 144..153 (scaled uniformly to fit 44x34 inside 48x40)
     for code, cp in GAIJI_ICONS:
         ch = chr(cp)
         bb = f_gaiji.getbbox(ch)
@@ -471,7 +476,7 @@ def save_preview(widths, bitmaps, preview_path):
     pad = 8
     label_h = 18
     cols = 12
-    codes = list(range(32, 127)) + list(range(160, 187))
+    codes = list(range(32, 127)) + list(range(128, 154)) + list(range(160, 255))
     rows = (len(codes) + cols - 1) // cols
     cw = MAX_W * scale + pad
     ch = H * scale + label_h + pad
