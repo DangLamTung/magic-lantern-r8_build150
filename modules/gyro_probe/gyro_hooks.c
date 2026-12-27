@@ -80,6 +80,11 @@ volatile uint32_t gp_sync_overruns;
 volatile uint32_t gp_sync_imu_last_timer;
 volatile uint32_t gp_sync_imu_us_acc;
 volatile uint32_t gp_sync_clock_seq;
+volatile int gp_raw_on;
+volatile uint32_t gp_raw_imu_cap;
+struct gyro_raw_vd *gp_raw_vd;
+volatile uint32_t gp_raw_vd_n;
+uint32_t gp_raw_vd_cap;
 static struct imu_sample gp_sync_prev;
 int gp_sync_have_prev;
 
@@ -410,6 +415,23 @@ static int FAST sensor_spy(void *self, void *x, uint32_t input, void *z, void *t
     uint32_t old = sensor_obj ? (uint32_t)*(volatile uint32_t *)((uint8_t *)sensor_obj + 0x1c) : 0;
     int ret = sensor_orig ? sensor_orig(self, x, input, z, t) : 0;
 
+    if (gp_sync_active && gp_raw_on && gp_sensor_installed && self == (void *)sensor_obj && old == 5)
+    {
+        uint32_t n = gp_raw_vd_n;
+        if (input == 9 && n < gp_raw_vd_cap)
+        {
+            gp_raw_vd[n].t_us = gp_sync_now_us(tv);
+            gp_raw_vd[n].done_us = 0;
+            GP_DMB();
+            gp_raw_vd_n = n + 1u;
+        }
+        else if (input == 10 && n && !gp_raw_vd[n - 1u].done_us)
+        {
+            gp_raw_vd[n - 1u].done_us = gp_sync_now_us(tv);
+        }
+        return ret;
+    }
+
     if (gp_sync_active && gp_sensor_installed && gp_sync_sens && self == (void *)sensor_obj && old == 5 &&
         (input == 9 || input == 10 || input == 13 || input == 14))
     {
@@ -477,7 +499,7 @@ unsigned int gp_sync_vsync_cbr(unsigned int ctx)
  * timestamp error is within one sample period). */
 int gp_sync_period_us(void)
 {
-    int period = gp_sync_us;
+    int period = gp_raw_on ? RAW_IMU_PERIOD_US : gp_sync_us;
     if (period < 50) period = 50;
     if (period > 1000) period = 1000;
     return period;
@@ -502,6 +524,8 @@ void FAST gp_sync_imu_cbr(int last_expiry, void *unused)
     GP_DMB();
     gp_sync_clock_seq++;
 
+    if (gp_raw_on && gp_sync_imu_n >= gp_raw_imu_cap) return;
+
     struct imu_sample cur;
     gp_read_imu(&cur);
     if (!gp_sync_have_prev ||
@@ -514,9 +538,9 @@ void FAST gp_sync_imu_cbr(int last_expiry, void *unused)
         p->ax = cur.ax; p->ay = cur.ay; p->az = cur.az;
         p->gp = cur.gp; p->gy = cur.gy; p->gr = cur.gr;
         idx++;
-        if (idx >= SYNC_IMU_MAX) idx = 0;
+        if (idx >= SYNC_IMU_MAX && !gp_raw_on) idx = 0;
         gp_sync_imu_head = idx;
-        if (gp_sync_imu_n < SYNC_IMU_MAX) gp_sync_imu_n++;
+        if (gp_sync_imu_n < SYNC_IMU_MAX || gp_raw_on) gp_sync_imu_n++;
         else gp_sync_imu_wrapped++;
         gp_sync_prev = cur;
         gp_sync_have_prev = 1;

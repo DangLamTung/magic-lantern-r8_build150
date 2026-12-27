@@ -16,6 +16,8 @@
  * exposure), MVI_xxxx.GCSV is written atomically next to the MP4 with t = 0 at frame 0.
  * Otherwise MVI_xxxx_RAW.GCSV and ML/LOGS/MVI_xxxx.SYNC are written with the reason.
  *
+ * RAW video (mlv_lite) has no MP4 and none of these hooks: see gyro_raw.c.
+ *
  * Two clocks: SENS/EIS/CALLER/MP4TC/MVRTC/IMU rows use sync_now_us() (seqlock-protected
  * IMU clock); VSYNC/REC rows use get_us_clock()-sync_t0.
  * Hooks and interrupts only read registers and write to RAM; files are written by tasks
@@ -68,10 +70,11 @@ extern WEAK_FUNC(ret_0) uint32_t task_create_own_stack(const char *name, uint32_
 CONFIG_INT("gyro_probe.sync_us", gp_sync_us, 500); /* HPTimer IMU sample period (us) */
 CONFIG_INT("gyro_probe.sync_sensor", gp_sync_sensor, 1); /* 1 = SensorDriverState spy (true HW readout events); 0 = skip */
 CONFIG_INT("gyro_probe.sync_eis", gp_sync_eis, 1);       /* 1 = capture EIS timer callbacks (EISSyncTimer0/1) */
-static CONFIG_INT("gyro_probe.auto_rec", gp_auto_rec, 0);       /* 1 = always armed in Movie LV; takes ~3.9 MB of shoot memory and the MMU pages of the hooks */
+CONFIG_INT("gyro_probe.auto_rec", gp_auto_rec, 0);       /* 1 = always armed in Movie LV; takes ~3.9 MB of shoot memory and the MMU pages of the hooks */
 static CONFIG_INT("gyro_probe.save_sync", gp_save_sync, 0);     /* 0 = write .SYNC only on RAW fallback; 1 = always */
 static CONFIG_INT("gyro_probe.anchor_shift", gp_anchor_shift, -1); /* frames added to MVRTC-derived vt0; -1 confirmed for Open Gate 25p */
 static CONFIG_INT("gyro_probe.exposure_us", gp_exposure_us, 0); /* 0 = MP4 EXIF; >0 = explicit exposure for tests (20000 = 1/50) */
+CONFIG_INT("gyro_probe.raw_shift", gp_raw_shift, 0);     /* RAW clips: frames added to the match, for tests */
 static CONFIG_INT("gyro_probe.bias_x", gyro_bias_x, 0);
 static CONFIG_INT("gyro_probe.bias_y", gyro_bias_y, 0);
 static CONFIG_INT("gyro_probe.bias_z", gyro_bias_z, 0);
@@ -100,6 +103,7 @@ static void gp_logf(const char *fmt, ...)
 
 
 #include "gyro_hooks.h"
+#include "gyro_raw.h"
 #include "mp4_meta.h"
 
 struct sync_rec {
@@ -711,6 +715,46 @@ static void gcs_wait_new_mp4(void)
     }
 }
 
+/* 1 kHz GCSV: evenly spaced rows, each the time-weighted average of the ring over (t-500, t+500].
+ * t=0 is start_us, the frame-0 anchor; frame = (t - start) / period.  Gyroflow ignores the extra
+ * frame column (8 columns; <10).  buf: 64 KB.  Returns the rows written, 0 on any failure. */
+uint32_t gp_write_rows(FILE *f, char *buf, uint32_t cap, uint32_t valid, uint32_t start_us,
+                       uint32_t end_us, uint32_t period_us)
+{
+    if (!gp_sync_imu || valid < 2u || !period_us) return 0;
+    char line[96];
+    size_t used = 0;
+    uint32_t written = 0;
+    struct gyro_cursor cursor;
+    gyro_cursor_init(&cursor, gp_sync_imu, cap, gp_sync_imu_head, gp_sync_imu_wrapped);
+    for (uint32_t out_t = start_us; out_t <= end_us; out_t += 1000u)
+    {
+        struct sync_imu avg;
+        if (!gyro_resample_window(gp_sync_imu, cap, gp_sync_imu_head, valid,
+                                  gp_sync_imu_wrapped, &cursor, out_t, &avg)) return 0;
+        int n = snprintf(line, sizeof(line), "%d,%d,%d,%d,%d,%d,%d,%d\n",
+                         (int)(out_t - start_us),
+                         (int)avg.gp - gyro_bias_x,
+                         (int)avg.gy - gyro_bias_y,
+                         (int)avg.gr - gyro_bias_z,
+                         (int)avg.ax,
+                         (int)avg.ay,
+                         (int)avg.az,
+                         (int)((out_t - start_us) / period_us));
+        if (n <= 0 || n >= (int)sizeof(line)) return 0;
+        if (used + (size_t)n > 65536u)
+        {
+            if (save_must_stop() || FIO_WriteFile(f, buf, used) != (int)used) return 0;
+            used = 0;
+        }
+        memcpy(buf + used, line, (size_t)n);
+        used += (size_t)n;
+        written++;
+    }
+    if (used && FIO_WriteFile(f, buf, used) != (int)used) return 0;
+    return written;
+}
+
 /* Returns rows written, 0 on any failure.  The file is built under ML/LOGS and
  * only renamed next to the MP4 when complete, so a failed write can never leave
  * a truncated MVI_xxxx.GCSV for Gyroflow to auto-load. */
@@ -725,7 +769,6 @@ static uint32_t gcs_write_synced(const char *base, const struct sync_anchor_info
     FILE *f = FIO_CreateFile(tmp);
     if (!f) return 0;
 
-    size_t used = 0;
     char line[512];
     uint32_t ro_ms = ai->readout_us / 1000u;
     uint32_t ro_frac = ai->readout_us % 1000u;
@@ -777,45 +820,10 @@ static uint32_t gcs_write_synced(const char *base, const struct sync_anchor_info
     int hlen = (int)strlen(line);
     int ok = FIO_WriteFile(f, line, hlen) == hlen;
 
-    /* 1 kHz GCSV: evenly spaced rows, each the time-weighted average of the
-     * ring over (t-500, t+500].  t=0 is the frame-0 anchor; frame = (t - anchor) / period.
-     * Gyroflow ignores the extra frame column (8 columns; <10). */
-    uint32_t written = 0;
     uint32_t valid = gp_sync_imu_wrapped ? SYNC_IMU_MAX : gp_sync_imu_n;
-    if (!gp_sync_imu || valid < 2u) { ok = 0; goto done; }
-    struct gyro_cursor cursor;
-    gyro_cursor_init(&cursor, gp_sync_imu, SYNC_IMU_MAX, gp_sync_imu_head, gp_sync_imu_wrapped);
-    for (uint32_t out_t = ai->anchor_us; ok; out_t += 1000u)
-    {
-        if (out_t > ai->clip_end_us) break;
-        struct sync_imu avg;
-        if (!gyro_resample_window(gp_sync_imu, SYNC_IMU_MAX, gp_sync_imu_head, valid,
-                                  gp_sync_imu_wrapped, &cursor, out_t, &avg))
-        {
-            ok = 0;
-            break;
-        }
-        int n = snprintf(line, sizeof(line), "%d,%d,%d,%d,%d,%d,%d,%d\n",
-                         (int)(out_t - ai->anchor_us),
-                         (int)avg.gp - gyro_bias_x,
-                         (int)avg.gy - gyro_bias_y,
-                         (int)avg.gr - gyro_bias_z,
-                         (int)avg.ax,
-                         (int)avg.ay,
-                         (int)avg.az,
-                         (int)((out_t - ai->anchor_us) / ai->frame_period_us));
-        if (n <= 0 || n >= (int)sizeof(line)) { ok = 0; break; }
-        if (used + (size_t)n > 65536u)
-        {
-            ok = !save_must_stop() && FIO_WriteFile(f, buf, used) == (int)used;
-            used = 0;
-        }
-        memcpy(buf + used, line, (size_t)n);
-        used += (size_t)n;
-        written++;
-    }
-done:
-    if (ok && used) ok = FIO_WriteFile(f, buf, used) == (int)used;
+    uint32_t written = ok ? gp_write_rows(f, buf, SYNC_IMU_MAX, valid, ai->anchor_us, ai->clip_end_us,
+                                          ai->frame_period_us) : 0;
+    if (!written) ok = 0;
     FIO_CloseFile(f);
     if (ok && written)
     {
@@ -876,6 +884,7 @@ static void sync_rec_task(void *arg)
 
 /* Guards sync_block: the auto task may free it while a manual log starts. */
 static struct semaphore *sync_lock;
+static volatile int sync_raw;       /* a RAW clip owns the sampler, see gyro_raw.c */
 static uint8_t *sync_block;
 
 /* Next part of sync_block, 8-byte aligned. With base = NULL it only counts. */
@@ -930,21 +939,9 @@ static void sync_free(void)
     gp_sync_mp4tc_n = gp_sync_mp4tc_lost = gp_sync_mvrtc_n = 0;
 }
 
-/* Arm RAM ring buffers and HPTimer sampler. ZERO FIO. */
-static int gyro_arm(int is_auto)
+/* Empty the rings and start the sensor spy and the sampler. */
+static int sampler_start(int is_auto)
 {
-    if (gp_sync_active) return 0;
-    if (!sync_alloc())
-    {
-        if (!is_auto) NotifyBox(3000, "gyroprb: sync alloc failed");
-        return 0;
-    }
-
-    /* Install ROM/MMU hooks lazily here (idempotent) instead of MODULE_INIT:
-     * on R8, LiveView is already streaming (lv == 1) when module_task runs. */
-    gp_eis_hook_install();
-    gp_mp4tc_hook_install();
-
     gp_sync_imu_n = gp_sync_vsync_n = sync_rec_n = gp_sync_imu_wrapped = gp_sync_overruns = 0;
     gp_sync_imu_head = 0;
     gp_sync_imu_lost = 0;
@@ -980,6 +977,23 @@ static int gyro_arm(int is_auto)
         return 0;
     }
     return 1;
+}
+
+/* Arm RAM ring buffers and HPTimer sampler. ZERO FIO. */
+static int gyro_arm(int is_auto)
+{
+    if (gp_sync_active) return 0;
+    if (!sync_alloc())
+    {
+        if (!is_auto) NotifyBox(3000, "gyroprb: sync alloc failed");
+        return 0;
+    }
+
+    /* Install ROM/MMU hooks lazily here (idempotent) instead of MODULE_INIT:
+     * on R8, LiveView is already streaming (lv == 1) when module_task runs. */
+    gp_eis_hook_install();
+    gp_mp4tc_hook_install();
+    return sampler_start(is_auto);
 }
 
 /* Stop sampling and restore SensorDriverState pointer. ZERO FIO. */
@@ -1229,6 +1243,7 @@ static volatile int auto_in_rec;    /* the auto log has a clip that is not saved
  * log, and saving writes to the card), and not before the auto log has saved the last clip. */
 static int gyro_busy(void)
 {
+    if (sync_raw) { NotifyBox(2500, "Stop RAW recording first"); return 1; }
     if (canon_is_recording()) { NotifyBox(2500, "Stop REC first"); return 1; }
     for (int w = 0; w < 100 && (auto_in_rec || auto_saving); w++) msleep(50);
     if (auto_in_rec || auto_saving) { NotifyBox(2500, "Busy saving previous clip"); return 1; }
@@ -1244,10 +1259,10 @@ static void gyro_sync_start(void *priv, int delta)
     /* Claim manual ownership BEFORE disarming so auto_rec_task cannot re-arm in between. */
     take_semaphore(sync_lock, 0);
     sync_manual = 1;
-    if (gp_sync_active) gyro_disarm();
+    if (gp_sync_active && !sync_raw) gyro_disarm();
     gcs_mp4_before[0] = 0;
     (void)gcs_find_latest_mp4(gcs_mp4_before, sizeof(gcs_mp4_before));
-    int armed = gyro_arm(0);
+    int armed = sync_raw ? 0 : gyro_arm(0);
     if (!armed) sync_manual = 0;
     give_semaphore(sync_lock);
     if (!armed) return;
@@ -1282,19 +1297,88 @@ static void gyro_sync_stop(void *priv, int delta)
     give_semaphore(sync_lock);
 }
 
-/* auto_rec_task: free the buffers unless a manual log owns them. */
+/* auto_rec_task: stop, and free the buffers, unless a manual log or a RAW clip owns the sampler. */
 static void auto_release(void)
 {
     take_semaphore(sync_lock, 0);
-    if (!sync_manual && !gp_sync_active) sync_free();
+    if (!sync_manual && !sync_raw)
+    {
+        if (gp_sync_active) gyro_disarm();
+        sync_free();
+    }
     give_semaphore(sync_lock);
+}
+
+/* For gyro_raw.c. The rings belong to the caller, so nothing is allocated and no hooks are needed.
+ * Returns 0, or who has the sampler. */
+const char *gp_raw_begin(void)
+{
+    const char *why = 0;
+    take_semaphore(sync_lock, 0);
+    if (sync_manual || cal_busy) why = "manual log or calibration running";
+    else if (auto_in_rec || auto_saving) why = "the last clip is being saved";
+    else
+    {
+        if (gp_sync_active) gyro_disarm();
+        sync_free();
+        sync_raw = 1;
+    }
+    give_semaphore(sync_lock);
+    return why;
+}
+
+int gp_raw_sample(struct sync_imu *ring, uint32_t cap)
+{
+    save_is_auto = 0;
+    save_aborted = 0;
+    gp_sync_imu = ring;
+    gp_raw_imu_cap = cap;
+    gp_raw_on = 1;
+    GP_DMB();
+    if (!sampler_start(1)) return 0;
+    if (!sync_spy_ok) return 0;
+    gate_track_clip();
+    return 1;
+}
+
+void gp_raw_sample_stop(void)
+{
+    if (gp_sync_active) gate_track_clip();
+    gyro_disarm();
+}
+
+void gp_raw_end(void)
+{
+    gyro_disarm();
+    gp_raw_on = 0;
+    gp_sync_imu = NULL;
+    gp_sync_imu_head = gp_sync_imu_n = 0;
+    GP_DMB();
+    sync_raw = 0;
+}
+
+/* Exposure of the whole clip. why is set if it is not certain. */
+uint32_t gp_clip_exposure_us(char *why, size_t cap)
+{
+    int fixed = mode_n && mode_min == mode_max && (mode_min == 3 || mode_min == 1);    /* M, Tv */
+    uint32_t us = shauto_n && shauto_min ? shutter_prop_us(shauto_min) : 0;
+    why[0] = 0;
+    if (gp_exposure_us) return (uint32_t)gp_exposure_us;
+    if (!us && shut_n) us = shutter_prop_us(shut_min);
+    if (!us)
+        snprintf(why, cap, "shutter unknown");
+    else if (!fixed)
+        snprintf(why, cap, "shooting mode %d, need M or Tv", mode_max);
+    else if (shut_min != shut_max || shauto_min != shauto_max)
+        snprintf(why, cap, "shutter changed in the clip");
+    return us;
 }
 
 static int auto_arm(void)
 {
     int ok = 1;
     take_semaphore(sync_lock, 0);
-    if (!sync_manual) ok = gyro_arm(1);
+    if (!sync_manual && !sync_raw) ok = gyro_arm(1);
     give_semaphore(sync_lock);
     return ok;
 }
@@ -1321,6 +1405,14 @@ static void auto_rec_task(void *arg)
     auto_running = 1;
     while (!auto_stop)
     {
+        if (sync_raw)
+        {
+            if (gp_sync_active) gate_track_clip();
+            lv_stable = 0;
+            msleep(100);
+            continue;
+        }
+
         if (sync_manual || cal_busy)
         {
             if (auto_in_rec)
@@ -1342,7 +1434,6 @@ static void auto_rec_task(void *arg)
             if (!gp_auto_rec || !lv || !is_movie_mode() || raw_video_is_on())
             {
                 if (sync_manual) continue;
-                if (gp_sync_active) gyro_disarm();
                 auto_release();
                 lv_stable = 0;
                 msleep(100);
@@ -1576,7 +1667,7 @@ static struct menu_entry gyro_menu[] = {
         .priv = &gp_auto_rec,
         .max = 1,
         .choices = CHOICES("OFF", "ON"),
-        .help = "Arm gyro ring in Movie LV (0 FIO while REC) and auto-save .GCSV after stop.",
+        .help = "Log while recording, save .GCSV after stop. Also for RAW video (MLV, CRM).",
     },
     {
         .name = "Save .SYNC debug log",
@@ -1625,6 +1716,7 @@ static unsigned int gyro_deinit(void)
     auto_stop = 1;
     sync_stop = 1;
     gyro_disarm();
+    if (sync_raw) gp_raw_end();
     for (int i = 0; i < 60 && auto_running; i++) msleep(50);
     for (int i = 0; i < 60 && sync_task_id && !sync_done; i++) msleep(50);
     gp_hooks_uninstall();
@@ -1650,6 +1742,7 @@ MODULE_CONFIGS_START()
     MODULE_CONFIG(gp_save_sync)
     MODULE_CONFIG(gp_anchor_shift)
     MODULE_CONFIG(gp_exposure_us)
+    MODULE_CONFIG(gp_raw_shift)
     MODULE_CONFIG(gyro_bias_x)
     MODULE_CONFIG(gyro_bias_y)
     MODULE_CONFIG(gyro_bias_z)

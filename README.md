@@ -231,6 +231,7 @@ Clip data (`ffprobe`, hashes) for stock 4K50 10-bit, Open Gate 10-bit 50p and th
 | 24/30/50/60p, anything else | `MVI_xxxx_RAW.GCSV` | **No** |
 
 - **With Open Gate**: from the logs of two real clips (`MVI_7799` 8-bit, `MVI_7839` 10-bit) the module code makes an aligned file. In Gyroflow's own core, `MVI_7839` goes from 5.5 px of shake to 0.5 px (at 960 px width). The camera itself has not written such a file yet.
+- **RAW video**: MLV and CRM clips get a gyro file too, aligned for 1:1 CRX/CRM sizes such as 6016×3400. Checked on a computer, not yet on the camera ([details](docs/GYRO.md#raw-video-mlv-and-crm)).
 - **Use**: `Gyro log: start`, REC, stop REC, `Gyro log: stop (save GCSV)`. Keep it under about 60 s and record one clip per log.
 - Do not load `eislog.mo` together with `gyroprb.mo`.
 

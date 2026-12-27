@@ -21,6 +21,7 @@
 #define MEMIARB_PID_TABLE   0x6288
 #endif
 #include "ibus.h"
+#include "../../r8_common/r8_gyro_raw.h"
 
 /* In the R8 core. The headers declare them only for the R8, which modules can't know. */
 extern WEAK_FUNC(ret_0) int mmu_reserve_pages_for_patches(const struct patch *patches, uint32_t count);
@@ -184,6 +185,7 @@ static void job_address_hook(void *job, uint32_t *out)
     else if (!f4k_ready()) { give = 0; not_ready++; }
 
     int buffer = f4k_sync_next(&frame, give);
+    gyro_raw_event(frame.frames);
     if (buffer >= 0)
     {
         out[0] = (uint32_t) buffer_ibus[buffer];

@@ -25,6 +25,7 @@
 #include "../../r8_common/r8_mem.h"
 #include "../../r8_common/r8_strbuf.h"
 #include "../../r8_common/r8_fio.h"
+#include "../../r8_common/r8_gyro_raw.h"
 #include "../mlv_rec/mlv.h"
 #include "../mlv_rec/mlv_rec_interface.h"
 
@@ -174,6 +175,8 @@ char *get_next_raw_movie_file_name(void);
 void init_mlv_chunk_headers(struct raw_info *raw_info);
 void process_frame(int next_fullsize_buffer_pos);
 void shrink_slot(int slot_index, int new_frame_size);
+int32_t mlv_rec_get_free_slot(void);
+void mlv_rec_release_slot(int32_t slot, uint32_t write);
 void frame_fake_edmac_check(int slot_index);
 void f4k_frame_ready(int buffer);
 
@@ -215,5 +218,9 @@ void audio_start(void);
 int crm_audio_write(FILE **pf, int *more, int which);
 int audio_write(FILE **pf, int *more, int end);
 void audio_finish(FILE **pf);
+
+/* mlv_r8_gyro.c */
+void gyro_clip_start(void);
+void gyro_clip_finish(void);
 
 #endif

@@ -34,8 +34,7 @@ Not verified: an aligned Open Gate file written by the camera itself.
 ## How to record
 
 Switch **Auto log on REC** to ON first (it is OFF by default; the setting is saved). It takes about
-3.9 MB of memory while the camera is in Movie LiveView. While RAW video is on, the auto log is off: RAW
-clips have no gyro file.
+3.9 MB of memory while the camera is in Movie LiveView. It also covers RAW video, see below.
 
 1. Set *Movie Digital IS* to OFF. Use M (or Tv) and a fixed shutter; 25p if you want the aligned file.
 2. Stay in Movie LiveView for ~1 s so the RAM ring buffers arm (zero SD card writes in standby or REC).
@@ -55,6 +54,36 @@ Do not load `eislog.mo` together with `gyroprb.mo`: both hook the same Canon tim
 
 *Note:* The always-armed Auto-REC lifecycle, 90 s RAM ring buffers, seqlock clock read and active
 DCIM folder lookup are verified with host unit tests (ASan/UBSan) and ARM build, not yet run on the camera.
+
+## RAW video (MLV and CRM)
+
+With **Auto log on REC** ON, `mlv_lite` clips get a gyro file with the name of the clip, for example `M27-2330.GCSV`
+next to `M27-2330.CRM`. A clip that continues in a second .CRM file gets one gyro file for each. The code was checked
+on a computer only; **it has not run on the camera yet [U]**.
+
+- Memory: 4 MB of the frame memory, only while a clip records. That is enough for 4 minutes at 1 kHz; a longer clip
+  keeps its first 4 minutes. Pre-record, Rec trigger and the H.264 proxy have no gyro log.
+- The file is written after the clip is closed, about one second for a minute of video [I].
+- `M27-2330.GCSV`: every check passed. `M27-2330_RAW.GCSV`: evenly spaced too, but the start is a guess; the reason is
+  on the LCD, in the `sync` line of the file and in `ML/LOGS/<clip>.LOG`.
+
+How the first frame is found: the RAW DMA interrupt marks the moment a sensor frame is complete in memory. The frame is
+the one whose readout (sensor event 5,9) started last before that and could be complete by then [I]. From there it is
+the same calculation as for 4K25 MP4, because RAW taps the same 1:1 readout before it is scaled: middle row half of the
+timer gap after the event, minus half of the exposure, moved for a crop that is not centred. Readout: 16 ms for 3388
+rows, measured in the picture of 4K25 clips; less for a smaller crop.
+
+| Source | Aligned? |
+|---|---|
+| CRX and CRM in 1:1 sizes, such as 6016x3400, 24/25/30p | Yes, if the checks pass; to be confirmed with a clip |
+| 4K full width (4016x2256) | No: Canon announces a frame some frames before it is in memory, and how many was not measured |
+| Uncompressed MLV | No: ML's software vsync has no fixed relation to the sensor |
+
+Checks: M or Tv with a fixed shutter, one sensor event for each RAW frame, constant delay between the two, sensor timer
+gap of about 14 ms, gyro samples over the whole clip. `ML/LOGS/<clip>.SYNC` has all sensor and RAW events.
+`gyro_probe.raw_shift` in `ML/SETTINGS/gyroprb.cfg` moves the match by whole frames, if a clip shows that it is needed.
+
+Gyroflow doesn't open MLV or CRM: export the clip with its own frame rate and without cuts, then load the gyro file.
 
 ## Conditions for the aligned file
 
