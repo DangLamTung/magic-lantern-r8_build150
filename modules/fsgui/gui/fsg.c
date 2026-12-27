@@ -799,8 +799,12 @@ void fsg_draw_shelf(const fsg_shelf_t *s)
     }
 
     /* Stock name straight onto the panel colour: no band behind the text */
-    fsg_text(lx, py + 30, FSG_T_LARGE, brand_c, FSG_PANEL, "%s",
-             s->stock.name ? s->stock.name : "-");
+    {
+      const char *nm = s->stock.name ? s->stock.name : "-";
+      int n = (int)strlen(nm);
+      fsg_text(lx, py + 30, n <= 18 ? FSG_T_LARGE : n <= 24 ? FSG_T_MED : FSG_T_SMALL,
+               brand_c, FSG_PANEL, "%s", nm);
+    }
     {
       static const char *const bn[] = { NULL, "Kodak", "Fujifilm", "Ilford",
                                         "CineStill" };
@@ -872,8 +876,11 @@ void fsg_draw_shelf(const fsg_shelf_t *s)
     fsg_fill(mx, y, mw, 86, FSG_BG_DEEP);
     rect_outline(mx, y, mw, 86, FSG_LINE_DIM);
     fsg_text(mx + 8, y + 8, FSG_T_SMALL, FSG_AMBER, FSG_BG_DEEP, "RECIPE");
-    fsg_text(mx + 8, y + 26, FSG_T_SMALL, FSG_WHITE, FSG_BG_DEEP, "WB   %dK",
-             s->stock.kelvin);
+    if (s->stock.wb)
+        fsg_text(mx + 8, y + 26, FSG_T_SMALL, FSG_WHITE, FSG_BG_DEEP, "WB   %s", s->stock.wb);
+    else
+        fsg_text(mx + 8, y + 26, FSG_T_SMALL, FSG_WHITE, FSG_BG_DEEP, "WB   %dK",
+                 s->stock.kelvin);
     fsg_text(mx + 8, y + 44, FSG_T_SMALL, FSG_WHITE, FSG_BG_DEEP,
              "G/M  %s%d   SAT %s%d",
              s->stock.wbs_gm > 0 ? "+" : "", s->stock.wbs_gm,
@@ -882,11 +889,17 @@ void fsg_draw_shelf(const fsg_shelf_t *s)
              s->stock.soup ? s->stock.soup : "Standard C-41");
     y += 98;
 
-    /* Active status pill */
-    fsg_fill(mx, y, mw, 24, FSG_GREEN_DARK);
-    rect_outline(mx, y, mw, 24, FSG_GREEN);
-    fsg_text(mx + 10, y + 6, FSG_T_SMALL, FSG_WHITE, FSG_GREEN_DARK,
-             s->photo && s->photo[0] ? "SET = DEVELOP" : "ACTIVE LOOK");
+    /* Status pill: green only on the film that is in the camera */
+    if ((s->photo && s->photo[0]) || s->sel == s->active) {
+      fsg_fill(mx, y, mw, 24, FSG_GREEN_DARK);
+      rect_outline(mx, y, mw, 24, FSG_GREEN);
+      fsg_text(mx + 10, y + 6, FSG_T_SMALL, FSG_WHITE, FSG_GREEN_DARK,
+               s->photo && s->photo[0] ? "SET = DEVELOP" : "ACTIVE LOOK");
+    } else {
+      fsg_fill(mx, y, mw, 24, FSG_BG_DEEP);
+      rect_outline(mx, y, mw, 24, FSG_GREY);
+      fsg_text(mx + 10, y + 6, FSG_T_SMALL, FSG_GREY, FSG_BG_DEEP, "SET = APPLY");
+    }
   }
 
   /* ---- Right Column: label + vector scope ------------------------------- */
