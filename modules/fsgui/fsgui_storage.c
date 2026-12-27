@@ -666,6 +666,7 @@ int fsgui_film_off(void)
     int style = 0;
 
     if (RECORDING) return -30;
+    if (!fsg_active_name[0]) fsgui_cfg_load();  /* the menu can be faster than the boot */
     if (fsgui_read_prop(FSGUI_STYLE_PROP, &style) != 0) style = FSGUI_FILM_STYLE;
     if (style == FSGUI_FILM_STYLE)
     {
