@@ -225,7 +225,7 @@ int fsg_file_seek(void *h, int off);
 void fsg_file_close(void *h);
 
 /* ---- model ------------------------------------------------------------ */
-#define FSG_MAX_LABELS 48
+#define FSG_MAX_LABELS 80
 #define FSG_RING_MIN   10   /* from this many films on, the strip is drawn as a ring */
 
 /* What the drawer needs to know about a stock to give it a look of its own. */
@@ -247,6 +247,7 @@ typedef struct {
   const char *code;    /* "P400", printed on the canister label */
   int iso;
   int kelvin;          /* recipe white balance, shown as "WB 5200K" */
+  const char *wb;      /* shown in place of kelvin, NULL = kelvin */
   int wbs_gm;          /* green / magenta shift, shown as "G/M +1" */
   int saturation;      /* -3..+3, shown as "SAT +1" */
   int palette[FSG_NSLOT];   /* the film's own colours, see fsg_pal() */
@@ -271,6 +272,7 @@ typedef struct {
   signed char art[FSG_MAX_LABELS];
   int count;
   int sel;
+  int active;          /* the film in the camera, -1 = none applied yet */
   /* Animation. `scroll` is the strip position in 1/256 frame units and is
    * eased by the caller; `tick` is milliseconds for pulses and perforations. */
   int scroll;

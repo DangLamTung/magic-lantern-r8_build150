@@ -180,7 +180,9 @@ static int blob_ok(const uint8_t *blob)
         if (cwb >= 512) cwb -= 1024;
         if (crb >= 512) crb -= 1024;
         if (crw >= 512) crw -= 1024;
-        if (!(yb > 60 || yw < 850 || cwb < -80 || cwb > 80 || crw < -80 || crw > 80))
+        /* Wide limits: a faded look lifts black and dims white, a warm one tints it.
+         * This only has to catch a table that is not a picture at all. */
+        if (!(yb > 400 || yw < 500 || yw <= yb || cwb < -250 || cwb > 250 || crw < -250 || crw > 250))
             ok = 1;
     }
     free(t1);

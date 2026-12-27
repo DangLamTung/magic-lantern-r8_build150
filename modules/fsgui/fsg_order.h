@@ -106,4 +106,23 @@ static inline int fsg_group_step(const unsigned char *grp, int count, int cur, i
     return i;
 }
 
+/* `step` cards on from `cur` on a ring of n cards. */
+static inline int fsg_ring_step(int cur, int step, int n)
+{
+    if (n <= 0) return 0;
+    cur = (cur + step) % n;
+    return (cur < 0) ? cur + n : cur;
+}
+
+/* The place on the ring that is the same card as `pos` but nearest to `target`
+ * (both in 1/65536 card), so that the strip takes the short way round. */
+static inline int fsg_ring_near(int pos, int target, int n)
+{
+    int ring = n * 65536;
+    if (n <= 0) return target;
+    while (pos - target > ring / 2) pos -= ring;
+    while (target - pos > ring / 2) pos += ring;
+    return pos;
+}
+
 #endif /* FSG_ORDER_H */
