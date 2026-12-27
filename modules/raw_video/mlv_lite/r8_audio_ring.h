@@ -195,6 +195,19 @@ static void aud_look(struct aud_ring *r, const uint8_t *p, uint32_t size)
     r->rough_be += be_sum;
 }
 
+/* Canon's samples are big-endian (measured on the first two clips with sound), MLV and
+ * the rest of this module use little-endian. */
+static void aud_copy_samples(uint8_t *out, const uint8_t *in, uint32_t size)
+{
+    uint32_t *o = (uint32_t *) out;
+    const uint32_t *w = (const uint32_t *) in;
+    for (uint32_t i = 0; i < size / AUD_FRAME; i++)
+    {
+        uint32_t v = w[i];
+        o[i] = (v & 0x00FF00FF) << 8 | (v >> 8 & 0x00FF00FF);
+    }
+}
+
 /* Copy from the oldest chunk into the block, as much as fits. */
 static void aud_copy(struct aud_ring *r, uint8_t *out,
                      const uint8_t *(*map)(uint32_t), uint32_t (*now)(void))
@@ -227,7 +240,7 @@ static void aud_copy(struct aud_ring *r, uint8_t *out,
             }
             else
             {
-                memcpy(out + done, map(c.addr[i] + skip), n);
+                aud_copy_samples(out + done, map(c.addr[i] + skip), n);
                 real += n;
             }
             done += n;

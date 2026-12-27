@@ -181,6 +181,13 @@ static void crx_count_frame(int size, int copy_start_ms)
     measured_compression_ratio = MAX(1, (size/128) * 100 / (frame_size_uncompressed/128));
 }
 
+static void crx_too_large(int size, int limit)
+{
+    snprintf(crx_error_text, sizeof(crx_error_text), "frame too large, %d of %d KB", size / 1024, limit / 1024);
+    crx_error = crx_error_text;
+    crx_stat.too_big++;
+}
+
 /* The rest of crx_compress_frame for .CRM: the slot gets the frame as it is in the file,
  * see crm_rec.h. The chunks follow each other without padding; they are multiples of 8
  * bytes, and so are all addresses. */
@@ -199,8 +206,7 @@ static int crm_store_frame(int slot_index, const struct craw_crx_frame *f, int l
     }
     if (end > limit)
     {
-        crx_error = "frame too large";
-        crx_stat.too_big++;
+        crx_too_large(end, limit);
         return CRAW_CRX_BAD_FRAME;
     }
 
@@ -299,8 +305,7 @@ int crx_compress_frame(int slot_index, void * fullsize_buffer, int timeout_ms)
     if (end > limit)
     {
         craw_crx_release();
-        crx_error = "frame too large";
-        crx_stat.too_big++;
+        crx_too_large(end, limit);
         return CRAW_CRX_BAD_FRAME;
     }
 
@@ -745,6 +750,13 @@ int crx_clip_start()
     crx_verify_all = crm_clip;
     slots[0].frame_number = 1;
     int size = crx_compress_frame(0, first, 5000);
+    /* Too large, although slots hold 85% of an uncompressed frame: seen once, a minute after
+     * a failed try to start Open Gate. Perhaps the buffer held no picture yet. */
+    for (int i = 0; size == CRAW_CRX_BAD_FRAME && crx_stat.too_big > i && i < 3 && !full_4k; i++)
+    {
+        wait_lv_frames(2);
+        size = crx_compress_frame(0, first, 5000);
+    }
     if (crm_clip && size == CRAW_CRX_BAD_FRAME && !slots[0].dram_ch &&
         crx_stat.copy_failed[0] + crx_stat.copy_failed[1])
     {
