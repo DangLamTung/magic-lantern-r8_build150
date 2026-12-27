@@ -110,11 +110,65 @@ Screenshots (QEMU emulator, 720×480):
 - **`tools/shelf_art/`** (companion tree): label art, `film_data.json`, `make_shelf_dat.py`
   and the QEMU shelf screenshots used above.
 
-## 5. SD layout for film simulation
+## 5. `.cube` LUTs and Lightroom presets (module `looks`)
+
+Copy `.cube` or Lightroom / Camera Raw `.xmp` files to `ML/LOOKS/` or to a folder in it (one
+level, 80 files each), turn on the module `looks` next to `fsgui`, and choose one in
+`Film ▸ Preset Looks`. The first SET turns the file into a film
+(`ML/LOOKS/CACHE/<number>.BIN` + `.TXT`, a few seconds) and applies it; later the film is
+used straight away, until the source file changes. At least one normal film must be in
+`ML/FILM/`, because the conversion copies Canon's tone block from it.
+
+Presets are not on the film shelf and not in the film bar. `Film ▸ No Film` brings back your own
+Picture Style and white balance after a preset too: `looks` gives its result to `fsgui`, the only
+module that writes User Def 1.
+
+| File | What is used |
+|---|---|
+| `.cube` | 3D up to 129³ or 1D up to 65536, `DOMAIN_*` and `LUT_3D_INPUT_RANGE`. It must be a look for a finished picture (sRGB / Rec.709). A LUT made for Log video, or from one Log to another, is refused; those belong in `ML/LUT/`, see [REALTIME_LUT_CLOG2.md](REALTIME_LUT_CLOG2.md). |
+| `.xmp` profile (a "look") | its RGB table up to 64³ (all five colour spaces and gammas of the DNG SDK) or its older hue / saturation / value table, and its own sliders and curves. A look made for a linear profile gets the camera's contrast taken out first. |
+| `.xmp` preset | Exposure, Contrast, Highlights, Shadows, Whites, Blacks, parametric and point curves (RGB, R, G, B), Vibrance, Saturation, colour mixer, B&W mix, colour grading / split toning, calibration, a custom Kelvin white balance, and a profile stored in the file with its Amount (0 – 200 %). |
+| `.xmp` preset of Lightroom 3 or older | Exposure, Brightness, Contrast, Blacks, Fill Light and Recovery are converted to today's sliders. |
+
+Everything is applied in Camera Raw's order: calibration, tone, saturation, older look table,
+curves, colour mixer, RGB table, colour grading.
+
+A message names what had to be left out: Clarity, Texture, Dehaze, grain, vignette, masks,
+Point Color, Auto Tone, the WB tint, and a profile that the preset only refers to by name.
+A preset with nothing but such settings is refused.
+
+How close a preset comes to Lightroom, tested on a computer with the colour chart and the
+Camera Raw 18.7 renders that the [RAWmakase](https://github.com/pch/rawmakase) project
+published (mean ΔE2000 after the 17³ LUT; above 2 is visible side by side):
+
+| | mean ΔE2000 |
+|---|---|
+| Profile tables | 0.1 – 0.7 |
+| Profile Amount 50 – 200 %, profile together with sliders | 0.2 – 2.7 |
+| Older look tables | 1.5 – 1.6 |
+| Exposure, Contrast, Whites, Blacks | 0.3 – 2.1 |
+| Curves, parametric curve | 0.2 – 1.5 (up to 2.7 with Refine Saturation 0) |
+| Colour mixer, Saturation, colour grading | 0.2 – 2.4 |
+| Vibrance, B&W mix, calibration | 0.6 – 3.7 |
+| Highlights, Shadows | 1.4 – 5.4 |
+
+The slider tables were made from these same renders, so this shows how well a small model
+holds them, not a test on new photos. Highlights and Shadows look at the whole photo in
+Lightroom and can only be an average in a LUT; strong Whites on top of a darker Exposure do
+that too and miss by more (4.7 – 14). The numbers are for Lightroom's own starting picture;
+Canon's Standard picture is a little different, so expect the look, not a pixel match.
+The conversion of the Lightroom 3 and older sliders follows RAWmakase's rules and was not
+compared with Lightroom. Checked in QEMU, not yet on a camera.
+
+Test: `tools/host_tests/test_looks.c`.
+
+## 6. SD layout for film simulation
 
 ```
 ML/FILM/<NAME>.BIN          83,036-byte film recipe (required)
 ML/FILM/<NAME>.REC          optional sidecar: NAME, BRAND, WB_MODE, WB_K, WB_BA, WB_GM, ASPECT, GROUP
+ML/LOOKS/                   .cube LUTs and Lightroom .xmp presets, also in folders (section 5)
+ML/LOOKS/CACHE/             the films made of them, safe to delete
 ML/FILM/<NAME>.fs           Colour Creator recipe (12-wedge look)
 ML/FILM/BAKED.BIN / .REC    output of "Bake wheel -> BAKED.BIN"
 ML/FILMSIM/SHELF.DAT        shelf art (ColorChecker output, scope, labels) — optional art
@@ -128,7 +182,7 @@ None of the film `.BIN`/`.REC`/labels are bundled in this repository (third-part
 the user's choice). Regenerate `SHELF.DAT` with the companion `tools/shelf_art/make_shelf_dat.py`;
 `r8_film_loader.py` in the companion tree can detect/convert/sync film packs onto the card.
 
-## 6. Limits / notes
+## 7. Limits / notes
 
 - **RAW is not affected by Picture Styles**: film recipes change JPEG / LiveView / non-log
   video; `.CR3`, `.MLV` and C-RAW stay linear. For a RAW look use `tools/lut/post/*.cube`

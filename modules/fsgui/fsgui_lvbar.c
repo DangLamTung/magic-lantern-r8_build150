@@ -897,6 +897,8 @@ static void lv_draw_bar(void)
         while (b < fsg_shelf.count - 1 && fsg_group[b + 1] == fsg_group[sel]) b++;
         snprintf(ctr, sizeof(ctr), "%s  %d/%d", fsg_group_names[fsg_group[sel]], sel - a + 1, b - a + 1);
     }
+    else if (fsg_active_idx < 0 && fsg_active_name[0])
+        snprintf(ctr, sizeof(ctr), "now: %s", fsg_active_name);     /* from the module "looks" */
     hint = (fsg_lv_tab == 1) ? "Arrows: Shift  Dial: Kelvin  PLAY: Save  INFO: Film  MENU: Close"
                              : "L/R: Film  UP/DOWN: Group  INFO: WB  MENU: Close";
     if (fsg_lv_odd_key >= 0)
