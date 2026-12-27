@@ -95,6 +95,7 @@ static const struct og_cmos_cell og_r8_cmos_cells[9] = {
 static uint32_t og_sblob_cmos;
 static uint32_t og_sblob_digic;
 static uint32_t og_sblob_digic_orig[7];
+static uint32_t og_sblob_digic_new[7];
 
 int ogate_ram_ptr_ok(uint32_t v) {
   uint32_t p = v & ~0x40000000u;
@@ -110,24 +111,26 @@ int ogate_safe_point(void) {
   return !RECORDING && !(is_movie_mode() && lv);
 }
 
+/* Only while Canon still uses the tables we wrote to: after they moved, the
+ * old memory may belong to something else. */
 void ogate_restore_blobs_ram(void) {
-  int i;
-  if (ogate_ram_ptr_ok(og_sblob_digic)) {
-    for (i = 0; i < 7; i++) {
-      uint32_t da = og_sblob_digic + og_r8_digic_cells[i].off + 4u;
-      *(volatile uint32_t *)(uintptr_t)da = og_sblob_digic_orig[i]
-                                                ? og_sblob_digic_orig[i]
-                                                : og_r8_digic_cells[i].stock;
-      ogate_clean_ram_u32(da);
-    }
+  int i, n = 0;
+  char b[64];
+  if (og_sblob_digic &&
+      og_sblob_digic == *(volatile uint32_t *)(uintptr_t)OG_R8_DIGIC_PTR) {
+    for (i = 0; i < 7; i++)
+      n += ogate_restore_ram_u32(og_sblob_digic + og_r8_digic_cells[i].off + 4u,
+                                 og_sblob_digic_new[i], og_sblob_digic_orig[i]);
   }
-  if (ogate_ram_ptr_ok(og_sblob_cmos)) {
-    for (i = 0; i < 9; i++) {
-      uint32_t ca = og_sblob_cmos + og_r8_cmos_cells[i].off;
-      *(volatile uint32_t *)(uintptr_t)ca = og_r8_cmos_cells[i].stock;
-      ogate_clean_ram_u32(ca);
-    }
+  if (og_sblob_cmos &&
+      og_sblob_cmos == *(volatile uint32_t *)(uintptr_t)OG_R8_CMOS_PTR) {
+    for (i = 0; i < 9; i++)
+      n += ogate_restore_ram_u32(og_sblob_cmos + og_r8_cmos_cells[i].off,
+                                 og_r8_cmos_cells[i].val,
+                                 og_r8_cmos_cells[i].stock);
   }
+  snprintf(b, sizeof(b), "revert sblob: %d of 16 words were still ours\n", n);
+  ogate_log(b);
 }
 
 /* Shared RAW-pipe prerequisite block (Direction A and legacy both use it).
@@ -333,6 +336,7 @@ void ogate_sensor_blob_apply(void *priv, int delta) {
 
   for (i = 0; i < 7; i++) {
     uint32_t da = dig + og_r8_digic_cells[i].off + 4u;
+    og_sblob_digic_new[i] = dig_new[i];
     *(volatile uint32_t *)(uintptr_t)da = dig_new[i];
     ogate_clean_ram_u32(da);
   }
@@ -1269,6 +1273,12 @@ static void ogate_timing_apply(void *priv, int delta) {
                  (unsigned)*(volatile uint32_t *)(uintptr_t)0xE138D9A0u,
                  (unsigned)*(volatile uint32_t *)(uintptr_t)0xE138DE28u);
         ogate_log(b);
+        if (hrc != E_PATCH_OK) {
+          /* row 6 on slot 0 with stock timing: Canon's INT-10h assert */
+          ogate_unpatch_addrs(og_timing_paddrs, og_timing_np);
+          og_timing_np = 0;
+          return;
+        }
       } else {
         /* Optional 4K60 timing experiment (sblob path). Rules, so a bad cfg
          * cannot brick the body (review OG1/OG2/OG3/OG6):

@@ -63,6 +63,7 @@ extern uint32_t og_enclive_addr[16];
 extern int og_enclive_applied;
 extern int og_enclive_n;
 extern uint32_t og_enclive_old[16];
+extern uint32_t og_enclive_new[16];
 extern int og_encpool_applied;
 extern int og_encpool_np;
 extern uint32_t og_encpool_paddrs[24];
@@ -79,6 +80,7 @@ extern uint32_t og_hivtbl_paddrs[4];
 extern int og_imgh_applied;
 extern int og_inh;
 extern uint32_t og_live_addr[8];
+extern uint32_t og_live_new[8];
 extern int og_live_applied;
 extern int og_live_armed;
 extern int og_live_n;
@@ -209,8 +211,14 @@ int ogate_refuse_recording(const char *what);
 void ogate_report(void *priv, int delta);
 #endif
 void ogate_restore_blobs_ram(void);
+int ogate_restore_ram_u32(uint32_t addr, uint32_t ours, uint32_t stock);
 void ogate_revert(void *priv, int delta);
 void ogate_revert_impl(int force_ram);
+int ogate_anything_applied(void);
+int ogate_is_active(void);
+extern int og_next_th;
+void ogate_apply_after_revert(int th, int hfr, int hfr10, int sblob);
+void ogate_run_deferred_revert(void);
 #ifdef OGATE_DIAG
 void ogate_run_boot_hooks(void);
 

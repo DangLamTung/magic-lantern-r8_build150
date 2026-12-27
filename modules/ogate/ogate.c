@@ -199,6 +199,18 @@ static unsigned int ogate_repatch_cbr(unsigned int ctx) {
        video_mode_fps > (og_allow_hfr ? 60 : 30))) {
     og_mode_changed = 1;
   }
+  /* The mode changed but LiveView kept running (Q menu): the patches stay until
+   * LiveView stops, so a clip made now would mix both modes. */
+  {
+    static int told;
+    if (!og_mode_changed)
+      told = 0;
+    else if (!told && !RECORDING && !ogate_safe_point()) {
+      told = 1;
+      ogate_log("mode changed in LiveView: waiting for a safe point\n");
+      NotifyBox(6000, "OG: video mode changed\nPress Canon MENU once before REC");
+    }
+  }
   if (og_mode_changed && ogate_safe_point()) {
     og_mode_changed = 0;
     og_armed_valid = 0;
@@ -235,10 +247,9 @@ static unsigned int ogate_repatch_cbr(unsigned int ctx) {
   }
   if (og_defer_revert && og_safe_ticks >= 2) {
     int ret_lv = og_auto_return_lv;
-    og_defer_revert = 0;
     og_auto_return_lv = 0;
     og_safe_ticks = 0;
-    ogate_revert_impl(1);
+    ogate_run_deferred_revert();
     if (ret_lv) {
       msleep(400);
       fake_simple_button(OG_BGMT_MENU);
@@ -416,17 +427,8 @@ static unsigned int ogate_deinit(void) {
    * power-off resets RAM/MMU). */
   if (RECORDING || (is_movie_mode() && lv))
     return 0;
-  if (og_applied || og_tbl_applied || og_pbidx_applied || og_enccls_applied ||
-      og_imgh_applied || og_senwin_applied || og_lvl_applied ||
-      og_scaler_applied || og_encsz_applied || og_live_applied ||
-      og_enclive_applied || og_orcap_applied || og_devpath_applied ||
-      og_orcactrl_applied || og_sblob_applied || og_ae_applied ||
-      og_postdev_applied || og_encpool_applied || og_canvas_applied ||
-      og_timing_applied || og_sapall_applied || og_hivtbl_applied ||
-      og_mvraw_applied || og_sapio_applied || og_obi_applied ||
-      og_shditg_applied || og_cshd_applied || og_mnav_applied ||
-      og_live_armed || og_sblob_pending || og_slot_pending || og_slot_applied ||
-      og_apply_pending || og_defer_revert || og_orcadisp_applied) {
+  if (ogate_anything_applied() || og_live_armed || og_sblob_pending ||
+      og_slot_pending || og_apply_pending || og_defer_revert) {
     ogate_revert_impl(1);
   }
   if (og_dev_copy) { free(og_dev_copy); og_dev_copy = NULL; }

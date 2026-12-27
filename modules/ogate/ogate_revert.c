@@ -459,54 +459,44 @@ void ogate_verify(void *priv, int delta) {
   NotifyBox(4000, "OG verify: %d/5 patched", patched);
 }
 
+/* Each entry is {region, offset, size, count}. Only while Canon still uses the
+ * map we changed, see ogate_restore_ram_u32(). */
 static void ogate_restore_mnav_ram(void) {
   int s;
-  if (ogate_ram_ptr_ok(og_mnav_obj)) {
+  if (og_mnav_obj &&
+      og_mnav_obj == *(volatile uint32_t *)(uintptr_t)OG_MNAV_PTR) {
     for (s = 0; s < 10; s++) {
       uint32_t e00 = og_mnav_obj + og_mnav_subs[s].ofs + 0x00u * 16u;
       uint32_t e01 = og_mnav_obj + og_mnav_subs[s].ofs + 0x01u * 16u;
       uint32_t e12 = og_mnav_obj + og_mnav_subs[s].ofs + 0x12u * 16u;
       if (og_mnav_kind[s] == 4u) {
-        *(volatile uint32_t *)(uintptr_t)(e00 + 8u) = OG_MNAV_E00_SZ_OLD;
-        ogate_clean_ram_u32(e00 + 8u);
-        *(volatile uint32_t *)(uintptr_t)(e00 + 12u) = OG_MNAV_E00_CNT_OLD;
-        ogate_clean_ram_u32(e00 + 12u);
-        *(volatile uint32_t *)(uintptr_t)(e01 + 0u) = 4u;
-        ogate_clean_ram_u32(e01 + 0u);
-        *(volatile uint32_t *)(uintptr_t)(e01 + 4u) = 0u;
-        ogate_clean_ram_u32(e01 + 4u);
-        *(volatile uint32_t *)(uintptr_t)(e01 + 8u) = OG_MNAV_E01_SZ_OLD;
-        ogate_clean_ram_u32(e01 + 8u);
-        *(volatile uint32_t *)(uintptr_t)(e01 + 12u) = OG_MNAV_E01_CNT_OLD;
-        ogate_clean_ram_u32(e01 + 12u);
-        *(volatile uint32_t *)(uintptr_t)(e12 + 0u) = 4u;
-        ogate_clean_ram_u32(e12 + 0u);
-        *(volatile uint32_t *)(uintptr_t)(e12 + 4u) = OG_MNAV_E12_OFS_OLD;
-        ogate_clean_ram_u32(e12 + 4u);
-        *(volatile uint32_t *)(uintptr_t)(e12 + 8u) = OG_MNAV_E12_SZ_OLD;
-        ogate_clean_ram_u32(e12 + 8u);
-        *(volatile uint32_t *)(uintptr_t)(e12 + 12u) = 2u;
-        ogate_clean_ram_u32(e12 + 12u);
+        ogate_restore_ram_u32(e00 + 8u, OG_MNAV_E00_SZ_NEW, OG_MNAV_E00_SZ_OLD);
+        ogate_restore_ram_u32(e00 + 12u, OG_MNAV_E00_CNT_NEW,
+                              OG_MNAV_E00_CNT_OLD);
+        ogate_restore_ram_u32(e01 + 0u, 3u, 4u);
+        ogate_restore_ram_u32(e01 + 4u, OG_MNAV_E01_R3_OFS, 0u);
+        ogate_restore_ram_u32(e01 + 8u, OG_MNAV_E01_SZ_NEW, OG_MNAV_E01_SZ_OLD);
+        ogate_restore_ram_u32(e01 + 12u, 3u, OG_MNAV_E01_CNT_OLD);
+        ogate_restore_ram_u32(e12 + 4u, OG_MNAV_E12_R4_OFS,
+                              OG_MNAV_E12_OFS_OLD);
+        ogate_restore_ram_u32(e12 + 8u, OG_MNAV_E12_SZ_NEW, OG_MNAV_E12_SZ_OLD);
+        ogate_restore_ram_u32(e12 + 12u, OG_MNAV_E12_R4_CNT, 2u);
       } else if (og_mnav_kind[s] == 1u) {
-        *(volatile uint32_t *)(uintptr_t)(e01 + 8u) = OG_MNAV_E01_SZ_OLD;
-        ogate_clean_ram_u32(e01 + 8u);
-        *(volatile uint32_t *)(uintptr_t)(e01 + 12u) = OG_MNAV_E01_CNT_OLD;
-        ogate_clean_ram_u32(e01 + 12u);
-        *(volatile uint32_t *)(uintptr_t)(e12 + 4u) = OG_MNAV_E12_OFS_OLD;
-        ogate_clean_ram_u32(e12 + 4u);
-        *(volatile uint32_t *)(uintptr_t)(e12 + 8u) = OG_MNAV_E12_SZ_OLD;
-        ogate_clean_ram_u32(e12 + 8u);
+        ogate_restore_ram_u32(e01 + 8u, OG_MNAV_E01_SZ_NEW, OG_MNAV_E01_SZ_OLD);
+        ogate_restore_ram_u32(e01 + 12u, OG_MNAV_E01_CNT_NEW,
+                              OG_MNAV_E01_CNT_OLD);
+        ogate_restore_ram_u32(e12 + 4u, OG_MNAV_E12_OFS_NEW,
+                              OG_MNAV_E12_OFS_OLD);
+        ogate_restore_ram_u32(e12 + 8u, OG_MNAV_E12_SZ_NEW, OG_MNAV_E12_SZ_OLD);
       } else if (og_mnav_kind[s] == 2u) {
-        *(volatile uint32_t *)(uintptr_t)(e12 + 8u) = OG_MNAV_E12_SZ_OLD;
-        ogate_clean_ram_u32(e12 + 8u);
-        *(volatile uint32_t *)(uintptr_t)(e12 + 12u) = 3u;
-        ogate_clean_ram_u32(e12 + 12u);
+        ogate_restore_ram_u32(e12 + 8u, OG_MNAV_E12_SZ_NEW, OG_MNAV_E12_SZ_OLD);
+        ogate_restore_ram_u32(e12 + 12u, 2u, 3u);
       }
-      og_mnav_kind[s] = 0u;
     }
   } else {
-    memset(og_mnav_kind, 0, sizeof(og_mnav_kind));
+    ogate_log("revert mnav: Canon rebuilt the map, nothing to undo\n");
   }
+  memset(og_mnav_kind, 0, sizeof(og_mnav_kind));
 }
 
 static void ogate_finish_deferred_revert(void) {
@@ -523,24 +513,34 @@ static void ogate_finish_deferred_revert(void) {
   og_defer_revert = 0;
 }
 
+int ogate_anything_applied(void) {
+  return og_applied || og_tbl_applied || og_pbidx_applied ||
+         og_enccls_applied || og_imgh_applied || og_senwin_applied ||
+         og_lvl_applied || og_scaler_applied || og_encsz_applied ||
+         og_live_applied || og_enclive_applied || og_orcap_applied ||
+         og_devpath_applied || og_orcactrl_applied || og_sblob_applied ||
+         og_ae_applied || og_postdev_applied || og_encpool_applied ||
+         og_canvas_applied || og_timing_applied || og_sapall_applied ||
+         og_hivtbl_applied || og_mvraw_applied || og_sapio_applied ||
+         og_obi_applied || og_shditg_applied || og_cshd_applied ||
+         og_mnav_applied || og_slot_applied || og_orcadisp_applied ||
+         og_hfr_flag_applied;
+}
+
+/* For mlv_lite: RAW video and Open Gate use the same sensor path. */
+int ogate_is_active(void) {
+  return ogate_anything_applied() || og_apply_pending || og_slot_pending ||
+         og_sblob_pending;
+}
+
 /* Revert everything this module applied, without a reboot.
  * unpatch_memory() is the patch API's counterpart to apply_patches(). */
 void ogate_revert_impl(int force_ram) {
   char b[256];
-  int i, ok = 0;
+  int i, ok = 0, applied = ogate_anything_applied();
 
-  if (!og_applied && !og_tbl_applied && !og_pbidx_applied &&
-      !og_enccls_applied && !og_imgh_applied && !og_senwin_applied &&
-      !og_lvl_applied && !og_scaler_applied && !og_encsz_applied &&
-      !og_live_applied && !og_enclive_applied && !og_orcap_applied &&
-      !og_devpath_applied && !og_orcactrl_applied && !og_sblob_applied &&
-      !og_ae_applied && !og_postdev_applied && !og_encpool_applied &&
-      !og_canvas_applied && !og_timing_applied && !og_sapall_applied &&
-      !og_hivtbl_applied && !og_mvraw_applied && !og_sapio_applied &&
-      !og_obi_applied && !og_shditg_applied && !og_cshd_applied &&
-      !og_mnav_applied && !og_slot_applied && !og_slot_pending &&
-      !og_live_armed && !og_sblob_pending && !og_apply_pending &&
-      !og_defer_revert && !og_orcadisp_applied) {
+  if (!applied && !og_slot_pending && !og_live_armed && !og_sblob_pending &&
+      !og_apply_pending && !og_defer_revert) {
     NotifyBox(2500, "OG: nothing applied");
     return;
   }
@@ -559,8 +559,11 @@ void ogate_revert_impl(int force_ram) {
   og_hfr_10bit = 0;
   og_force_sblob = 0;
 
-  if (!force_ram && (og_sblob_applied || og_mnav_applied) &&
-      !ogate_safe_point()) {
+  og_next_th = 0;
+
+  /* Not while LiveView streams: up to 60 patches go, and CPU1 stops for some
+   * of them (see ogate_safe_point). */
+  if (applied && !force_ram && !ogate_safe_point()) {
     og_defer_revert = 1;
     og_auto_return_lv = 1;
     ogate_log("revert: auto-cycling Canon MENU to enter safe point\n");
@@ -817,8 +820,11 @@ void ogate_revert_impl(int force_ram) {
   if (og_enclive_applied) {
     int j;
     for (j = 0; j < og_enclive_n; j++) {
-      *(volatile uint32_t *)(uintptr_t)og_enclive_addr[j] = og_enclive_old[j];
-      ogate_clean_ram_u32(og_enclive_addr[j]);
+      /* {width, height}: still a 3840 pair, and still our height */
+      if (*(volatile uint32_t *)(uintptr_t)(og_enclive_addr[j] - 4u) ==
+          OG_ENC_LIVE_W)
+        ogate_restore_ram_u32(og_enclive_addr[j], og_enclive_new[j],
+                              og_enclive_old[j]);
     }
     og_enclive_n = 0;
     og_enclive_applied = 0;
@@ -829,8 +835,7 @@ void ogate_revert_impl(int force_ram) {
   if (og_live_applied) {
     int j;
     for (j = 0; j < og_live_n; j++) {
-      *(volatile uint32_t *)(uintptr_t)og_live_addr[j] = og_live_old[j];
-      ogate_clean_ram_u32(og_live_addr[j]);
+      ogate_restore_ram_u32(og_live_addr[j], og_live_new[j], og_live_old[j]);
     }
     og_live_n = 0;
     og_live_applied = 0;
@@ -875,6 +880,33 @@ void ogate_revert_impl(int force_ram) {
     NotifyBox(4000, "OG reverted (%d grp, RAM deferred)", ok);
   else
     NotifyBox(4000, "OG reverted (%d group(s))", ok);
+}
+
+/* What to switch on when the deferred revert is done; 0 = nothing. */
+int og_next_th;
+static int og_next_hfr, og_next_hfr10, og_next_sblob;
+
+void ogate_apply_after_revert(int th, int hfr, int hfr10, int sblob) {
+  og_next_hfr = hfr;
+  og_next_hfr10 = hfr10;
+  og_next_sblob = sblob;
+  og_next_th = th;
+  ogate_log("revert: the new preset follows after it\n");
+}
+
+/* At a safe point: the revert that was put off, then the preset the user chose. */
+void ogate_run_deferred_revert(void) {
+  int th = og_next_th;
+
+  og_defer_revert = 0;
+  ogate_revert_impl(1);
+  if (!th || og_unpatch_failed)
+    return;
+  og_th = th;
+  og_allow_hfr = og_next_hfr;
+  og_hfr_10bit = og_next_hfr10;
+  og_force_sblob = og_next_sblob;
+  ogate_enable_all(0, 0);
 }
 
 void ogate_revert(void *priv, int delta) {
@@ -956,6 +988,9 @@ static int ogate_pre_reserve_mmu(int want_og, int want_sblob) {
   return rc_res;
 }
 
+/* from mlv_lite, if that module is loaded */
+extern WEAK_FUNC(ret_0) int raw_video_is_on(void);
+
 /* 1-click enable: applies the verified Open Gate / Video Aspect groups,
  * then logs full verification to ML/LOGS/OGATE.LOG. */
 void ogate_enable_all(void *priv, int delta) {
@@ -984,7 +1019,8 @@ void ogate_enable_all(void *priv, int delta) {
    * + RAM). */
   {
     extern int raw_lv_is_enabled(void);
-    if (raw_lv_is_enabled()) {
+    /* the stream is off outside LiveView, but comes back with it */
+    if (raw_lv_is_enabled() || raw_video_is_on()) {
       og_apply_pending = 0;
       ogate_log("enable-all: refused - RAW video (mlv_lite) is active\n");
       NotifyBox(4000, "OG: turn RAW video OFF first");
@@ -1017,9 +1053,12 @@ void ogate_enable_all(void *priv, int delta) {
        og_tbl_applied || og_devpath_applied || og_postdev_applied ||
        og_encpool_applied) &&
       og_applied_th != 0 && og_applied_th != og_th) {
+    int hfr = og_allow_hfr, hfr10 = og_hfr_10bit, sblob = og_force_sblob;
     ogate_revert(0, 0);
-    if (og_defer_revert)
+    if (og_defer_revert) {
+      ogate_apply_after_revert(og_th, hfr, hfr10, sblob);
       return;
+    }
   }
   if (!ogate_safe_point()) {
     og_apply_pending = 1;

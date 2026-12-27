@@ -37,8 +37,10 @@ static void ogate_apply_height(uint32_t th) {
     if (og_applied_th != (int)th ||
         og_applied_layout != ogate_layout_id()) {
       ogate_revert(0, 0);
-      if (og_defer_revert)
+      if (og_defer_revert) {
+        ogate_apply_after_revert((int)th, keep_hfr, keep_hfr10, keep_sblob);
         return;
+      }
     }
   }
   og_allow_hfr = keep_hfr;
