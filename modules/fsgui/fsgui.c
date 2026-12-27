@@ -426,6 +426,7 @@ static void fsgui_draw_task(void *unused)
              * the shelf only displays the live values. */
             fsg_shelf.grain = fsg_cr.grain;
             fsg_shelf.halation = fsg_cr.halation;
+            fsg_shelf.active = fsg_active_idx;
             if (fsg_active_name[0])
             {
                 static char badge_buf[48];

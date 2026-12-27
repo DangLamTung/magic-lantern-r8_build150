@@ -10,7 +10,7 @@
 #include "r8_blob.h"
 
 #define IMPORT_DIR     "ML/FILM/IMPORT/"
-#define IMPORT_VERSION 1u           /* raise it when the conversion changes */
+#define IMPORT_VERSION 2u           /* raise it when the conversion changes */
 #define BOUNCE         (32 * 1024)
 
 static uint32_t hash(uint32_t h, const void *data, unsigned n)
@@ -58,8 +58,8 @@ int fsgui_import_note(int idx, char *out, int cap)
     static const struct { int bit; const char *text; } parts[] = {
         { FSG_XMP_NO_DETAIL, "clarity/dehaze" }, { FSG_XMP_NO_GRAIN, "grain" },
         { FSG_XMP_NO_VIGNETTE, "vignette" },     { FSG_XMP_NO_LOCAL, "masks" },
-        { FSG_XMP_NO_POINT, "point color" },     { FSG_XMP_NO_TINT, "WB tint" },
-        { FSG_XMP_NO_OLD, "old sliders" },       { FSG_XMP_NO_PROFILE, "its profile" },
+        { FSG_XMP_NO_POINT, "point color" },     { FSG_XMP_NO_TINT, "WB shift" },
+        { FSG_XMP_NO_AUTO, "auto tone" },        { FSG_XMP_NO_PROFILE, "its profile" },
     };
     int i, n = 0, skip = fsg_recs[idx].valid ? fsg_recs[idx].skip : 0;
 

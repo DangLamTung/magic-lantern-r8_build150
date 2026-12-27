@@ -107,13 +107,17 @@ used straight away, until the source file changes. At least one normal film must
 
 | File | What is used |
 |---|---|
-| `.cube` | 3D up to 129³ or 1D, `DOMAIN_*` and `LUT_3D_INPUT_RANGE`. It must be a look for a finished picture (sRGB / Rec.709). A LUT made for Log video is refused; those belong in `ML/LUT/`, see [REALTIME_LUT_CLOG2.md](REALTIME_LUT_CLOG2.md). |
-| `.xmp` profile (a "look") | its RGB table up to 33³, all five colour spaces and gammas of the DNG SDK. A look made for a linear profile gets the camera's contrast taken out first. |
-| `.xmp` preset | Exposure, Contrast, Highlights, Shadows, Whites, Blacks, parametric and point curves (RGB, R, G, B), Vibrance, Saturation, colour mixer, B&W mix, colour grading / split toning, calibration, and a custom Kelvin white balance. |
+| `.cube` | 3D up to 129³ or 1D up to 65536, `DOMAIN_*` and `LUT_3D_INPUT_RANGE`. It must be a look for a finished picture (sRGB / Rec.709). A LUT made for Log video, or from one Log to another, is refused; those belong in `ML/LUT/`, see [REALTIME_LUT_CLOG2.md](REALTIME_LUT_CLOG2.md). |
+| `.xmp` profile (a "look") | its RGB table up to 64³ (all five colour spaces and gammas of the DNG SDK) or its older hue / saturation / value table, and its own sliders and curves. A look made for a linear profile gets the camera's contrast taken out first. |
+| `.xmp` preset | Exposure, Contrast, Highlights, Shadows, Whites, Blacks, parametric and point curves (RGB, R, G, B), Vibrance, Saturation, colour mixer, B&W mix, colour grading / split toning, calibration, a custom Kelvin white balance, and a profile stored in the file with its Amount (0 – 200 %). |
+| `.xmp` preset of Lightroom 3 or older | Exposure, Brightness, Contrast, Blacks, Fill Light and Recovery are converted to today's sliders. |
+
+Everything is applied in Camera Raw's order: calibration, tone, saturation, older look table,
+curves, colour mixer, RGB table, colour grading.
 
 The shelf names what it had to leave out: Clarity, Texture, Dehaze, grain, vignette, masks,
-Point Color, the WB tint, sliders of Lightroom 3 and older, and a profile that the preset
-only refers to by name.
+Point Color, Auto Tone, the WB tint, and a profile that the preset only refers to by name.
+A preset with nothing but such settings is refused.
 
 How close a preset comes to Lightroom, tested on a computer with the colour chart and the
 Camera Raw 18.7 renders that the [RAWmakase](https://github.com/pch/rawmakase) project
@@ -121,7 +125,9 @@ published (mean ΔE2000 after the 17³ LUT; above 2 is visible side by side):
 
 | | mean ΔE2000 |
 |---|---|
-| Profile tables | 0.1 – 0.6 |
+| Profile tables | 0.1 – 0.7 |
+| Profile Amount 50 – 200 %, profile together with sliders | 0.2 – 2.7 |
+| Older look tables | 1.5 – 1.6 |
 | Exposure, Contrast, Whites, Blacks | 0.3 – 2.1 |
 | Curves, parametric curve | 0.2 – 1.5 (up to 2.7 with Refine Saturation 0) |
 | Colour mixer, Saturation, colour grading | 0.2 – 2.4 |
@@ -131,8 +137,10 @@ published (mean ΔE2000 after the 17³ LUT; above 2 is visible side by side):
 The slider tables were made from these same renders, so this shows how well a small model
 holds them, not a test on new photos. Highlights and Shadows look at the whole photo in
 Lightroom and can only be an average in a LUT; strong Whites on top of a darker Exposure do
-too and miss by more (4.7 – 14). The numbers are for Lightroom's own starting picture; Canon's Standard picture is a
-little different, so expect the look, not a pixel match. Checked in QEMU, not yet on a camera.
+that too and miss by more (4.7 – 14). The numbers are for Lightroom's own starting picture;
+Canon's Standard picture is a little different, so expect the look, not a pixel match.
+The conversion of the Lightroom 3 and older sliders follows RAWmakase's rules and was not
+compared with Lightroom. Checked in QEMU, not yet on a camera.
 
 Test: `tools/host_tests/test_fsgui_import.c`.
 

@@ -260,6 +260,35 @@ static void fsgui_load_import_rec(int idx, const struct file_info *fi)
     snprintf(r->brand, sizeof(r->brand), "%s", fsgui_is_import(fi->name) == 1 ? "CUBE LUT" : "LIGHTROOM");
 }
 
+/* The shelf knows the active film by its name, so no two may look the same: a long
+ * preset name keeps its end, and "Portra.cube" beside "Portra.xmp" says what it is. */
+static void fsgui_import_name(int idx, const char *file)
+{
+    char *n = fsg_names[idx];
+    const int cap = (int)sizeof(fsg_names[idx]) - 1;
+    int len = (int)(strrchr(file, '.') - file), i;
+
+    if (len <= cap) snprintf(n, (size_t)len + 1, "%s", file);
+    else
+    {
+        int tail = cap / 2 - 1, head = cap - tail - 2;
+        memcpy(n, file, (size_t)head);
+        memcpy(n + head, "..", 2);
+        memcpy(n + head + 2, file + len - tail, (size_t)tail);
+        n[cap] = '\0';
+    }
+    for (i = 0; i < idx; i++)
+    {
+        const char *kind = fsgui_is_import(file) == 1 ? " (cube)" : " (xmp)";
+        int k = (int)strlen(kind);
+        if (strcmp(fsg_names[i], n)) continue;
+        len = (int)strlen(n);
+        if (len > cap - k) len = cap - k;
+        snprintf(n + len, (size_t)k + 1, "%s", kind);
+        break;
+    }
+}
+
 /* Add the films (imports = 0) or the .cube and .xmp files (1) of ML/FILM/. */
 static int fsgui_scan_dir(struct fio_file *file, int count, int imports)
 {
@@ -286,7 +315,9 @@ static int fsgui_scan_dir(struct fio_file *file, int count, int imports)
             /* Display name: prefer .REC NAME=, else strip .BIN extension */
             if (imports) fsgui_load_import_rec(count, &fi);
             else fsgui_load_rec(count);
-            if (fsg_recs[count].valid && fsg_recs[count].name[0])
+            if (imports)
+                fsgui_import_name(count, fi.name);
+            else if (fsg_recs[count].valid && fsg_recs[count].name[0])
             {
                 snprintf(fsg_names[count], sizeof(fsg_names[count]),
                          "%s", fsg_recs[count].name);

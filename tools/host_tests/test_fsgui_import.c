@@ -74,8 +74,10 @@ static void test_cube(void)
     NEAR(node(16, 16, 16)[0], 127, 1);
     n = cube_text(17, "");
     CHECK(cube(n - 40, 0) == FSG_IMP_E_SHORT);
-    CHECK(cube(n, fsg_import_log_name("CLog3 to 709")) == FSG_IMP_OK);  /* not black at 1/16 */
+    CHECK(cube(n, fsg_import_log_name("My vlog look")) == FSG_IMP_OK);  /* not black at 1/16 */
+    CHECK(cube(n, fsg_import_log_name("clog3_to_arri_logc3")) == FSG_IMP_E_LOG);
     CHECK(!fsg_import_log_name("Catalog 7"));
+    CHECK(!fsg_import_log_name("Kodak to Fuji"));
 
     n = sprintf(text, "LUT_1D_SIZE 3\n0 0 0\n6e-1 .5 0.4\n1 1 1\n");
     CHECK(cube(n, 0) == FSG_IMP_OK);
@@ -84,6 +86,12 @@ static void test_cube(void)
     n = sprintf(text, "LUT_1D_SIZE 3\n0 0 0\n0 0 0\n1 1 1\n");
     CHECK(cube(n, 1) == FSG_IMP_E_LOG);
     CHECK(cube(n, 0) == FSG_IMP_OK);
+    n = sprintf(text, "LUT_1D_SIZE 4096\n");       /* the size does not fit in millionths */
+    for (i = 0; i < 4096; i++) n += sprintf(text + n, "%.5f %.5f %.5f\n", i / 4095., 1 - i / 4095., .5);
+    CHECK(cube(n, 0) == FSG_IMP_OK);
+    NEAR(node(8, 4, 0)[0], 128, 1);
+    NEAR(node(16, 4, 0)[0], 255, 1);
+    NEAR(node(8, 4, 0)[1], 191, 1);
     n = sprintf(text, "LUT_1D_SIZE 2\nLUT_3D_SIZE 2\n0 0 0\n");
     CHECK(cube(n, 0) == FSG_IMP_E_1D3D);
     n = sprintf(text, "hello\n1 2\n");
@@ -167,7 +175,104 @@ static int swap_table(uint8_t *rec, int d)
     return (int)(p - rec);
 }
 
+/* A look table of 2 hues x 2 saturations x 1 value that turns every hue by `turn`
+ * degrees, usable between the amounts 0 and `max`. */
+static int hue_table(uint8_t *rec, float turn, int max)
+{
+    uint8_t *p = rec;
+    float f[3] = { turn, 1.0f, 1.0f };
+    int i, k;
+    uint32_t u;
+    put32(&p, 0); put32(&p, 2); put32(&p, 2); put32(&p, 2); put32(&p, 1);
+    for (i = 0; i < 4; i++) for (k = 0; k < 3; k++) { memcpy(&u, &f[k], 4); put32(&p, u); }
+    put32(&p, 0);
+    put32(&p, 0); put32(&p, 0);
+    put32(&p, 0); put32(&p, max == 2 ? 0x40000000u : 0x3FF00000u);
+    return (int)(p - rec);
+}
+
 static char attrs[60000];
+
+/* A preset that carries a look, with the look's Amount and its table and settings. */
+static int with_look(const char *user, const char *amount, const char *look, const uint8_t *rec, int n)
+{
+    static char body[60000];
+    int i = sprintf(body, "<crs:Look><rdf:Description crs:Name=\"Mine\" crs:Amount=\"%s\"><crs:Parameters>"
+                    "<rdf:Description %s", amount, look);
+    if (n)
+    {
+        i += sprintf(body + i, " crs:Table_AB=\"");
+        i += pack_table(rec, n, body + i);
+        i += sprintf(body + i, "\"");
+    }
+    strcpy(body + i, "/></crs:Parameters></rdf:Description></crs:Look>");
+    return preset(user, body);
+}
+
+static void test_looks(void)
+{
+    static uint8_t rec[20000];
+    uint8_t want[3];
+    int n;
+
+    /* Settings of a look follow its Amount: +0.5 EV at 200 % is +0.91, at 0 nothing. */
+    CHECK(preset("crs:Exposure2012=\"0.909\"", "") == FSG_IMP_OK);
+    memcpy(want, node(8, 6, 4), 3);
+    CHECK(with_look("", "2", "crs:Exposure2012=\"+0.50\"", 0, 0) == FSG_IMP_OK);
+    NEAR(node(8, 6, 4)[0], want[0], 1);
+    NEAR(node(8, 6, 4)[2], want[2], 1);
+    CHECK(with_look("", "0", "crs:Exposure2012=\"+0.50\"", 0, 0) == FSG_IMP_OK);
+    NEAR(node(8, 6, 4)[0], 128, 1);
+
+    /* A look with its settings decides between colour and grey. */
+    CHECK(with_look("crs:ConvertToGrayscale=\"True\"", "1", "crs:ConvertToGrayscale=\"False\" crs:Vibrance=\"1\"",
+                    0, 0) == FSG_IMP_OK);
+    CHECK(node(16, 0, 0)[0] > node(16, 0, 0)[2] + 100);
+
+    /* The table of a look comes before colour grading: a swap of red and blue must
+     * not swap the tint of the shadows. */
+    n = swap_table(rec, 9);
+    CHECK(with_look("crs:SplitToningShadowHue=\"0\" crs:SplitToningShadowSaturation=\"60\"", "1", "", rec, n) == FSG_IMP_OK);
+    CHECK(node(4, 4, 4)[0] > node(4, 4, 4)[2] + 5);
+
+    /* The older kind of table: half of a turn by 120 degrees in ProPhoto RGB. */
+    n = hue_table(rec, 120.0f, 2);
+    CHECK(with_look("", "1", "", rec, n) == FSG_IMP_OK);
+    CHECK(node(12, 4, 4)[1] > node(12, 4, 4)[0] && node(12, 4, 4)[1] > node(12, 4, 4)[2]);
+    NEAR(node(8, 8, 8)[0], 128, 1);
+    CHECK(with_look("", "0", "", rec, n) == FSG_IMP_OK);
+    NEAR(node(12, 4, 4)[0], 191, 1);
+    CHECK(with_look("", "2", "", rec, n) == FSG_IMP_OK);
+    memcpy(want, node(12, 4, 4), 3);
+    CHECK(want[2] > want[0] && want[2] > want[1]);
+    n = hue_table(rec, 120.0f, 1);                  /* 200 % asked, but it ends at 100 % */
+    CHECK(with_look("", "2", "", rec, n) == FSG_IMP_OK);
+    CHECK(node(12, 4, 4)[1] > node(12, 4, 4)[2]);
+    rec[8] = rec[12] = 255;                         /* larger than the record */
+    CHECK(with_look("", "1", "", rec, n) == FSG_IMP_E_TABLE);
+
+    /* Lightroom 3: the sliders of then, at their start they are no change at all. */
+    CHECK(preset("crs:ProcessVersion=\"5.7\" crs:Exposure=\"0.00\" crs:Brightness=\"50\" crs:Contrast=\"25\" "
+                 "crs:Shadows=\"5\"", "<crs:ToneCurve><rdf:Seq><rdf:li>0, 0</rdf:li><rdf:li>32, 22</rdf:li>"
+                 "<rdf:li>64, 56</rdf:li><rdf:li>128, 128</rdf:li><rdf:li>192, 196</rdf:li>"
+                 "<rdf:li>255, 255</rdf:li></rdf:Seq></crs:ToneCurve>") == FSG_IMP_E_EMPTY);
+    CHECK(preset("crs:ProcessVersion=\"5.7\" crs:Exposure=\"0.50\" crs:Brightness=\"75\"", "") == FSG_IMP_OK);
+    NEAR(node(8, 8, 8)[0], 181, 2);                 /* together one stop */
+    CHECK(preset("crs:ProcessVersion=\"11.0\" crs:Exposure=\"2.00\" crs:Vibrance=\"5\"", "") == FSG_IMP_OK);
+    NEAR(node(8, 8, 8)[0], 128, 1);                 /* left over from an older version */
+
+    /* What can't be done is said. */
+    CHECK(preset("crs:AutoTone=\"True\" crs:Vibrance=\"5\" crs:IncrementalTemperature=\"+10\"",
+                 "<crs:PointColors><rdf:Seq><rdf:li>-1.000000, -1.0</rdf:li></rdf:Seq></crs:PointColors>") == FSG_IMP_OK);
+    CHECK(xmp.skipped == (FSG_XMP_NO_AUTO | FSG_XMP_NO_TINT));
+    CHECK(preset("crs:Vibrance=\"5\"", "<crs:PointColors><rdf:Seq><rdf:li>0.5, 0.3</rdf:li></rdf:Seq></crs:PointColors>") == FSG_IMP_OK);
+    CHECK(xmp.skipped == FSG_XMP_NO_POINT);
+    CHECK(preset("crs:WhiteBalance=\"Daylight\" crs:Temperature=\"5500\" crs:Vibrance=\"5\"", "") == FSG_IMP_OK);
+    CHECK((int)xmp.temperature == 5500);
+    CHECK(preset("crs:WhiteBalance=\"As Shot\" crs:Temperature=\"5500\" crs:Vibrance=\"5\"", "") == FSG_IMP_OK);
+    CHECK((int)xmp.temperature == 0);
+}
+
 static void test_xmp(void)
 {
     static uint8_t rec[20000];
@@ -237,11 +342,11 @@ static void test_xmp(void)
     strcpy(attrs + i, "</crs:Table_AB>");
     CHECK(preset("", attrs) == FSG_IMP_OK);
     NEAR(node(16, 8, 2)[2], 255, 2);
-    rec[0] = 0;                                     /* a hue table */
+    rec[0] = 2;                                     /* a kind that does not exist */
     i = sprintf(attrs, "crs:Table_AB=\"");
     i += pack_table(rec, n, attrs + i);
     strcpy(attrs + i, "\"");
-    CHECK(preset(attrs, "") == FSG_IMP_E_HUETABLE);
+    CHECK(preset(attrs, "") == FSG_IMP_E_TABLE);
     attrs[200] ^= 1;
     CHECK(preset(attrs, "") == FSG_IMP_E_TABLE);
 }
@@ -291,6 +396,7 @@ int main(void)
 {
     test_cube();
     test_xmp();
+    test_looks();
     test_garbage();
     printf(fails ? "FAILED: %d\n" : "OK\n", fails);
     return fails != 0;

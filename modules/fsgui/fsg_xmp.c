@@ -6,8 +6,8 @@
  *               tables in fsg_lr_data.h follow measured Camera Raw renders. Shadows
  *               and Highlights look at the whole photo in Lightroom and can only be
  *               an average here.
- *   a profile   a colour table (dng_rgb_table of Adobe's DNG SDK), packed with zlib
- *               and written in base 85. It is used as it is.
+ *   a profile   a colour table (dng_rgb_table or the older dng_look_table of Adobe's
+ *               DNG SDK), packed with zlib and written in base 85. It is used as it is.
  *
  * What depends on the place in the picture (Clarity, grain, masks) cannot go into
  * a colour table; fsg_xmp_t.skipped says what was left out.
@@ -27,7 +27,7 @@
 
 #define N FSG_IMP_N
 #define ARRAY_N(a) ((int)(sizeof (a) / sizeof (a)[0]))
-#define TABLE_MAX 33
+#define TABLE_MAX 64                /* Camera Raw itself passes over larger ones */
 
 /* ----------------------------------------------------------------- maths */
 
@@ -120,6 +120,8 @@ static float text_num(const char *p)
 }
 
 /* -------------------------------------------------- the profile's table */
+
+#define HUE_MAX (36 * 32 * 16)      /* the SDK's own limit for a look table */
 
 /* A value of Adobe's base 85, taken straight from the file. */
 typedef struct
@@ -345,14 +347,65 @@ static uint32_t le32(const uint8_t *p)
     return p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
 }
 
-/* Read a crs:Table_ value up to its end. Keeps it in `set` if it is an RGB table;
- * other kinds (Adobe's hue/saturation tables) are passed over and give OTHER_TABLE. */
-#define OTHER_TABLE (-1)
+/* A double between 0 and 2, taken apart by hand: the camera has no double maths. */
+static float stored_amount(const uint8_t *p)
+{
+    uint32_t hi = le32(p + 4);
+    int e = (int)(hi >> 20) - 1023;             /* over 1000 when negative */
+    if (e > 1000 || e < -20) return 0.0f;
+    if (e > 0) return 2.0f;
+    return exp2_((float)e) * (1.0f + (float)(hi & 0xFFFFFu) * (1.0f / 1048576.0f));
+}
+
+/* Check an unpacked record and give it to `set`. Returns 0 if it is not good. */
+static int take_table(fsg_xmp_set_t *set, uint8_t *t, uint32_t size)
+{
+    uint32_t type = le32(t), version = le32(t + 4), d[3], n;
+    int i;
+
+    for (i = 0; i < 3; i++) d[i] = le32(t + 8 + 4 * i);
+    if (type == 1)                              /* RGB table: 16-bit differences */
+    {
+        const uint8_t *e;
+        if (version != 1 || (d[0] != 1 && d[0] != 3) || d[1] < 2 || d[1] > (d[0] == 3 ? TABLE_MAX : 4096))
+            return 0;
+        n = 16 + 6 * (d[0] == 3 ? d[1] * d[1] * d[1] : d[1]);
+        e = t + n;
+        if (size < n + 28 || le32(e) > 4 || le32(e + 4) > 4) return 0;
+        free(set->table);
+        set->table = t;
+        set->dims = (int)d[0];
+        set->divs = (int)d[1];
+        set->primaries = (int)le32(e);
+        set->gamma = (int)le32(e + 4);
+        set->table_min = stored_amount(e + 12);
+        set->table_max = stored_amount(e + 20);
+    }
+    else if (type == 0)                         /* look table: hue, saturation and value */
+    {
+        if ((version != 1 && version != 2) || !d[0] || !d[1] || !d[2] ||
+            d[0] > 360 || d[1] > 256 || d[2] > 256 || d[0] * d[1] * d[2] > HUE_MAX)
+            return 0;
+        n = 20 + 12 * d[0] * d[1] * d[2];
+        if (size < n + (version == 2 ? 20 : 4) || le32(t + n) > 1) return 0;
+        free(set->hue_table);
+        set->hue_table = t;
+        for (i = 0; i < 3; i++) set->hue_dims[i] = (int)d[i];
+        set->hue_srgb = (int)le32(t + n);
+        set->hue_min = version == 2 ? stored_amount(t + n + 4) : 1.0f;
+        set->hue_max = version == 2 ? stored_amount(t + n + 12) : 1.0f;
+    }
+    else return 0;
+    set->used = 1;
+    return 1;
+}
+
+/* Read a crs:Table_ value up to its end and keep it in `set`. */
 static int read_table(fsg_src_t *src, int end, fsg_xmp_set_t *set, int keep)
 {
     b85_t z;
     uint8_t head[4], *t;
-    int i, c, rc = FSG_IMP_OK, dims, divs, n;
+    int i, c, rc = FSG_IMP_OK;
     uint32_t size;
 
     memset(&z, 0, sizeof z);
@@ -365,39 +418,18 @@ static int read_table(fsg_src_t *src, int end, fsg_xmp_set_t *set, int keep)
         head[i] = (uint8_t)c;
     }
     size = le32(head);
-    if (!keep || size > 16u + 6u * TABLE_MAX * TABLE_MAX * TABLE_MAX + 32u)
-        rc = keep ? FSG_IMP_E_BIG : FSG_IMP_OK;
-    else if (size < 16u + 12u + 28u)
+    if (keep && size > 16u + 6u * TABLE_MAX * TABLE_MAX * TABLE_MAX + 32u)
+        rc = FSG_IMP_E_BIG;
+    else if (keep && size < 36u)
         rc = FSG_IMP_E_TABLE;
-    else
+    else if (keep)
     {
         t = malloc(size);
         if (!t) return FSG_IMP_E_MEM;
         i = unzip(&z, t, (int)size);
-        if (i) rc = i > 0 ? i : FSG_IMP_E_TABLE;
-        else if (le32(t) == 1u)                 /* btt_RGBTable */
-        {
-            dims = (int)le32(t + 8);
-            divs = (int)le32(t + 12);
-            n = dims == 3 ? divs * divs * divs : divs;
-            if (le32(t + 4) != 1u || (dims != 1 && dims != 3) || divs < 2 ||
-                divs > (dims == 3 ? TABLE_MAX : 4096) || size < 16u + 6u * (uint32_t)n + 28u ||
-                le32(t + 16 + 6 * n) > 4u || le32(t + 20 + 6 * n) > 4u)
-                rc = FSG_IMP_E_TABLE;
-            else
-            {
-                free(set->table);
-                set->table = t;
-                set->dims = dims;
-                set->divs = divs;
-                set->primaries = (int)le32(t + 16 + 6 * n);
-                set->gamma = (int)le32(t + 20 + 6 * n);
-                set->used = 1;
-                t = 0;
-            }
-        }
-        else rc = OTHER_TABLE;
-        free(t);
+        if (i > 0) rc = i;
+        else if (i < 0 || !take_table(set, t, size)) rc = FSG_IMP_E_TABLE;
+        if (rc != FSG_IMP_OK) free(t);
     }
     while (z.end) if ((c = fsg_src_get(src)) < 0 || c == z.end) z.end = 0;
     return rc;
@@ -461,9 +493,14 @@ static const struct { const char *name; int bit; } skips[] = {
     { "Clarity2012", FSG_XMP_NO_DETAIL }, { "Texture", FSG_XMP_NO_DETAIL },
     { "Dehaze", FSG_XMP_NO_DETAIL },      { "GrainAmount", FSG_XMP_NO_GRAIN },
     { "PostCropVignetteAmount", FSG_XMP_NO_VIGNETTE },
-    /* Camera Raw 6 and older */
-    { "Exposure", FSG_XMP_NO_OLD },       { "FillLight", FSG_XMP_NO_OLD },
-    { "HighlightRecovery", FSG_XMP_NO_OLD }, { "Clarity", FSG_XMP_NO_DETAIL },
+    { "Clarity", FSG_XMP_NO_DETAIL },     { "ShadowTint", FSG_XMP_NO_TINT },
+    { "IncrementalTemperature", FSG_XMP_NO_TINT }, { "IncrementalTint", FSG_XMP_NO_TINT },
+};
+/* The tone sliders of Lightroom 3 and older, and where they stood at first. */
+enum { OLD_EXPOSURE, OLD_BRIGHTNESS, OLD_CONTRAST, OLD_BLACKS, OLD_FILL, OLD_RECOVERY, OLD_N };
+static const struct { const char *name; float start; } olds[OLD_N] = {
+    { "Exposure", 0.0f }, { "Brightness", 50.0f }, { "Contrast", 25.0f },
+    { "Shadows", 5.0f }, { "FillLight", 0.0f }, { "HighlightRecovery", 0.0f },
 };
 static const char *const local_tags[] = {
     "MaskGroupBasedCorrections", "PaintBasedCorrections", "GradientBasedCorrections",
@@ -478,8 +515,17 @@ typedef struct
     int local;                  /* depth of a mask list, 0 = outside */
     int curve_depth, curve;     /* depth and number of a ToneCurve list */
     int new_curves;             /* bits: a 2012 curve was there */
+    int old_curves;             /* bits: the curve that is kept is an old one */
+    int points;                 /* depth of crs:PointColors, 0 = outside */
     int custom_wb;
-    float amount, table_amount;
+    int is_look;                /* the file is a profile */
+    int look_mono;              /* the look has its settings with it: 1 colour, 2 grey */
+    int new_tone;               /* a tone slider of 2012 was there */
+    int old_tone;               /* an older one was */
+    float old[OLD_N];
+    float process;              /* the process version, 0 = not given */
+    float amount;               /* of the look */
+    int   has_amount;
     int depth;
 } ctx_t;
 
@@ -533,10 +579,12 @@ static void setting(ctx_t *k, const char *full, const char *v)
         return;
     }
     if (k->look && !strcmp(n, "Amount")) { k->amount = text_num(v); return; }
-    if (!strcmp(n, "RGBTableAmount")) { k->table_amount = text_num(v); return; }
+    if (k->look && !strcmp(n, "SupportsAmount")) { k->has_amount = is_true(v); return; }
+    if (!strcmp(n, "RGBTableAmount")) { s->amount = text_num(v); return; }
     if (!strcmp(n, "ConvertToGrayscale"))
     {
         if (is_true(v)) { s->mono = 1.0f; s->used = 1; }
+        if (k->look) k->look_mono = is_true(v) ? 2 : 1;
         return;
     }
     if (!strcmp(n, "CameraProfile"))
@@ -546,11 +594,21 @@ static void setting(ctx_t *k, const char *full, const char *v)
     }
     if (!k->look)
     {
-        if (!strcmp(n, "WhiteBalance")) { k->custom_wb = !strcmp(v, "Custom"); return; }
+        /* "Daylight" and the like come with their Kelvin number too. */
+        if (!strcmp(n, "WhiteBalance")) { k->custom_wb = strcmp(v, "As Shot") && strcmp(v, "Auto"); return; }
+        if (!strcmp(n, "AutoTone")) { if (is_true(v)) k->x->skipped |= FSG_XMP_NO_AUTO; return; }
+        if (!strcmp(n, "PresetType")) { k->is_look = !strcmp(v, "Look"); return; }
+        if (!strcmp(n, "ProcessVersion")) { k->process = text_num(v); return; }
+        for (i = 0; i < OLD_N; i++)
+            if (!strcmp(n, olds[i].name))
+            {
+                k->old[i] = text_num(v);
+                k->old_tone = 1;
+                return;
+            }
         if (!strcmp(n, "Temperature")) { k->x->temperature = text_num(v); return; }
         if (!strcmp(n, "Tint")) { k->x->tint = text_num(v); return; }
     }
-    if (!strcmp(n, "PointColors")) { k->x->skipped |= FSG_XMP_NO_POINT; return; }
     for (i = 0; i < ARRAY_N(skips); i++)
         if (!strcmp(n, skips[i].name))
         {
@@ -564,6 +622,7 @@ static void setting(ctx_t *k, const char *full, const char *v)
             if (fields[i].kind == K_HUE) f *= 1.0f / 360.0f;
             else if (fields[i].kind != K_ONE) f *= 0.01f;
             *(float *)((char *)s + fields[i].off) = f;
+            if (i < 6 && !k->look) k->new_tone = 1;    /* the first six are the tone sliders */
             if (f != 0.0f && (fields[i].kind == K_PCT || fields[i].kind == K_ONE)) s->used = 1;
             return;
         }
@@ -597,6 +656,32 @@ static int read_text(fsg_src_t *s, int end, char *b, int n)
     return c;
 }
 
+/* Lightroom 5 wrote these when a photo of process version 2003 or 2010 was brought
+ * to 2012; the rules are RAWmakase's, from catalogs updated that way. */
+static void old_tone(fsg_xmp_set_t *s, const float *o)
+{
+    float fill = o[OLD_FILL], b = o[OLD_BLACKS];
+    float ev = 0.02f * (fill < 25.0f ? fill : 25.0f)
+             + (fill > 25.0f ? 0.01f * ((fill < 50.0f ? fill : 50.0f) - 25.0f) : 0.0f)
+             + (fill > 50.0f ? 0.005f * (fill - 50.0f) : 0.0f);
+    s->exposure = o[OLD_EXPOSURE] + (o[OLD_BRIGHTNESS] - 50.0f) / 50.0f + ev;
+    s->contrast = (o[OLD_CONTRAST] - 25.0f) * (4.0f / 300.0f);
+    s->highlights = fill * -0.005f;
+    s->shadows = fill * 0.005f;
+    s->whites = o[OLD_RECOVERY] * -0.01f;
+    s->blacks = (5.0f - b) * (b <= 5.0f ? 0.05f : 0.0025f);
+    if (s->exposure != 0.0f || s->contrast != 0.0f || fill != 0.0f || s->whites != 0.0f || s->blacks != 0.0f)
+        s->used = 1;
+}
+
+/* "Medium Contrast" was the point curve every raw photo had from the start then, so
+ * it is part of the picture the camera makes already. */
+static int medium_contrast(const fsg_xmp_curve_t *c)
+{
+    static const uint8_t x[6] = { 0, 32, 64, 128, 192, 255 }, y[6] = { 0, 22, 56, 128, 196, 255 };
+    return c->n == 6 && !memcmp(c->x, x, 6) && !memcmp(c->y, y, 6);
+}
+
 int fsg_xmp_read(fsg_src_t *src, fsg_xmp_t *x)
 {
     ctx_t k;
@@ -611,11 +696,13 @@ int fsg_xmp_read(fsg_src_t *src, fsg_xmp_t *x)
         x->set[i].split[0] = 0.25f;
         x->set[i].split[1] = 0.50f;
         x->set[i].split[2] = 0.75f;
-        x->set[i].blending = -1.0f;     /* not given */
+        x->set[i].blending = 1.0f;      /* what split toning of old presets does */
     }
     memset(&k, 0, sizeof k);
     k.x = x;
-    k.amount = k.table_amount = 1.0f;
+    k.amount = 1.0f;
+    k.has_amount = 1;
+    for (i = 0; i < OLD_N; i++) k.old[i] = olds[i].start;
     w = malloc(sizeof *w);
     if (!w) return FSG_IMP_E_MEM;
     w->open[0] = 0;
@@ -637,6 +724,8 @@ int fsg_xmp_read(fsg_src_t *src, fsg_xmp_t *x)
                 w->val[i] = 0;
                 if (k.curve_depth && !k.local && !strcmp(w->open, "rdf:li"))
                     curve_point(&x->set[k.look ? 1 : 0].curve[k.curve], w->val);
+                else if (k.points && !k.local && w->val[0] != '-')      /* -1 = none chosen */
+                    x->skipped |= FSG_XMP_NO_POINT;
                 else if (!strncmp(w->open, "crs:", 4))
                     setting(&k, w->open, w->val);
                 w->open[0] = 0;
@@ -671,6 +760,7 @@ int fsg_xmp_read(fsg_src_t *src, fsg_xmp_t *x)
             if (k.look == k.depth) k.look = 0;
             if (k.local == k.depth) k.local = 0;
             if (k.curve_depth == k.depth) k.curve_depth = 0;
+            if (k.points == k.depth) k.points = 0;
             if (k.depth > 0) k.depth--;
             c = fsg_src_get(src);
             continue;
@@ -681,6 +771,7 @@ int fsg_xmp_read(fsg_src_t *src, fsg_xmp_t *x)
         for (i = 0; i < ARRAY_N(local_tags); i++)
             if (!strncmp(w->name, "crs:", 4) && !strcmp(w->name + 4, local_tags[i]) && !k.local)
                 k.local = k.depth;
+        if (!strcmp(w->name, "crs:PointColors") && !k.points) k.points = k.depth;
         if (!strncmp(w->name, "crs:ToneCurve", 13) && !k.local)
         {
             int is_new, n = curve_index(w->name + 4, &is_new), bit;
@@ -689,7 +780,8 @@ int fsg_xmp_read(fsg_src_t *src, fsg_xmp_t *x)
                 bit = 1 << (n + (k.look ? 4 : 0));
                 if (is_new || !(k.new_curves & bit))    /* the old curve only without a new one */
                 {
-                    if (is_new) k.new_curves |= bit;
+                    if (is_new) { k.new_curves |= bit; k.old_curves &= ~bit; }
+                    else k.old_curves |= bit;
                     k.curve_depth = k.depth;
                     k.curve = n;
                     x->set[k.look ? 1 : 0].curve[n].n = 0;
@@ -713,7 +805,6 @@ int fsg_xmp_read(fsg_src_t *src, fsg_xmp_t *x)
             {
                 rc = read_table(src, c, &x->set[k.look ? 1 : 0], !k.local);
                 seen = 1;
-                if (rc == OTHER_TABLE) { x->look_missing = 2; rc = FSG_IMP_OK; }
             }
             else
             {
@@ -731,13 +822,13 @@ int fsg_xmp_read(fsg_src_t *src, fsg_xmp_t *x)
             if (k.look == k.depth) k.look = 0;
             if (k.local == k.depth) k.local = 0;
             if (k.curve_depth == k.depth) k.curve_depth = 0;
+            if (k.points == k.depth) k.points = 0;
             k.depth--;
         }
         else if (!strncmp(w->name, "crs:Table_", 10))
         {
             rc = read_table(src, '<', &x->set[k.look ? 1 : 0], !k.local);
             seen = 1;
-            if (rc == OTHER_TABLE) { x->look_missing = 2; rc = FSG_IMP_OK; }
             /* the '<' of the closing tag is gone; read the rest of that tag */
             while ((c = fsg_src_get(src)) >= 0 && c != '>') { }
             k.depth--;
@@ -753,40 +844,46 @@ int fsg_xmp_read(fsg_src_t *src, fsg_xmp_t *x)
     if (rc == FSG_IMP_OK)
     {
         fsg_xmp_set_t *a = &x->set[0], *b = &x->set[1];
+        int old = k.process > 0.0f ? k.process < 6.7f : k.old_tone && !k.new_tone;
 
-        for (i = 0; i < 2; i++)
+        if (old) old_tone(a, k.old);
+        for (i = 0; i < 8; i++)
         {
-            fsg_xmp_set_t *s = &x->set[i];
-            int j, p;
-            for (j = 0; j < 4; j++)
-                for (p = 0; p < s->curve[j].n; p++)
-                    if (s->curve[j].x[p] != s->curve[j].y[p] ||
-                        (p == 0 && s->curve[j].x[0] > 0)) s->used = 1;
-            /* Split toning of old presets behaves like Blending 100. */
-            if (s->blending < 0.0f) s->blending = 1.0f;
+            fsg_xmp_set_t *s = &x->set[i >> 2];
+            fsg_xmp_curve_t *c = &s->curve[i & 3];
+            int p;
+            if (k.old_curves & (1 << i))        /* 6.7 and later look at the new curve only */
+                if ((k.process >= 6.7f) || medium_contrast(c)) c->n = 0;
+            for (p = 0; p < c->n; p++)
+                if (c->x[p] != c->y[p] || (p == 0 && c->x[0] > 0)) s->used = 1;
         }
-        a->amount = k.table_amount;
-        b->amount = k.table_amount * k.amount;
-        if (b->amount < 0.0f) b->amount = 0.0f;
-        if (b->amount > 2.0f) b->amount = 2.0f;
+
         if (!k.custom_wb || x->temperature < 2000.0f) x->temperature = 0.0f;
         if (!k.custom_wb) x->tint = 0.0f;
         if (x->tint != 0.0f) x->skipped |= FSG_XMP_NO_TINT;
 
         /* Adobe's own profiles are the starting point of a normal picture, which is
          * the camera's job here. Any other look is part of the preset. */
-        if (!strncmp(x->look_name, "Adobe ", 6) || !strncmp(x->look_name, "Camera ", 7))
+        if (!b->table && (!strncmp(x->look_name, "Adobe ", 6) || !strncmp(x->look_name, "Camera ", 7)))
         {
-            if (b->mono != 0.0f) a->mono = 1.0f, a->used = 1;
-            free(b->table);
+            free(b->hue_table);
             memset(b, 0, sizeof *b);
-            x->look_missing = 0;
             x->look_name[0] = 0;
         }
-        if (x->look_name[0] && !b->used && !x->look_missing) x->look_missing = 1;
+        /* A look that has its settings with it decides between colour and grey. */
+        if (k.look_mono == 1) a->mono = 0.0f;
+        else if (k.look_mono) a->mono = 1.0f, a->used = 1;
+        x->look_missing = x->look_name[0] && !b->used;
+        x->look_amount = !k.has_amount ? 1.0f : k.amount < 0.0f ? 0.0f : k.amount > 2.0f ? 2.0f : k.amount;
+        if (k.is_look && !b->used)              /* the file is the look */
+        {
+            memcpy(b, a, sizeof *b);
+            memset(a, 0, sizeof *a);
+            a->mono = b->mono;
+            x->look_amount = 1.0f;
+        }
         if (!a->used && !b->used)
-            rc = x->look_missing == 2 ? FSG_IMP_E_HUETABLE :
-                 x->look_missing ? FSG_IMP_E_PROFILE : FSG_IMP_E_EMPTY;
+            rc = x->look_missing ? FSG_IMP_E_PROFILE : FSG_IMP_E_EMPTY;
     }
     if (rc != FSG_IMP_OK) fsg_xmp_free(x);
     return rc;
@@ -795,7 +892,12 @@ int fsg_xmp_read(fsg_src_t *src, fsg_xmp_t *x)
 void fsg_xmp_free(fsg_xmp_t *x)
 {
     int i;
-    for (i = 0; i < 2; i++) { free(x->set[i].table); x->set[i].table = 0; }
+    for (i = 0; i < 2; i++)
+    {
+        free(x->set[i].table);
+        free(x->set[i].hue_table);
+        x->set[i].table = x->set[i].hue_table = 0;
+    }
 }
 
 /* ------------------------------------------------------- the colour work */
@@ -830,14 +932,19 @@ static const float luma[3] = { 0.2880402f, 0.7118741f, 0.0000857f };
 #define TONE_N  257
 #define GRADE_N 65
 
-/* The curves of one set, worked out once. */
+/* What a preset does, worked out once. */
 typedef struct
 {
-    float tone[TONE_N];         /* sRGB-coded in and out */
+    fsg_xmp_set_t sum;          /* the preset, with the sliders of its look added */
+    fsg_xmp_set_t look;         /* the look at its amount, for what comes after the preset's */
+    float flat[TONE_N];         /* sRGB-coded in and out, like the next ones */
+    float scene[TONE_N];        /* Exposure to Shadows */
+    float tone[TONE_N];         /* Contrast and the curves */
     float chan[3][TONE_N];
+    float curve[TONE_N];        /* room to work */
     float grade[3][GRADE_N];    /* gain over channel^(1/2.2) */
     float cal[9];
-    int   has_tone, has_chan, has_grade, has_cal, has_hsl;
+    int   has_scene, has_tone, has_chan, has_grade, has_cal, has_hsl;
 } plan_t;
 
 /* Exposure: along Camera Raw's own curve from scene light to picture. */
@@ -1007,54 +1114,86 @@ static float grade_tint(const fsg_xmp_set_t *s, int c, float e)
     return g;
 }
 
-static void make_plan(const fsg_xmp_set_t *s, float pivot, plan_t *p)
+/* A slider of a look at an amount other than 100 %. */
+static float at_amount(float v, float a)
 {
-    float curve[TONE_N], warp = 1.0f, top = 0.0f;
-    int i, j, k, r;
+    if (a <= 1.0f) return v * a;
+    v = v < -1.0f ? -1.0f : v > 1.0f ? 1.0f : v;
+    return a * v / (1.0f + (a - 1.0f) * (v < 0.0f ? -v : v));
+}
 
-    memset(p, 0, sizeof *p);
-    if (s->contrast != 0.0f && pivot > 0.0f)
+static void add_look(float *to, const float *look, int n, float a)
+{
+    float v;
+    for (; n--; to++, look++)
     {
-        /* where the measured curve crosses the diagonal */
-        for (i = 12; i < 26 && (int)lr_tone[0][3][i] < i * 65535 / 32; i++) { }
-        top = (float)i;
-        {
-            float d1 = (float)lr_tone[0][3][i] - top * 2047.97f;
-            float d0 = (float)lr_tone[0][3][i - 1] - (top - 1.0f) * 2047.97f;
-            top = (top - d1 / (d1 - d0)) / 32.0f;
-        }
-        warp = log2_(top) / log2_(pivot);
+        v = *to + at_amount(*look, a);
+        *to = v < -1.0f ? -1.0f : v > 1.0f ? 1.0f : v;
     }
-    if (s->curve[0].n >= 2) curve_lut(&s->curve[0], curve);
+}
+
+/* A point curve, or a straight line. At an amount over 1 it is used a second time
+ * for what is over. */
+static void point_curve(const fsg_xmp_curve_t *c, float a, float *out)
+{
+    int i;
+    float y;
+    if (c->n < 2 || a == 0.0f)
+    {
+        for (i = 0; i < TONE_N; i++) out[i] = (float)i / (float)(TONE_N - 1);
+        return;
+    }
+    curve_lut(c, out);
+    if (a < 1.0f)
+        for (i = 0; i < TONE_N; i++) out[i] = mix((float)i / (float)(TONE_N - 1), out[i], a);
+    else if (a > 1.0f)
+    {
+        float *once = malloc(TONE_N * sizeof *once);
+        if (!once) return;
+        memcpy(once, out, TONE_N * sizeof *once);
+        for (i = 0; i < TONE_N; i++)
+        {
+            y = once[i];
+            out[i] = clamp01(y + (at_f(once, TONE_N, y) - y) * (a - 1.0f));
+        }
+        free(once);
+    }
+}
+
+static int is_line(const float *c)
+{
+    int i;
     for (i = 0; i < TONE_N; i++)
     {
-        float v = (float)i / (float)(TONE_N - 1), v0 = v;
-        if (s->exposure != 0.0f) v = expose(v, s->exposure);
-        v = slide(lr_tone[1], v, s->whites);
-        v = slide(lr_tone[2], v, s->blacks);
-        for (j = 0; j < 2; j++)
-        {
-            float a = j ? s->shadows : s->highlights, y;
-            if (a == 0.0f) continue;
-            y = at_u16(lr_local[j][a > 0.0f], 33, v);
-            v = mix(v, y, a < 0.0f ? (a < -1.0f ? 1.0f : -a) : a > 1.0f ? 1.0f : a);
-        }
-        if (s->contrast != 0.0f)
-            v = pow_(slide(lr_tone[0], pow_(v, warp), s->contrast), 1.0f / warp);
-        v = parametric(s, v);
-        if (s->curve[0].n >= 2) v = at_f(curve, TONE_N, v);
-        p->tone[i] = v;
-        if (v - v0 > 1e-4f || v0 - v > 1e-4f) p->has_tone = 1;
+        float d = c[i] - (float)i / (float)(TONE_N - 1);
+        if (d > 1e-4f || d < -1e-4f) return 0;
     }
-    for (i = 1; i < TONE_N; i++) if (p->tone[i] < p->tone[i - 1] && s->curve[0].n < 2) p->tone[i] = p->tone[i - 1];
+    return 1;
+}
 
-    for (j = 0; j < 3; j++)
-    {
-        if (s->curve[j + 1].n >= 2) { curve_lut(&s->curve[j + 1], p->chan[j]); p->has_chan = 1; }
-        else for (i = 0; i < TONE_N; i++) p->chan[j][i] = (float)i / (float)(TONE_N - 1);
-    }
+static void rising(float *c)
+{
+    int i;
+    for (i = 1; i < TONE_N; i++) if (c[i] < c[i - 1]) c[i] = c[i - 1];
+}
 
-    for (i = 0; i < 9; i++) p->cal[i] = (i % 4) ? 0.0f : 1.0f;
+/* Contrast is measured with one middle; this bends the axis to put it at `pivot`. */
+static float contrast_warp(float pivot)
+{
+    const uint16_t *t = lr_tone[0][3];
+    float top, d0, d1;
+    int i;
+    for (i = 12; i < 26 && (int)t[i] < i * 65535 / 32; i++) { }
+    top = (float)i;                             /* where it crosses the diagonal */
+    d1 = (float)t[i] - top * 2047.97f;
+    d0 = (float)t[i - 1] - (top - 1.0f) * 2047.97f;
+    return log2_((top - d1 / (d1 - d0)) / 32.0f) / log2_(pivot);
+}
+
+static void calibration(const fsg_xmp_set_t *s, float m[9])
+{
+    int i, j, k, r;
+    for (i = 0; i < 9; i++) m[i] = (i % 4) ? 0.0f : 1.0f;
     for (i = 0; i < 3; i++)
         for (j = 0; j < 2; j++)
         {
@@ -1062,7 +1201,6 @@ static void make_plan(const fsg_xmp_set_t *s, float pivot, plan_t *p)
             int near_ = a < 0.0f ? 1 : 2, far_ = a < 0.0f ? 0 : 3;
             if (a == 0.0f) continue;
             if (b > 2.0f) b = 2.0f;
-            p->has_cal = 1;
             for (r = 0; r < 3; r++)
             {
                 float ab[2];
@@ -1071,21 +1209,105 @@ static void make_plan(const fsg_xmp_set_t *s, float pivot, plan_t *p)
                     float n1 = (float)lr_cal[i][j][near_][k][r], n2 = (float)lr_cal[i][j][far_][k][r];
                     ab[k] = (b <= 1.0f ? n1 * b : mix(n1, n2, b - 1.0f)) * 1e-4f;
                 }
-                p->cal[r * 3] += ab[0];
-                p->cal[r * 3 + 1] -= ab[0] + ab[1];
-                p->cal[r * 3 + 2] += ab[1];
+                m[r * 3] += ab[0];
+                m[r * 3 + 1] -= ab[0] + ab[1];
+                m[r * 3 + 2] += ab[1];
             }
         }
+}
 
-    for (r = 0; r < 4; r++) if (s->grade_sat[r] != 0.0f || s->grade_lum[r] != 0.0f) p->has_grade = 1;
-    if (p->has_grade)
-        for (i = 0; i < GRADE_N; i++)
+/* The order is Camera Raw's: the look's older table and point curve belong to the profile
+ * and come before Contrast; its parametric and channel curves and its split toning
+ * are a second round after the preset's own; its other sliders add up with them. */
+static void make_plan(const fsg_xmp_t *x, plan_t *p)
+{
+    fsg_xmp_set_t *s = &p->sum, *l = &p->look;
+    float a = x->look_amount, warp;
+    int i, j, r;
+
+    memset(p, 0, sizeof *p);
+    *s = x->set[0];
+    *l = x->set[1];
+    s->exposure += 5.0f * at_amount(l->exposure * 0.2f, a);
+    add_look(&s->contrast, &l->contrast, 1, a);
+    add_look(&s->highlights, &l->highlights, 1, a);
+    add_look(&s->shadows, &l->shadows, 1, a);
+    add_look(&s->whites, &l->whites, 1, a);
+    add_look(&s->blacks, &l->blacks, 1, a);
+    add_look(&s->vibrance, &l->vibrance, 1, a);
+    add_look(&s->saturation, &l->saturation, 1, a);
+    add_look(s->hue, l->hue, 8, a);
+    add_look(s->sat, l->sat, 8, a);
+    add_look(s->lum, l->lum, 8, a);
+    add_look(s->gray, l->gray, 8, a);
+    add_look(s->cal[0], l->cal[0], 6, a);
+    for (i = 0; i < 4; i++)
+    {
+        l->par[i] = at_amount(l->par[i], a);
+        l->grade_sat[i] = at_amount(l->grade_sat[i], a);
+        l->grade_lum[i] = at_amount(l->grade_lum[i], a);
+    }
+
+    if (x->linear_profile)
+        for (i = 0; i < TONE_N; i++) p->flat[i] = flat((float)i / (float)(TONE_N - 1));
+
+    for (i = 0; i < TONE_N; i++)
+    {
+        float v = (float)i / (float)(TONE_N - 1);
+        if (s->exposure != 0.0f) v = expose(v, s->exposure);
+        v = slide(lr_tone[1], v, s->whites);
+        v = slide(lr_tone[2], v, s->blacks);
+        for (j = 0; j < 2; j++)
         {
-            float e = (float)i / (float)(GRADE_N - 1), g = grade_lum(s, e), e2;
-            e2 = clamp01(e * pow_(g, 1.0f / 2.2f));
-            for (j = 0; j < 3; j++) p->grade[j][i] = g * grade_tint(s, j, e2);
+            float b = j ? s->shadows : s->highlights;
+            if (b != 0.0f) v = mix(v, at_u16(lr_local[j][b > 0.0f], 33, v), b < 0.0f ? -b : b);
         }
+        p->scene[i] = v;
+    }
+    rising(p->scene);
+    p->has_scene = !is_line(p->scene);
+
+    warp = s->contrast != 0.0f && x->pivot > 0.0f ? contrast_warp(x->pivot) : 1.0f;
+    point_curve(&l->curve[0], a, p->tone);
+    point_curve(&s->curve[0], 1.0f, p->curve);
+    for (i = 0; i < TONE_N; i++)
+    {
+        float v = p->tone[i];
+        if (s->contrast != 0.0f)
+            v = pow_(slide(lr_tone[0], pow_(v, warp), s->contrast), 1.0f / warp);
+        v = parametric(l, parametric(s, v));
+        p->tone[i] = at_f(p->curve, TONE_N, v);
+    }
+    p->has_tone = !is_line(p->tone);
+
+    for (j = 0; j < 3; j++)
+    {
+        point_curve(&s->curve[j + 1], 1.0f, p->chan[j]);
+        point_curve(&l->curve[j + 1], a, p->curve);
+        for (i = 0; i < TONE_N; i++) p->chan[j][i] = at_f(p->curve, TONE_N, p->chan[j][i]);
+        if (!is_line(p->chan[j])) p->has_chan = 1;
+    }
+
+    for (i = 0; i < 3; i++) for (j = 0; j < 2; j++) if (s->cal[i][j] != 0.0f) p->has_cal = 1;
+    calibration(s, p->cal);
     for (i = 0; i < 8; i++) if (s->hue[i] != 0.0f || s->sat[i] != 0.0f || s->lum[i] != 0.0f) p->has_hsl = 1;
+
+    for (j = 0; j < 3; j++) for (i = 0; i < GRADE_N; i++) p->grade[j][i] = 1.0f;
+    for (r = 0; r < 2; r++)
+    {
+        const fsg_xmp_set_t *t = r ? l : s;
+        for (i = 0; i < 4 && t->grade_sat[i] == 0.0f && t->grade_lum[i] == 0.0f; i++) { }
+        if (i == 4) continue;
+        p->has_grade = 1;
+        for (i = 0; i < GRADE_N; i++)
+            for (j = 0; j < 3; j++)
+            {
+                float was = p->grade[j][i];
+                float e = clamp01((float)i / (float)(GRADE_N - 1) * pow_(was, 1.0f / 2.2f));
+                float g = grade_lum(t, e);
+                p->grade[j][i] = was * g * grade_tint(t, j, clamp01(e * pow_(g, 1.0f / 2.2f)));
+            }
+    }
 }
 
 /* A curve on the brightest and the darkest channel; the middle one keeps its place
@@ -1124,6 +1346,25 @@ static hsv_t to_hsv(const float p[3])
     return o;
 }
 
+static void from_hsv(hsv_t c, float p[3])
+{
+    float h = c.h * (1.0f / 60.0f), ch = c.v * c.s, f, a, b, m;
+    int i = (int)h;
+    f = h - (float)i;
+    m = c.v - ch;
+    a = c.v - ch * f;
+    b = c.v - ch * (1.0f - f);
+    switch (i)
+    {
+    case 0:  p[0] = c.v; p[1] = b; p[2] = m; break;
+    case 1:  p[0] = a; p[1] = c.v; p[2] = m; break;
+    case 2:  p[0] = m; p[1] = c.v; p[2] = b; break;
+    case 3:  p[0] = m; p[1] = a; p[2] = c.v; break;
+    case 4:  p[0] = b; p[1] = m; p[2] = c.v; break;
+    default: p[0] = c.v; p[1] = m; p[2] = a; break;
+    }
+}
+
 /* The two colour bands a hue lies between: weight 1 - w of `i`, w of `i + 1`. */
 static int band(float h, float *w)
 {
@@ -1143,33 +1384,61 @@ static void around(float p[3], float y, float k)
     for (i = 0; i < 3; i++) p[i] = clamp01(y + (p[i] - y) * k);
 }
 
+static float bright(const float p[3]) { return p[0] * luma[0] + p[1] * luma[1] + p[2] * luma[2]; }
+
 /* The numbers below are fitted to the same Camera Raw renders as fsg_lr_data.h. */
-static void saturate_vib(float p[3], float sat, float vib)
+static void vibrance(float p[3], float vib)
 {
     static const float up[8] = { 0.757f, 0.772f, 1.298f, 1.267f, 1.172f, 1.228f, 1.303f, 0.940f };
     static const float dn[8] = { 0.844f, 0.849f, 0.791f, 0.857f, 0.873f, 0.950f, 0.921f, 0.863f };
-    float y;
-    if (vib != 0.0f)
+    hsv_t c = to_hsv(p);
+    float w, k, a;
+    int i = band(c.h, &w);
+    if (vib > 0.0f) { a = 0.886f; k = band_mix(up, i, w) * pow_(1.0f - c.s, 0.903f); }
+    else { a = 0.407f; k = band_mix(dn, i, w) + c.s * (0.037f - 0.417f * c.s); }
+    around(p, mix(bright(p), c.v, a), 1.0f + vib * k);
+}
+
+/* A look table of Adobe's DNG SDK: hue shift in degrees, scales of saturation and
+ * value, over hue (a ring), saturation and value. */
+static void apply_hue_table(const fsg_xmp_set_t *s, float amount, float p[3])
+{
+    const int *d = s->hue_dims;
+    hsv_t c = to_hsv(p);
+    float at[3], o[3] = { 0.0f, 0.0f, 0.0f }, f;
+    int i[3], k, n, srgb = s->hue_srgb && d[2] > 1;
+
+    if (amount < s->hue_min) amount = s->hue_min;
+    if (amount > s->hue_max) amount = s->hue_max;
+    if (srgb) c.v = enc(c.v);
+    at[0] = c.h * (float)d[0] * (1.0f / 360.0f);
+    at[1] = clamp01(c.s) * (float)(d[1] - 1);
+    at[2] = clamp01(c.v) * (float)(d[2] - 1);
+    for (n = 0; n < 3; n++) { i[n] = (int)at[n]; at[n] -= (float)i[n]; }
+    for (k = 0; k < 8; k++)
     {
-        hsv_t c = to_hsv(p);
-        float w, k, a;
-        int i = band(c.h, &w);
-        y = p[0] * luma[0] + p[1] * luma[1] + p[2] * luma[2];
-        if (vib > 0.0f) { a = 0.886f; k = band_mix(up, i, w) * pow_(1.0f - c.s, 0.903f); }
-        else { a = 0.407f; k = band_mix(dn, i, w) + c.s * (0.037f - 0.417f * c.s); }
-        around(p, mix(y, c.v, a), 1.0f + vib * k);
+        const uint8_t *q;
+        int h = i[0] + (k & 1), sa = i[1] + ((k >> 1) & 1), v = i[2] + (k >> 2);
+        float e[3];
+        f = ((k & 1) ? at[0] : 1.0f - at[0]) * ((k & 2) ? at[1] : 1.0f - at[1]) * ((k & 4) ? at[2] : 1.0f - at[2]);
+        if (f <= 0.0f) continue;
+        q = s->hue_table + 20 + 12 * ((v * d[0] + h % d[0]) * d[1] + sa);
+        memcpy(e, q, sizeof e);
+        for (n = 0; n < 3; n++) o[n] += f * e[n];
     }
-    if (sat != 0.0f)
-    {
-        y = p[0] * luma[0] + p[1] * luma[1] + p[2] * luma[2];
-        around(p, y, 1.0f + sat);
-    }
+    c.h += o[0] * amount;
+    while (c.h < 0.0f) c.h += 360.0f;
+    while (c.h >= 360.0f) c.h -= 360.0f;
+    c.s = clamp01(c.s * (1.0f + (o[1] - 1.0f) * amount));
+    c.v = clamp01(c.v * (1.0f + (o[2] - 1.0f) * amount));
+    if (srgb) c.v = dec(c.v);
+    from_hsv(c, p);
 }
 
 static void mixer(const fsg_xmp_set_t *s, float p[3])
 {
     hsv_t c = to_hsv(p);
-    float w, dh, ds, dl, v = c.v, sa = c.s, ch, h, f, a, b, m;
+    float w, dh, ds, dl, v = c.v, sa = c.s, ch, h;
     int i;
     if (c.s <= 0.0f) return;
     i = band(c.h, &w);
@@ -1194,21 +1463,10 @@ static void mixer(const fsg_xmp_set_t *s, float p[3])
     h = c.h + 39.582f * dh;
     if (h < 0.0f) h += 360.0f;
     if (h >= 360.0f) h -= 360.0f;
-    h *= 1.0f / 60.0f;
-    i = (int)h;
-    f = h - (float)i;
-    m = v - ch;
-    a = v - ch * f;
-    b = v - ch * (1.0f - f);
-    switch (i)
-    {
-    case 0:  p[0] = v; p[1] = b; p[2] = m; break;
-    case 1:  p[0] = a; p[1] = v; p[2] = m; break;
-    case 2:  p[0] = m; p[1] = v; p[2] = b; break;
-    case 3:  p[0] = m; p[1] = a; p[2] = v; break;
-    case 4:  p[0] = b; p[1] = m; p[2] = v; break;
-    default: p[0] = v; p[1] = m; p[2] = a; break;
-    }
+    c.h = h;
+    c.s = v > 0.0f ? ch / v : 0.0f;
+    c.v = v;
+    from_hsv(c, p);
 }
 
 static void to_gray(const fsg_xmp_set_t *s, float p[3])
@@ -1217,7 +1475,7 @@ static void to_gray(const fsg_xmp_set_t *s, float p[3])
     float w, m, s2 = c.s * c.s, s10 = s2 * s2 * s2 * s2 * s2, y;
     int i = band(c.h, &w);
     m = band_mix(s->gray, i, w);
-    y = p[0] * luma[0] + p[1] * luma[1] + p[2] * luma[2];
+    y = bright(p);
     if (m != 0.0f)
         y *= exp2_(m * ((m < 0.0f ? 2.5f : 1.0f) * pow_(c.s, 1.2f) + (m < 0.0f ? 3.0f : 2.0f) * s10));
     p[0] = p[1] = p[2] = clamp01(y);
@@ -1258,11 +1516,15 @@ static float table_at(const fsg_xmp_set_t *s, int index, int c, int axis)
     return (float)(uint16_t)((uint32_t)(q[0] | (q[1] << 8)) + same) * (1.0f / 65535.0f);
 }
 
-static void apply_table(const fsg_xmp_set_t *s, float p[3])
+static void apply_table(const fsg_xmp_set_t *s, float amount, float p[3])
 {
     float t[3], f[3], o[3];
     int i[3], c, k, d = s->divs;
 
+    amount *= s->amount;
+    if (amount < s->table_min) amount = s->table_min;
+    if (amount > s->table_max) amount = s->table_max;
+    if (amount == 0.0f) return;
     if (s->primaries == 0) mul3(pro_to_srgb, p, t);
     else if (s->primaries == 2) memcpy(t, p, sizeof t);
     else mul3(table_space[s->primaries == 1 ? 0 : s->primaries - 2][0], p, t);
@@ -1293,31 +1555,39 @@ static void apply_table(const fsg_xmp_set_t *s, float p[3])
             if (w <= 0.0f) continue;
             for (c = 0; c < 3; c++) o[c] += w * table_at(s, (a[0] * d + a[1]) * d + a[2], c, a[c]);
         }
-    for (c = 0; c < 3; c++) o[c] = table_ungamma(s->gamma, mix(t[c], o[c], s->amount));
+    for (c = 0; c < 3; c++) o[c] = table_ungamma(s->gamma, mix(t[c], o[c], amount));
     if (s->primaries == 0) mul3(srgb_to_pro, o, p);
     else if (s->primaries == 2) memcpy(p, o, sizeof o);
     else mul3(table_space[s->primaries == 1 ? 0 : s->primaries - 2][1], o, p);
     for (c = 0; c < 3; c++) p[c] = clamp01(p[c]);
 }
 
-static void apply_set(const fsg_xmp_set_t *s, const plan_t *q, float p[3])
+/* One colour, linear ProPhoto RGB in and out. */
+static void apply(const fsg_xmp_t *x, const plan_t *q, float p[3])
 {
+    const fsg_xmp_set_t *s = &q->sum;
     int c;
+    if (x->linear_profile) tone_rgb(q->flat, p);
     if (q->has_cal)
     {
         mul3(q->cal, p, p);
         for (c = 0; c < 3; c++) p[c] = clamp01(p[c]);
     }
+    if (q->has_scene) tone_rgb(q->scene, p);
+    if (s->saturation != 0.0f && s->mono == 0.0f) around(p, bright(p), 1.0f + s->saturation);
+    for (c = 0; c < 2; c++)
+        if (x->set[c].hue_table) apply_hue_table(&x->set[c], c ? x->look_amount : 1.0f, p);
     if (q->has_tone) tone_rgb(q->tone, p);
     if (q->has_chan)
         for (c = 0; c < 3; c++) p[c] = dec(at_f(q->chan[c], TONE_N, enc(p[c])));
     if (s->mono != 0.0f) to_gray(s, p);
     else
     {
-        saturate_vib(p, s->saturation, s->vibrance);
+        if (s->vibrance != 0.0f) vibrance(p, s->vibrance);
         if (q->has_hsl) mixer(s, p);
     }
-    if (s->table) apply_table(s, p);
+    for (c = 0; c < 2; c++)
+        if (x->set[c].table) apply_table(&x->set[c], c ? x->look_amount : 1.0f, p);
     if (q->has_grade)
         for (c = 0; c < 3; c++)
             p[c] = clamp01(p[c] * at_f(q->grade[c], GRADE_N, pow_(p[c], 1.0f / 2.2f)));
@@ -1325,12 +1595,10 @@ static void apply_set(const fsg_xmp_set_t *s, const plan_t *q, float p[3])
 
 int fsg_xmp_bake(const fsg_xmp_t *x, uint8_t *out, void (*yield)(void))
 {
-    struct { plan_t set[2]; float flat[TONE_N]; } *q = malloc(sizeof *q);
-    int r, g, b, c, i;
+    plan_t *q = malloc(sizeof *q);
+    int r, g, b, c;
     if (!q) return FSG_IMP_E_MEM;
-    for (i = 0; i < 2; i++) make_plan(&x->set[i], x->pivot, &q->set[i]);
-    if (x->linear_profile)
-        for (i = 0; i < TONE_N; i++) q->flat[i] = flat((float)i / (float)(TONE_N - 1));
+    make_plan(x, q);
     for (b = 0; b < N; b++)
     {
         for (g = 0; g < N; g++)
@@ -1341,8 +1609,7 @@ int fsg_xmp_bake(const fsg_xmp_t *x, uint8_t *out, void (*yield)(void))
                 v[1] = dec((float)g * (1.0f / 16.0f));
                 v[2] = dec((float)b * (1.0f / 16.0f));
                 mul3(srgb_to_pro, v, p);
-                if (x->linear_profile) tone_rgb(q->flat, p);
-                for (i = 0; i < 2; i++) if (x->set[i].used) apply_set(&x->set[i], &q->set[i], p);
+                apply(x, q, p);
                 mul3(pro_to_srgb, p, v);
                 for (c = 0; c < 3; c++) *out++ = (uint8_t)(enc(v[c]) * 255.0f + 0.5f);
             }

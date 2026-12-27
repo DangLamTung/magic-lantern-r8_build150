@@ -272,6 +272,7 @@ typedef struct {
   signed char art[FSG_MAX_LABELS];
   int count;
   int sel;
+  int active;          /* the film in the camera, -1 = none applied yet */
   /* Animation. `scroll` is the strip position in 1/256 frame units and is
    * eased by the caller; `tick` is milliseconds for pulses and perforations. */
   int scroll;

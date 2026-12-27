@@ -39,10 +39,9 @@ const char *fsg_import_error(int code)
     case FSG_IMP_E_SHORT:   return "the file is cut short";
     case FSG_IMP_E_1D3D:    return "1D + 3D .cube is not supported";
     case FSG_IMP_E_LOG:     return "made for Log video, not for this shelf";
-    case FSG_IMP_E_BIG:     return "profile table is larger than 33";
+    case FSG_IMP_E_BIG:     return "profile table is larger than 64";
     case FSG_IMP_E_TABLE:   return "profile table can't be read";
     case FSG_IMP_E_PROFILE: return "needs a profile that is not in the file";
-    case FSG_IMP_E_HUETABLE: return "this kind of profile table is not supported";
     case FSG_IMP_E_EMPTY:   return "no colour or tone settings in it";
     default:                return "error";
     }
@@ -53,13 +52,14 @@ static char low(char c)
     return (c >= 'A' && c <= 'Z') ? (char)(c + 32) : c;
 }
 
-static int has_word(const char *s, const char *word)
+/* The place after `word` in `s`, or NULL. */
+static const char *after_word(const char *s, const char *word)
 {
     for (; *s; s++)
     {
         int i = 0;
         while (word[i] && low(s[i]) == word[i]) i++;
-        if (!word[i]) return 1;
+        if (!word[i]) return s + i;
     }
     return 0;
 }
@@ -71,10 +71,25 @@ int fsg_import_log_name(const char *name)
         "log-c", "flog", "f-log", "nlog", "n-log", "dlog", "d-log", "log to",
         "log_to", "log2", "log3",
     };
+    int found = 0;
     unsigned i;
     for (i = 0; i < sizeof words / sizeof words[0]; i++)
-        if (has_word(name, words[i])) return 1;
-    return 0;
+    {
+        const char *p = after_word(name, words[i]);
+        if (!p) continue;
+        found = 1;
+        if (after_word(p, "_to_") || after_word(p, " to ") || after_word(p, "-to-")) return 2;
+    }
+    return found;
+}
+
+/* A whole number after a keyword, -1 if there is none. */
+static int whole(const char *p)
+{
+    int v = -1;
+    while (*p == ' ' || *p == '\t') p++;
+    for (; *p >= '0' && *p <= '9'; p++) if (v < 100000) v = (v < 0 ? 0 : v * 10) + (*p - '0');
+    return v;
 }
 
 /* A decimal number, in millionths. Returns the place after it, NULL if there is none. */
@@ -129,7 +144,7 @@ static int read_line(fsg_src_t *s, char *b, int n)
 }
 
 /* Where the 17 nodes lie on one axis of the file's table. */
-typedef struct { short lo[N]; short fr[N]; } axis_t;
+typedef struct { int lo[N]; short fr[N]; } axis_t;
 
 static void make_axis(axis_t *a, int size, int32_t dmin, int32_t dmax)
 {
@@ -144,7 +159,7 @@ static void make_axis(axis_t *a, int size, int32_t dmin, int32_t dmax)
         if (p > (float)(size - 1)) p = (float)(size - 1);
         lo = (int)p;
         if (lo > size - 2) lo = size - 2;
-        a->lo[i] = (short)lo;
+        a->lo[i] = lo;
         a->fr[i] = (short)((p - (float)lo) * (float)ONE + 0.5f);
     }
 }
@@ -217,17 +232,14 @@ int fsg_cube_read(fsg_src_t *src, int log_name, uint8_t *out)
         {
             if (acc) continue;
             if (!strncmp(p, "TITLE", 5))
-                log_name |= fsg_import_log_name(p + 5);
+            {
+                i = fsg_import_log_name(p + 5);
+                if (i > log_name) log_name = i;
+            }
             else if (!strncmp(p, "LUT_3D_SIZE", 11))
-            {
-                if (!number(p + 11, v)) { rc = FSG_IMP_E_FORMAT; break; }
-                size3 = v[0] / MICRO;
-            }
+                size3 = whole(p + 11);
             else if (!strncmp(p, "LUT_1D_SIZE", 11))
-            {
-                if (!number(p + 11, v)) { rc = FSG_IMP_E_FORMAT; break; }
-                size1 = v[0] / MICRO;
-            }
+                size1 = whole(p + 11);
             else if (!strncmp(p, "DOMAIN_M", 8) && (p[8] == 'I' || p[8] == 'A'))
             {
                 int32_t *d = (p[8] == 'I') ? dmin : dmax;
@@ -248,7 +260,7 @@ int fsg_cube_read(fsg_src_t *src, int log_name, uint8_t *out)
         if (!acc)                               /* first line of the table */
         {
             if (size3 && size1) { rc = FSG_IMP_E_1D3D; break; }
-            if (size < 2 || (size3 && size > 129) || size > 16384) { rc = FSG_IMP_E_FORMAT; break; }
+            if (size < 2 || (size3 && size > 129) || size > 65536) { rc = FSG_IMP_E_FORMAT; break; }
             for (i = 0; i < 3; i++)
             {
                 if (dmax[i] <= dmin[i]) break;
@@ -308,7 +320,7 @@ int fsg_cube_read(fsg_src_t *src, int log_name, uint8_t *out)
         /* A Log conversion turns the darkest sixteenth, which Log never uses, into
          * plain black. The name alone is not enough: "vlog look" is a fair name. */
         o = out + ((N + 1) * N + 1) * 3;
-        if (log_name && o[0] <= 3 && o[1] <= 3 && o[2] <= 3) rc = FSG_IMP_E_LOG;
+        if (log_name == 2 || (log_name && o[0] <= 3 && o[1] <= 3 && o[2] <= 3)) rc = FSG_IMP_E_LOG;
     }
     free(acc);
     return rc;

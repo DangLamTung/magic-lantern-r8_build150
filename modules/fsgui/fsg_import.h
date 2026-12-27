@@ -31,15 +31,15 @@ enum
     FSG_IMP_E_SHORT,            /* the file ends too early                */
     FSG_IMP_E_1D3D,             /* a 1D and a 3D table in one .cube       */
     FSG_IMP_E_LOG,              /* a LUT for Log video                    */
-    FSG_IMP_E_BIG,              /* the profile's table is over 33^3       */
+    FSG_IMP_E_BIG,              /* the profile's table is over 64^3       */
     FSG_IMP_E_TABLE,            /* the profile's table can't be decoded   */
     FSG_IMP_E_PROFILE,          /* only names a profile kept elsewhere    */
-    FSG_IMP_E_HUETABLE,         /* the profile is an older hue table      */
     FSG_IMP_E_EMPTY,            /* nothing in it that a LUT can hold      */
 };
 const char *fsg_import_error(int code);
 
-/* 1 if a file name or TITLE says the LUT is for Log video. */
+/* If a file name or TITLE says the LUT is for Log video: 1 perhaps ("vlog look"),
+ * 2 for sure ("CLog3 to 709"). */
 int fsg_import_log_name(const char *name);
 
 /* `out` gets FSG_IMP_SIZE bytes, red fastest. `log_name` is the answer of
@@ -64,8 +64,8 @@ enum
     FSG_XMP_NO_VIGNETTE = 4,
     FSG_XMP_NO_LOCAL    = 8,    /* masks, brushes, gradients    */
     FSG_XMP_NO_POINT    = 16,   /* Point Color                  */
-    FSG_XMP_NO_TINT     = 32,   /* white balance tint           */
-    FSG_XMP_NO_OLD      = 64,   /* sliders of Lightroom 3 and older */
+    FSG_XMP_NO_TINT     = 32,   /* white balance shift, shadows tint */
+    FSG_XMP_NO_AUTO     = 64,   /* Auto Tone, which looks at the photo */
     FSG_XMP_NO_PROFILE  = 128,  /* set by the caller for look_missing */
 };
 
@@ -89,6 +89,11 @@ typedef struct
     uint8_t *table;             /* the unpacked record, NULL = none */
     int   dims, divs, primaries, gamma;
     float amount;               /* 1 = as made */
+    float table_min, table_max; /* the amounts it can be used at */
+    /* the older table: hue shift, saturation and value scales over HSV */
+    uint8_t *hue_table;
+    int   hue_dims[3], hue_srgb;
+    float hue_min, hue_max;
     int   used;                 /* some setting is not zero */
 } fsg_xmp_set_t;
 
@@ -99,7 +104,8 @@ typedef struct
     float tint;
     float pivot;                /* grey level that Contrast leaves alone, 0..1 */
     int   skipped;              /* FSG_XMP_NO_* */
-    int   look_missing;         /* 1: names a profile that is not in the file, 2: a hue table */
+    int   look_missing;         /* names a profile that is not in the file */
+    float look_amount;          /* how much of set[1], 0..2 */
     int   linear_profile;       /* made for a profile without contrast */
     char  look_name[40];
 } fsg_xmp_t;

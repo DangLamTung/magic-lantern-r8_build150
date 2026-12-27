@@ -889,11 +889,17 @@ void fsg_draw_shelf(const fsg_shelf_t *s)
              s->stock.soup ? s->stock.soup : "Standard C-41");
     y += 98;
 
-    /* Active status pill */
-    fsg_fill(mx, y, mw, 24, FSG_GREEN_DARK);
-    rect_outline(mx, y, mw, 24, FSG_GREEN);
-    fsg_text(mx + 10, y + 6, FSG_T_SMALL, FSG_WHITE, FSG_GREEN_DARK,
-             s->photo && s->photo[0] ? "SET = DEVELOP" : "ACTIVE LOOK");
+    /* Status pill: green only on the film that is in the camera */
+    if ((s->photo && s->photo[0]) || s->sel == s->active) {
+      fsg_fill(mx, y, mw, 24, FSG_GREEN_DARK);
+      rect_outline(mx, y, mw, 24, FSG_GREEN);
+      fsg_text(mx + 10, y + 6, FSG_T_SMALL, FSG_WHITE, FSG_GREEN_DARK,
+               s->photo && s->photo[0] ? "SET = DEVELOP" : "ACTIVE LOOK");
+    } else {
+      fsg_fill(mx, y, mw, 24, FSG_BG_DEEP);
+      rect_outline(mx, y, mw, 24, FSG_GREY);
+      fsg_text(mx + 10, y + 6, FSG_T_SMALL, FSG_GREY, FSG_BG_DEEP, "SET = APPLY");
+    }
   }
 
   /* ---- Right Column: label + vector scope ------------------------------- */
