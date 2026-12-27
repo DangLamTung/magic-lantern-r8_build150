@@ -53,22 +53,22 @@
  *  struct raw_pixblock: see RAW_PB_A..H in src/raw.h */
 #define CONFIG_RAW_LE14
 
-/** MMU remap pool: one 64 kB page of remap space reserved in .bss (so the
- *  boot-time user_mem steal stays tiny and never trips MINIMUM_USER_MEM_LEFT),
- *  plus up to 32 more 64 kB pages taken on demand from Canon's AllocateMemory
- *  pool by mmu_reserve_pages_for_patches(). Open Gate (26-27 pages) together
- *  with gyroprb (4) needs 30-31 of the 33. 24 runtime L2 tables + 1 for the
- *  boot page = 25 distinct 1 MB ROM sections remappable at once. The per-call
- *  block is kept at 4 pages because R8's AllocateMemory pool fragments (a
- *  single ~710 kB request has been seen to fail where 4-page steps worked on
- *  R6). HEAP_RESERVE is what stays free for Canon; it is an estimate: camera
- *  crash logs show ~1.3 MB free with 65-77 patches in, and asserts at
- *  446-702 kB free. */
+/** MMU remap pool: ROM is remapped in 4 kB pages, so a patch costs 4 kB of RAM,
+ *  not 64. With 64 kB pages Open Gate alone took ~2.1 MB of Canon's
+ *  AllocateMemory pool and was refused when that had 2831 kB free.
+ *  The 64 kB of remap space taken at boot hold the first 16 pages; up to 96 more
+ *  come on demand from the same pool by mmu_reserve_pages_for_patches(), at
+ *  most 16 (68 kB) per AllocateMemory call because the pool fragments.
+ *  32 runtime L2 tables + 1 for the boot page = 33 distinct 1 MB ROM sections
+ *  remappable at once. HEAP_RESERVE is what stays free for Canon; it is an
+ *  estimate: camera crash logs show ~1.3 MB free with 65-77 patches in, and
+ *  asserts at 446-702 kB free. */
+#define CONFIG_MMU_SMALL_PAGES
 #define CONFIG_MMU_REMAP_PAGES            1
 #define CONFIG_MMU_RUNTIME_PAGES          0
-#define CONFIG_MMU_RUNTIME_PAGES_MAX      32
-#define CONFIG_MMU_RUNTIME_L2_TABLES      24
-#define CONFIG_MMU_RUNTIME_PAGES_PER_BLOCK 4
+#define CONFIG_MMU_RUNTIME_PAGES_MAX      96
+#define CONFIG_MMU_RUNTIME_L2_TABLES      32
+#define CONFIG_MMU_RUNTIME_PAGES_PER_BLOCK 16
 #define CONFIG_MMU_RUNTIME_HEAP_RESERVE   (768 * 1024)
 
 /** Take the whole remap space (one 64 kB page + the 0x4900 L1 table + L2 tables
@@ -76,5 +76,5 @@
  *  in .bss. On R8 1.5.0 an 86 kB .bss growth alone makes user_mem_len fall below
  *  MINIMUM_USER_MEM_LEFT (0x80010), and my_create_init_task() then spins in
  *  `fail: while(1)` - which is exactly the boot hang seen with CONFIG_MMU_REMAP.
- *  0x1C000 covers 1 boot page + 24 L2 tables + L1 with room to spare. */
+ *  0x1C000 covers 1 boot page, its L2 table and the L1 table with room to spare. */
 #define CONFIG_MMU_RUNTIME_SPACE          0x1C000

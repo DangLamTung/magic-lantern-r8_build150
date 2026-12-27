@@ -248,6 +248,10 @@ CFLAGS += -DCONFIG_MODULES_MODEL_SYM=\"$(ML_MODULES_SYM_NAME)\"
 $(BUILD_DIR)/$(ML_MODULES_SYM_NAME): $(BUILD_DIR)/magiclantern.sym | $(BUILD_DIR)
 	$(CP) $(BUILD_DIR)/magiclantern.sym $(BUILD_DIR)/$(ML_MODULES_SYM_NAME)
 
+# Keep the module symbol table strictly in sync whenever autoexec.bin is built
+# directly (a stale .sym causes CPU exceptions in module_task on real hardware).
+$(BUILD_DIR)/autoexec.bin: $(BUILD_DIR)/$(ML_MODULES_SYM_NAME)
+
 zip_contents:: $(BUILD_DIR)/$(ML_MODULES_SYM_NAME) \
                modules.hidden modules.included \
                $(MODULES_DIR)/$(BUILD_DIR)/default_modules_complete | $(BUILD_DIR)

@@ -1191,6 +1191,7 @@ void ogate_encsize2_apply(void *priv, int delta) {
 int og_live_applied;
 uint32_t og_live_addr[8];
 uint32_t og_live_old[8];
+uint32_t og_live_new[8]; /* what we wrote, see ogate_restore_ram_u32() */
 int og_live_n;
 
 void ogate_live_apply(void *priv, int delta) {
@@ -1216,6 +1217,7 @@ void ogate_live_apply(void *priv, int delta) {
       continue;
     og_live_addr[og_live_n] = a;
     og_live_old[og_live_n] = v;
+    og_live_new[og_live_n] = nv;
     og_live_n++;
     *(volatile uint32_t *)(uintptr_t)a = nv;
     ogate_clean_ram_u32(a);
@@ -1248,6 +1250,7 @@ void ogate_live_apply(void *priv, int delta) {
 int og_enclive_applied;
 uint32_t og_enclive_addr[16];
 uint32_t og_enclive_old[16];
+uint32_t og_enclive_new[16];
 int og_enclive_n;
 
 void ogate_encsize_live_apply(void *priv, int delta) {
@@ -1272,6 +1275,7 @@ void ogate_encsize_live_apply(void *priv, int delta) {
       break;
     og_enclive_addr[og_enclive_n] = a + 4u;
     og_enclive_old[og_enclive_n] = h;
+    og_enclive_new[og_enclive_n] = th;
     og_enclive_n++;
     *(volatile uint32_t *)(uintptr_t)(a + 4u) = th;
     ogate_clean_ram_u32(a + 4u);
@@ -1297,17 +1301,30 @@ void ogate_encsize_live_apply(void *priv, int delta) {
  * Gate is enabled we therefore re-apply them from a 1 Hz CBR: the writes only
  * happen while the value is still the stock one, so this is idempotent and
  * safe. */
-static void ogate_record_ram_write(uint32_t *addrs, uint32_t *olds, int *n,
-                                   int max_n, uint32_t addr, uint32_t oldv) {
+static int ogate_record_ram_write(uint32_t *addrs, uint32_t *olds,
+                                  uint32_t *news, int *n, int max_n,
+                                  uint32_t addr, uint32_t oldv, uint32_t newv) {
   int j;
-  for (j = 0; j < *n; j++)
-    if (addrs[j] == addr)
-      return;
-  if (*n < max_n) {
-    addrs[*n] = addr;
-    olds[*n] = oldv;
+  for (j = 0; j < *n && addrs[j] != addr; j++)
+    ;
+  if (j >= max_n)
+    return 0; /* cannot be undone later: leave the word alone */
+  addrs[j] = addr;
+  olds[j] = oldv;
+  news[j] = newv;
+  if (j == *n)
     (*n)++;
-  }
+  return 1;
+}
+
+/* Undo one RAM write. Canon rebuilds these words when the movie mode changes:
+ * a word that no longer holds our value is Canon's, and stays as it is. */
+int ogate_restore_ram_u32(uint32_t addr, uint32_t ours, uint32_t stock) {
+  if (*(volatile uint32_t *)(uintptr_t)addr != ours)
+    return 0;
+  *(volatile uint32_t *)(uintptr_t)addr = stock;
+  ogate_clean_ram_u32(addr);
+  return 1;
 }
 
 void ogate_live_repatch(void) {
@@ -1322,8 +1339,10 @@ void ogate_live_repatch(void) {
   for (a = OG_ENC_LIVE_LO; a + 4u < OG_ENC_LIVE_HI; a += 4u) {
     if (*(volatile uint32_t *)(uintptr_t)a == OG_ENC_LIVE_W &&
         *(volatile uint32_t *)(uintptr_t)(a + 4u) == OG_ENC_LIVE_H) {
-      ogate_record_ram_write(og_enclive_addr, og_enclive_old, &og_enclive_n, 16,
-                             a + 4u, OG_ENC_LIVE_H);
+      if (!ogate_record_ram_write(og_enclive_addr, og_enclive_old,
+                                  og_enclive_new, &og_enclive_n, 16, a + 4u,
+                                  OG_ENC_LIVE_H, th))
+        continue;
       og_enclive_applied = 1;
       *(volatile uint32_t *)(uintptr_t)(a + 4u) = th;
       ogate_clean_ram_u32(a + 4u);
@@ -1338,7 +1357,9 @@ void ogate_live_repatch(void) {
     else if (v == OG_LIVE_W2_OLD)
       nv = OG_LIVE_W2_NEW;
     if (nv) {
-      ogate_record_ram_write(og_live_addr, og_live_old, &og_live_n, 8, a, v);
+      if (!ogate_record_ram_write(og_live_addr, og_live_old, og_live_new,
+                                  &og_live_n, 8, a, v, nv))
+        continue;
       og_live_applied = 1;
       *(volatile uint32_t *)(uintptr_t)a = nv;
       ogate_clean_ram_u32(a);

@@ -22,6 +22,85 @@ static int fsg_rec_atoi(const char *s)
     return neg ? -v : v;
 }
 
+static char fsg_ascii_upper(char c)
+{
+    return (c >= 'a' && c <= 'z') ? (char)(c - 'a' + 'A') : c;
+}
+
+static int fsg_starts_ci(const char *s, const char *prefix)
+{
+    while (*prefix)
+    {
+        if (fsg_ascii_upper(*s++) != fsg_ascii_upper(*prefix++))
+            return 0;
+    }
+    return 1;
+}
+
+static int fsg_clamp_i(int v, int lo, int hi)
+{
+    return (v < lo) ? lo : (v > hi) ? hi : v;
+}
+
+static int fsg_round_k(int k)
+{
+    int r = ((k + FSG_WB_K_STEP / 2) / FSG_WB_K_STEP) * FSG_WB_K_STEP;
+    return fsg_clamp_i(r, FSG_WB_K_MIN, FSG_WB_K_MAX);
+}
+
+int fsg_wb_mode_to_canon(int mode)
+{
+    switch (mode)
+    {
+    case FSG_WB_MODE_AWB:      return 0; /* WB_AUTO */
+    case FSG_WB_MODE_DAYLIGHT: return 1; /* WB_SUNNY */
+    case FSG_WB_MODE_SHADE:    return 8; /* WB_SHADE */
+    case FSG_WB_MODE_CLOUDY:   return 2; /* WB_CLOUDY */
+    case FSG_WB_MODE_TUNGSTEN: return 3; /* WB_TUNGSTEN */
+    case FSG_WB_MODE_FLUOR:    return 4; /* WB_FLUORESCENT */
+    case FSG_WB_MODE_KELVIN:   return 9; /* WB_KELVIN */
+    default:                   return -1;
+    }
+}
+
+int fsg_wb_mode_from_canon(int canon_mode)
+{
+    switch (canon_mode)
+    {
+    case 0:  return FSG_WB_MODE_AWB;
+    case 1:  return FSG_WB_MODE_DAYLIGHT;
+    case 8:  return FSG_WB_MODE_SHADE;
+    case 2:  return FSG_WB_MODE_CLOUDY;
+    case 3:  return FSG_WB_MODE_TUNGSTEN;
+    case 4:  return FSG_WB_MODE_FLUOR;
+    case 9:  return FSG_WB_MODE_KELVIN;
+    default: return (canon_mode < 0) ? FSG_WB_MODE_KEEP : FSG_WB_MODE_AWB;
+    }
+}
+
+static int fsg_parse_wb_mode(const char *v)
+{
+    if (!v || !*v) return FSG_WB_MODE_KEEP;
+    if (fsg_starts_ci(v, "KEEP"))        return FSG_WB_MODE_KEEP;
+    if (fsg_starts_ci(v, "AWB") ||
+        fsg_starts_ci(v, "AUTO"))        return FSG_WB_MODE_AWB;
+    if (fsg_starts_ci(v, "DAYLIGHT") ||
+        fsg_starts_ci(v, "SUNNY"))       return FSG_WB_MODE_DAYLIGHT;
+    if (fsg_starts_ci(v, "SHADE"))       return FSG_WB_MODE_SHADE;
+    if (fsg_starts_ci(v, "CLOUDY"))      return FSG_WB_MODE_CLOUDY;
+    if (fsg_starts_ci(v, "TUNGSTEN"))    return FSG_WB_MODE_TUNGSTEN;
+    if (fsg_starts_ci(v, "FLUOR"))       return FSG_WB_MODE_FLUOR;
+    if (fsg_starts_ci(v, "KELVIN") ||
+        fsg_ascii_upper(v[0]) == 'K')    return FSG_WB_MODE_KELVIN;
+    if (v[0] >= '0' && v[0] <= '9')
+    {
+        int n = fsg_rec_atoi(v);
+        if (n >= 0 && n < FSG_WB_MODE_COUNT) return n;
+        return fsg_wb_mode_from_canon(n);
+    }
+    return FSG_WB_MODE_KEEP;
+}
+
 static void fsg_rec_trim(char *s)
 {
     size_t n = strlen(s);
@@ -41,7 +120,10 @@ static void fsgui_load_rec(int idx, const char *bin_name)
     fsg_recs[idx].valid = 0;
     fsg_recs[idx].wb_ba = 0;
     fsg_recs[idx].wb_gm = 0;
+    fsg_recs[idx].wb_mode = FSG_WB_MODE_KEEP;
+    fsg_recs[idx].wb_k = 0;
     fsg_recs[idx].aspect = -1;
+    fsg_recs[idx].group = -1;
     fsg_recs[idx].name[0] = '\0';
     fsg_recs[idx].brand[0] = '\0';
 
@@ -77,22 +159,76 @@ static void fsgui_load_rec(int idx, const char *bin_name)
             char *k = line, *v = eq + 1;
             while (*k == ' ') k++;
             while (*v == ' ') v++;
-            if (!strncmp(k, "NAME=", 5) || !strcmp(k, "NAME"))
+            if (fsg_starts_ci(k, "NAME="))
                 snprintf(fsg_recs[idx].name, sizeof(fsg_recs[idx].name), "%s", v);
-            else if (!strncmp(k, "BRAND=", 6))
+            else if (fsg_starts_ci(k, "BRAND="))
                 snprintf(fsg_recs[idx].brand, sizeof(fsg_recs[idx].brand), "%s", v);
-            else if (!strncmp(k, "WB_BA=", 6))
-                fsg_recs[idx].wb_ba = fsg_rec_atoi(v);
-            else if (!strncmp(k, "WB_GM=", 6))
-                fsg_recs[idx].wb_gm = fsg_rec_atoi(v);
-            else if (!strncmp(k, "ASPECT=", 7))
+            else if (fsg_starts_ci(k, "WB_MODE="))
+                fsg_recs[idx].wb_mode = fsg_parse_wb_mode(v);
+            else if (fsg_starts_ci(k, "WB_K="))
+            {
+                int kv = fsg_rec_atoi(v);
+                if (kv > 0)
+                    fsg_recs[idx].wb_k = fsg_round_k(kv);
+            }
+            else if (fsg_starts_ci(k, "WB_BA="))
+                fsg_recs[idx].wb_ba = fsg_clamp_i(fsg_rec_atoi(v), -9, 9);
+            else if (fsg_starts_ci(k, "WB_GM="))
+                fsg_recs[idx].wb_gm = fsg_clamp_i(fsg_rec_atoi(v), -9, 9);
+            else if (fsg_starts_ci(k, "ASPECT="))
                 fsg_recs[idx].aspect = fsg_rec_atoi(v);
+            else if (fsg_starts_ci(k, "GROUP="))
+            {
+                int g = fsg_rec_atoi(v);
+                if (g >= 0 && g < FSG_GRP_COUNT)
+                    fsg_recs[idx].group = g;
+            }
             fsg_rec_trim(fsg_recs[idx].name);
             fsg_rec_trim(fsg_recs[idx].brand);
         }
         line = nl ? nl + 1 : NULL;
     }
+    if (fsg_recs[idx].wb_k >= FSG_WB_K_MIN && fsg_recs[idx].wb_mode == FSG_WB_MODE_KEEP)
+        fsg_recs[idx].wb_mode = FSG_WB_MODE_KELVIN;
     fsg_recs[idx].valid = 1;
+}
+
+static void fsg_swap(void *a, void *b, unsigned n)
+{
+    char *p = a, *q = b;
+    while (n--)
+    {
+        char t = *p;
+        *p++ = *q;
+        *q++ = t;
+    }
+}
+
+/* Put the films in shelf order: by group, then by name. labels[] points at
+ * fsg_names[] and art[] is -1 for every film, so neither has to move. */
+static void fsgui_sort_films(int count)
+{
+    for (int i = 0; i < count; i++)
+    {
+        int g = fsg_recs[i].valid ? fsg_recs[i].group : -1;
+        fsg_group[i] = (unsigned char)((g >= 0) ? g
+            : fsg_film_group(fsg_names[i], fsg_recs[i].valid ? fsg_recs[i].brand : ""));
+    }
+    for (int i = 0; i < count - 1; i++)
+    {
+        int m = i;
+        for (int j = i + 1; j < count; j++)
+        {
+            int d = (int)fsg_group[j] - (int)fsg_group[m];
+            if (d < 0 || (d == 0 && fsg_name_cmp(fsg_names[j], fsg_names[m]) < 0))
+                m = j;
+        }
+        if (m == i) continue;
+        fsg_swap(fsg_paths[i], fsg_paths[m], sizeof(fsg_paths[0]));
+        fsg_swap(fsg_names[i], fsg_names[m], sizeof(fsg_names[0]));
+        fsg_swap(&fsg_recs[i], &fsg_recs[m], sizeof(fsg_recs[0]));
+        fsg_swap(&fsg_group[i], &fsg_group[m], 1);
+    }
 }
 
 void fsgui_scan_films(void)
@@ -165,8 +301,24 @@ void fsgui_scan_films(void)
             snprintf(fsg_names[i], sizeof(fsg_names[i]), "%s", demo[i]);
             fsg_shelf.labels[i] = fsg_names[i];
             fsg_shelf.art[i] = -1;
+            fsg_recs[i].valid = 0;
         }
         fsg_shelf.count = 4;
+    }
+    fsgui_sort_films(fsg_shelf.count);
+
+    if (fsg_active_name[0])
+    {
+        for (int i = 0; i < fsg_shelf.count; i++)
+        {
+            if (!strcmp(fsg_names[i], fsg_active_name))
+            {
+                fsg_active_idx = i;
+                fsg_shelf.sel = i;
+                fsg_sel_req = i;
+                break;
+            }
+        }
     }
 
     if (fsg_shelf.sel < 0 || fsg_shelf.sel >= fsg_shelf.count)
@@ -201,7 +353,7 @@ void fsgui_update_stock_meta(void)
     const char *nm;
     const char *brand = "CUSTOM";
     const char *pal_brand = "Kodak";
-    int iso = 400;
+    int iso;
     int mono = 0;
     int kelvin = 5500;
 
@@ -217,11 +369,14 @@ void fsgui_update_stock_meta(void)
         pal_brand = "Fujifilm";
     }
     else if (fsg_str_has(nm, "cinestill") || fsg_str_has(nm, "cinema") ||
-             fsg_str_has(nm, "800t") || fsg_str_has(nm, "tungsten"))
+             fsg_str_has(nm, "800t") || fsg_str_has(nm, "64t") ||
+             fsg_str_has(nm, "tungsten"))
     {
         brand = "CINESTILL";
         pal_brand = "CineStill";   /* spelling fs_brand_colour() matches */
-        kelvin = 3200;
+        if (fsg_str_has(nm, "800t") || fsg_str_has(nm, "64t") ||
+            fsg_str_has(nm, "tungsten"))
+            kelvin = 3200;
     }
     else if (fsg_str_has(nm, "tri-x") || fsg_str_has(nm, "b&w") ||
              fsg_str_has(nm, "t-rex") || fsg_str_has(nm, "ilford") ||
@@ -238,6 +393,8 @@ void fsgui_update_stock_meta(void)
         pal_brand = "Kodak";
     }
 
+    /* Fuji's digital looks and custom looks have no speed: 0 hides the ISO box. */
+    iso = (fsg_group[idx] == FSG_GRP_FUJI_SIM || fsg_group[idx] == FSG_GRP_LOOK) ? 0 : 400;
     if (fsg_str_has(nm, "800"))      iso = 800;
     else if (fsg_str_has(nm, "400")) iso = 400;
     else if (fsg_str_has(nm, "200")) iso = 200;
@@ -246,16 +403,39 @@ void fsgui_update_stock_meta(void)
     else if (fsg_str_has(nm, "64"))  iso = 64;
     else if (fsg_str_has(nm, "50"))  iso = 50;
 
+    /* The group knows more films than the words above, e.g. Double-X and Plus-X. */
+    if (fsg_group[idx] == FSG_GRP_BW) mono = 1;
+    if (fsg_recs[idx].valid && fsg_recs[idx].brand[0]) brand = fsg_recs[idx].brand;
+    {
+        static char where[32];
+        int first = idx, last = idx;
+        while (first > 0 && fsg_group[first - 1] == fsg_group[idx]) first--;
+        while (last < fsg_shelf.count - 1 && fsg_group[last + 1] == fsg_group[idx]) last++;
+        snprintf(where, sizeof(where), "%s  %d/%d", fsg_group_names[fsg_group[idx]],
+                 idx - first + 1, last - first + 1);
+        fsg_shelf.counter = where;
+    }
+
     fsg_shelf.stock.name   = nm;
     fsg_shelf.stock.brand  = brand;
-    fsg_shelf.stock.kind   = mono ? "B&W Negative" : "Color Film";
+    {
+        int g = fsg_group[idx];
+        int slide = (g == FSG_GRP_KODAK_SLIDE || g == FSG_GRP_FUJI_SLIDE || fsg_str_has(nm, "64t"));
+        fsg_shelf.stock.kind = (g == FSG_GRP_BW) ? "B&W" : slide ? "SLIDE"
+            : (g == FSG_GRP_FUJI_SIM || g == FSG_GRP_LOOK) ? "COLOUR LOOK" : "COLOUR NEG";
+        fsg_shelf.stock.soup = (g == FSG_GRP_FUJI_SIM || g == FSG_GRP_LOOK) ? "none"
+            : fsg_str_has(nm, "kodachrome") ? "K-14" : slide ? "E-6"
+            : (g == FSG_GRP_BW && !fsg_str_has(nm, "xp2")) ? "B&W" : "C-41";
+    }
     fsg_shelf.stock.code   = nm;
     fsg_shelf.stock.iso    = iso;
     fsg_shelf.stock.kelvin = kelvin;
 
     if (fsg_recs[idx].valid)
     {
-        if (fsg_recs[idx].wb_ba || fsg_recs[idx].wb_gm)
+        if (fsg_recs[idx].wb_k >= FSG_WB_K_MIN)
+            fsg_shelf.stock.kelvin = fsg_recs[idx].wb_k;
+        else if (fsg_recs[idx].wb_ba || fsg_recs[idx].wb_gm)
             fsg_shelf.stock.kelvin = 5400 + fsg_recs[idx].wb_ba * 150;
     }
 
@@ -311,18 +491,91 @@ int fsgui_inject_test_lens(const char **out_name)
     return 0;
 }
 
-/* Push the Fuji-style pair (r,b) onto the camera's own WB shift axes.
+void fsgui_sync_wb_from_camera(void)
+{
+    int idx = (fsg_active_idx >= 0 && fsg_active_idx < fsg_shelf.count)
+              ? fsg_active_idx : fsg_shelf.sel;
+
+    if (fsg_wb.kelvin < FSG_WB_K_MIN || fsg_wb.kelvin > FSG_WB_K_MAX)
+    {
+        int ck = (int)lens_info.kelvin;
+        if (ck >= FSG_WB_K_MIN && ck <= FSG_WB_K_MAX)
+            fsg_wb.kelvin = fsg_round_k(ck);
+        else
+            fsg_wb.kelvin = 5500;
+    }
+
+    if (!fsg_wb.moved && fsg_wb.wb_mode == FSG_WB_MODE_KEEP)
+    {
+        fsg_wb.wb_mode = fsg_wb_mode_from_canon((int)lens_info.wb_mode);
+        fsg_wb.r = fsg_clamp_i(-(int)lens_info.wbs_gm, -9, 9);
+        fsg_wb.b = fsg_clamp_i(-(int)lens_info.wbs_ba, -9, 9);
+        fsg_wb.ba = -fsg_wb.b;
+        fsg_wb.gm = -fsg_wb.r;
+    }
+
+    if (idx >= 0 && idx < fsg_shelf.count && fsg_recs[idx].valid)
+    {
+        fsg_wb.stock_ba = fsg_recs[idx].wb_ba;
+        fsg_wb.stock_gm = fsg_recs[idx].wb_gm;
+        fsg_wb.stock_mode = fsg_recs[idx].wb_mode;
+        fsg_wb.stock_k = fsg_recs[idx].wb_k;
+    }
+    else
+    {
+        fsg_wb.stock_ba = 0;
+        fsg_wb.stock_gm = 0;
+        fsg_wb.stock_mode = FSG_WB_MODE_KEEP;
+        fsg_wb.stock_k = 0;
+    }
+}
+
+/* Push Canon R8 WB Mode & Kelvin directly via Photo PropMgr IDs
+ * (0x8000000D / 0x8000000E). Never call lens_set_kelvin() or push
+ * DSLR-only PROP_WB_MODE_LV (0x80050018), whose PROP_LEN is 0 on R8
+ * and triggers ML ASSERT in src/property.c:614. */
+static void fsgui_push_camera_wb(int wb_mode, int kelvin)
+{
+    if (wb_mode == FSG_WB_MODE_KELVIN)
+    {
+        int cm = 9; /* WB_KELVIN */
+        int k = (kelvin >= FSG_WB_K_MIN && kelvin <= FSG_WB_K_MAX)
+                ? fsg_round_k(kelvin) : 5500;
+        prop_request_change_unfiltered(0x8000000Du /* PROP_WB_MODE_PH */, &cm, 4);
+        prop_request_change_unfiltered(0x8000000Eu /* PROP_WB_KELVIN_PH */, &k, 4);
+    }
+    else if (wb_mode > FSG_WB_MODE_KEEP)
+    {
+        int cm = fsg_wb_mode_to_canon(wb_mode);
+        if (cm >= 0)
+            prop_request_change_unfiltered(0x8000000Du /* PROP_WB_MODE_PH */, &cm, 4);
+    }
+}
+
+/* Push WB Mode / Kelvin and Fuji-style shift pair (r,b) onto the camera.
  * Mapping documented in gui/fsg_wb.h: Fuji Blue + (cooler) -> Canon B/A -,
  * Fuji Red + (warmer) -> Canon G/M -. Payload format matches src/shoot.c:
  * a 32-bit int with the signed value masked into the low byte. */
 void fsgui_apply_wb(void)
 {
-    int ba = -fsg_wb.b;
-    int gm = -fsg_wb.r;
+    int r = fsg_clamp_i(fsg_wb.r, -9, 9);
+    int b = fsg_clamp_i(fsg_wb.b, -9, 9);
+    int ba = -b;
+    int gm = -r;
     int v;
 
+    fsg_wb.r = r;
+    fsg_wb.b = b;
     fsg_wb.ba = ba;
     fsg_wb.gm = gm;
+
+    if (fsg_wb.wb_mode == FSG_WB_MODE_KELVIN)
+    {
+        int k = (fsg_wb.kelvin >= FSG_WB_K_MIN && fsg_wb.kelvin <= FSG_WB_K_MAX)
+                ? fsg_round_k(fsg_wb.kelvin) : 5500;
+        fsg_wb.kelvin = k;
+    }
+    fsgui_push_camera_wb(fsg_wb.wb_mode, fsg_wb.kelvin);
 
     v = ba & 0xFF;
     prop_request_change_unfiltered(0x80000011u /* PROP_WBS_BA */, &v, 4);
@@ -331,6 +584,82 @@ void fsgui_apply_wb(void)
 
     fsg_wb.applied = 1;
     fsg_wb.apply_ms = 1500;
+}
+
+int fsgui_save_wb_rec(int idx)
+{
+    char path[96];
+    char buf[FSGUI_REC_MAX + 1];
+    const char *base;
+    char stem[64];
+    size_t n;
+    int len;
+    int ba, gm, k;
+    const char *name;
+    const char *brand;
+    int aspect;
+    FILE *f;
+
+    if (idx < 0 || idx >= fsg_shelf.count)
+        idx = (fsg_active_idx >= 0 && fsg_active_idx < fsg_shelf.count)
+              ? fsg_active_idx : fsg_shelf.sel;
+    if (idx < 0 || idx >= fsg_shelf.count || fsg_paths[idx][0] == '\0')
+        return -1;
+
+    base = strrchr(fsg_paths[idx], '/');
+    base = base ? base + 1 : fsg_paths[idx];
+    n = strlen(base);
+    if (n < 5) return -2;
+    n -= 4;
+    if (n >= sizeof(stem)) n = sizeof(stem) - 1;
+    memcpy(stem, base, n);
+    stem[n] = '\0';
+    snprintf(path, sizeof(path), "%s%s.REC", FSGUI_FILM_DIR, stem);
+
+    name = (fsg_recs[idx].valid && fsg_recs[idx].name[0])
+           ? fsg_recs[idx].name : fsg_names[idx];
+    brand = (fsg_recs[idx].valid && fsg_recs[idx].brand[0])
+            ? fsg_recs[idx].brand : "CUSTOM";
+    aspect = fsg_recs[idx].valid ? fsg_recs[idx].aspect : -1;
+    ba = -fsg_clamp_i(fsg_wb.b, -9, 9);
+    gm = -fsg_clamp_i(fsg_wb.r, -9, 9);
+    k = (fsg_wb.kelvin >= FSG_WB_K_MIN && fsg_wb.kelvin <= FSG_WB_K_MAX)
+        ? fsg_round_k(fsg_wb.kelvin) : 5500;
+
+    if (fsg_wb.wb_mode == FSG_WB_MODE_KELVIN)
+    {
+        len = snprintf(buf, sizeof(buf),
+                       "NAME=%s\nBRAND=%s\nWB_MODE=%s\nWB_K=%d\nWB_BA=%d\nWB_GM=%d\nASPECT=%d\n",
+                       name, brand, fsg_wb_mode_name(fsg_wb.wb_mode), k, ba, gm, aspect);
+    }
+    else
+    {
+        len = snprintf(buf, sizeof(buf),
+                       "NAME=%s\nBRAND=%s\nWB_MODE=%s\nWB_BA=%d\nWB_GM=%d\nASPECT=%d\n",
+                       name, brand, fsg_wb_mode_name(fsg_wb.wb_mode), ba, gm, aspect);
+    }
+    if (len > 0 && len < (int)sizeof(buf) && fsg_recs[idx].valid && fsg_recs[idx].group >= 0)
+        len += snprintf(buf + len, sizeof(buf) - (size_t)len, "GROUP=%d\n", fsg_recs[idx].group);
+    if (len <= 0 || len >= (int)sizeof(buf)) return -3;
+
+    f = FIO_CreateFile(path);
+    if (!f) return -4;
+    int wrote = FIO_WriteFile(f, buf, (uint32_t)len);
+    FIO_CloseFile(f);
+    if (wrote != len) return -5;
+
+    fsg_recs[idx].valid = 1;
+    fsg_recs[idx].wb_mode = fsg_wb.wb_mode;
+    fsg_recs[idx].wb_k = (fsg_wb.wb_mode == FSG_WB_MODE_KELVIN) ? k : 0;
+    fsg_recs[idx].wb_ba = ba;
+    fsg_recs[idx].wb_gm = gm;
+    fsg_wb.stock_ba = ba;
+    fsg_wb.stock_gm = gm;
+    fsg_wb.stock_mode = fsg_recs[idx].wb_mode;
+    fsg_wb.stock_k = fsg_recs[idx].wb_k;
+    fsg_wb.saved_rec = 1;
+    fsgui_update_stock_meta();
+    return 0;
 }
 
 static void fsgui_log(const char *stage, const char *path, int size, int rc)
@@ -361,7 +690,7 @@ void fsgui_log_line(const char *fmt, ...)
     if (lf) { FIO_WriteFile(lf, lb, ln); FIO_CloseFile(lf); }
 }
 
-/* ---- ML/SETTINGS/FSGUI.CFG : active film + UI options ---- */
+/* ---- ML/SETTINGS/FILMSEL.CFG : active film ---- */
 void fsgui_cfg_save(void)
 {
     char b[256];
@@ -503,15 +832,40 @@ int fsgui_apply_film(int idx)
         prop_request_change_unfiltered(FSGUI_STYLE_PROP, &style, sizeof(style));
     }
 
-    /* Recipe side-car: apply signed WB shift (-9..+9) together with the film,
-     * still only on the user's explicit SET. */
-    if (fsg_recs[idx].valid &&
-        (fsg_recs[idx].wb_ba || fsg_recs[idx].wb_gm))
+    /* Recipe side-car: always apply signed WB shift (resetting to 0/0 when
+     * the new film has no offset), plus optional WB mode / Kelvin. */
     {
-        int v = (int)fsg_recs[idx].wb_ba;
+        int ba = fsg_recs[idx].valid ? fsg_clamp_i(fsg_recs[idx].wb_ba, -9, 9) : 0;
+        int gm = fsg_recs[idx].valid ? fsg_clamp_i(fsg_recs[idx].wb_gm, -9, 9) : 0;
+        int wmode = fsg_recs[idx].valid ? fsg_recs[idx].wb_mode : FSG_WB_MODE_KEEP;
+        int wk = fsg_recs[idx].valid ? fsg_recs[idx].wb_k : 0;
+        int v;
+
+        if (wmode == FSG_WB_MODE_KELVIN && wk >= FSG_WB_K_MIN)
+            fsgui_push_camera_wb(FSG_WB_MODE_KELVIN, wk);
+        else if (wmode > FSG_WB_MODE_KEEP)
+            fsgui_push_camera_wb(wmode, 0);
+
+        v = ba & 0xFF;
         prop_request_change_unfiltered(0x80000011u /* PROP_WBS_BA */, &v, 4);
-        v = (int)fsg_recs[idx].wb_gm;
+        v = gm & 0xFF;
         prop_request_change_unfiltered(0x80000010u /* PROP_WBS_GM */, &v, 4);
+
+        fsg_wb.r = -gm;
+        fsg_wb.b = -ba;
+        fsg_wb.ba = ba;
+        fsg_wb.gm = gm;
+        fsg_wb.stock_ba = ba;
+        fsg_wb.stock_gm = gm;
+        fsg_wb.stock_mode = wmode;
+        fsg_wb.stock_k = wk;
+        if (wmode > FSG_WB_MODE_KEEP)
+            fsg_wb.wb_mode = wmode;
+        if (wk >= FSG_WB_K_MIN)
+            fsg_wb.kelvin = fsg_round_k(wk);
+        fsg_wb.moved = 0;
+        fsg_wb.applied = 1;
+        fsg_wb.saved_rec = 0;
     }
 
     fsg_active_idx = idx;
@@ -531,10 +885,11 @@ int fsgui_save_aspect(int sel)
     if (sel < 0 || sel >= FSGUI_ASPECT_N) return -1;
     f = FIO_CreateFile(FSGUI_ASPECT_PATH);
     if (!f) return -2;
-    FIO_WriteFile(f, (void *)fsg_aspects[sel].label,
-                  (uint32_t)strlen(fsg_aspects[sel].label));
-    FIO_WriteFile(f, "\n", 1);
+    int len = (int)strlen(fsg_aspects[sel].label);
+    int ok = FIO_WriteFile(f, (void *)fsg_aspects[sel].label, (uint32_t)len) == len;
+    if (FIO_WriteFile(f, "\n", 1) != 1) ok = 0;
     FIO_CloseFile(f);
+    if (!ok) return -3;
     fsg_aspect_saved = sel;
     return 0;
 }
@@ -735,14 +1090,16 @@ unsigned int fsgui_probe_cbr(unsigned int ctx)
     (void)ctx;
     int t;
 
-    /* Deferred init: run SD scan + cfg load AFTER boot & SensorDriverState
-     * INT-10h have settled (never inside MODULE_INIT). */
+    /* Deferred init: wait past Canon's cold-boot SensorDriverState window
+     * and never scan 30+ ML/FILM .REC files at boot (CRASH15/16). Film
+     * scanning runs on-demand when Film Shelf is opened. */
+    if (get_ms_clock() < 10000 || RECORDING)
+        return 0;
+
     if (!fsgui_boot_done)
     {
         uint32_t sz = 0;
         fsgui_boot_done = 1;
-        fsgui_scan_films();
-        fsgui_update_stock_meta();
         fsgui_cfg_load();
         /* Order matters: fsgui_creator_ensure() runs fs_creator_defaults() (memset 0) the
          * first time, which would wipe the grain/hal we just synced from the bridge
@@ -765,7 +1122,7 @@ unsigned int fsgui_probe_cbr(unsigned int ctx)
         }
     }
 
-    if (fsgui_probe_ticks < 0)
+    if (fsgui_probe_ticks == -1)
     {
         uint32_t sz = 0;
         if (FIO_GetFileSize("ML/SETTINGS/FSGUI_TEST.RUN", &sz) != 0)

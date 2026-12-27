@@ -108,6 +108,19 @@ uint32_t font_by_name(char *file, uint32_t fg_color, uint32_t bg_color)
     return FONT_DYN(dyn_fonts - 1, fg_color, bg_color);
 }
 
+/* Like font_by_name(), for a font that need not be on the card: returns 0, without a message, if
+ * the file is missing, doesn't load, or no font slot is free. */
+uint32_t font_by_name_optional(char *file)
+{
+    char filename[64];
+    uint32_t size;
+    snprintf(filename, sizeof(filename), "ML/FONTS/%s.RBF", file);
+    if (dyn_fonts >= MAX_DYN_FONTS || FIO_GetFileSize(filename, &size) != 0 || size == 0)
+        return 0;
+    uint32_t f = font_by_name(file, COLOR_WHITE, COLOR_BLACK);
+    return FONT_ID(f) == FONT_ID(FONT_CANON) ? 0 : f;
+}
+
 static void alloc_cTable(font *f) {
 
     // Calculate additional values for font
@@ -229,7 +242,7 @@ static inline int rbf_font_height(font *rbf_font) {
 }
 //-------------------------------------------------------------------
 static inline int rbf_char_width(font *rbf_font, int ch) {
-    return rbf_font->wTable[ch];
+    return (unsigned char)rbf_font->wTable[(uint8_t)ch];
 }
 
 //-------------------------------------------------------------------
@@ -352,6 +365,7 @@ static void FAST font_draw_char_shadow(font *rbf_font, int x, int y, char *cdata
 
 //-------------------------------------------------------------------
 static int FAST rbf_draw_char(font *rbf_font, int x, int y, int ch, int fontspec) {
+    ch = (uint8_t)ch;
     // Get char data pointer
     char* cdata = rbf_font_char(rbf_font, ch);
     
@@ -388,6 +402,9 @@ static int rbf_draw_string_c(font *rbf_font, int x, int y, const char *str, int 
               i++;
               continue;
           }
+          /* Ported from rizmarino/magiclantern-eosr v5.129: skip glyphs past BMP_W_PLUS so
+           * text never wraps into the left edge of the next row. */
+          if (x + l + rbf_char_width(rbf_font, *str) > BMP_W_PLUS) { str++; i++; continue; }
           l+=rbf_draw_char(rbf_font, x+l, y, *str++, (i==c)?fontspec1:fontspec2);
           ++i;
      }
@@ -443,7 +460,7 @@ static int rbf_draw_clipped_string(font *rbf_font, int x, int y, const char *str
         // Draw chars from string up to max pixel length
         indent = 1;
         int condensed = 0;
-        while (*str && l+rbf_char_width(rbf_font, *str)<=maxlen)
+        while (*str && l+rbf_char_width(rbf_font, *str)<=maxlen && x+l+rbf_char_width(rbf_font, *str) <= BMP_W_PLUS)
         {
             l += rbf_draw_char(rbf_font, x+l, y, *str, fontspec | (condensed ? FONT_CONDENSED : 0) );
             int l0 = l;
@@ -480,7 +497,7 @@ static int rbf_draw_clipped_string(font *rbf_font, int x, int y, const char *str
     else
     {
         // Draw chars from string up to max pixel length
-        while (*str && l+rbf_char_width(rbf_font, *str)<=maxlen)
+        while (*str && l+rbf_char_width(rbf_font, *str)<=maxlen && x+l+rbf_char_width(rbf_font, *str) <= BMP_W_PLUS)
         {
             l+=rbf_draw_char(rbf_font, x+l, y, *str++, fontspec);
             i++;

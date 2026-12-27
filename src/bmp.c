@@ -532,6 +532,16 @@ void bmp_set_palette_rgba(uint8_t idx, uint32_t argb)
     }
 }
 
+void bmp_set_menu_ui_colors(const uint32_t *rgb)
+{
+    if (!rgb) return;
+    for (int i = 0; i < MUI_NCOLORS; i++)
+    {
+        bmp_set_palette_rgba((uint8_t)(MUI_COLOR_FIRST + i), 0xFF000000u | rgb[i]);
+    }
+    ml_refresh_display_needed = 1;
+}
+
 uint32_t indexed2rgb(uint8_t color)
 {
     if (color < RGB_LUT_SIZE)

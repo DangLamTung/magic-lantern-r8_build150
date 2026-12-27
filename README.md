@@ -374,7 +374,7 @@ The QEMU companion's `scripts/build_r8_ml.sh` builds the core + modules in one s
 ├── autoexec.bin                     ← platform/R8.150/build/autoexec.bin
 └── ML/
     ├── MODULES/                     ← R8_150.sym + modules/*.mo (+ raw_video/mlv_lite/mlv_lite.mo)
-    ├── FONTS/                       ← data/fonts/*
+    ├── FONTS/                       ← data/fonts/* (optional: CANON40.RBF, see below)
     ├── CROPMKS/                     ← data/cropmks/* (e.g. XPAN271.BMP)
     ├── SETTINGS/                    ← module .cfg files and <module>.en enable files
     ├── LOGS/                        ← logs written by modules
@@ -386,6 +386,7 @@ The QEMU companion's `scripts/build_r8_ml.sh` builds the core + modules in one s
 ```
 
 - Enable a module by creating an empty `ML/SETTINGS/<module>.en` file (or via the ML Modules menu). On R8, `raw.video.enabled` is **not** persisted: turn `RAW video` on in the `Movie` menu each session.
+- Canon letters and icons for the `Canon` menu style are not bundled, because they are Canon's. Make the file from your own ROM dump with `python3 tools/make_canon_menu_font.py --rom gang100.bin --out CANON40.RBF` (needs Pillow) and copy it to `ML/FONTS/`. Don't share or commit it. Without it the menu uses ML's own font.
 - Remove `ML/MODULES/LOADING.LCK` if a previous boot was interrupted.
 - Never copy `*.RUN` test markers from QEMU/CI to a real card; delete stale `CRASH*.LOG`/`ASSERT*.LOG` before a run.
 - **Assets not bundled**: firmware (`gang100.bin`), film recipes (`ML/FILM/*.BIN`, labels, `SHELF.DAT`), LUT `.lut`/`.cube` files, sound WAVs. Build them with the companion tools: `tools/shelf_art/make_shelf_dat.py`, `scripts/r8_film_loader.py`, `scripts/make_test_luts.py`, `scripts/clog2_make.py`; film/LUT tests are in `sd_card/ML/...` of the companion repo.

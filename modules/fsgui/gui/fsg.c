@@ -181,6 +181,21 @@ static int strip_can_accent(const char *lbl, int idx)
   return (idx & 1) ? FSG_AMBER : FSG_RED_HI;
 }
 
+/* The strip has room for two short words, so leave the maker's name out:
+ * "Kodak Portra 400" -> "Portra 400". */
+static const char *strip_label(const char *lbl)
+{
+  static const char *const maker[] = { "Kodak ", "Fujifilm ", "Fujicolor ",
+                                       "Fuji ", "Ilford ", "Cinestill ",
+                                       "CineStill " };
+  if (!lbl) return "";
+  for (unsigned i = 0; i < sizeof maker / sizeof maker[0]; i++) {
+    size_t n = strlen(maker[i]);
+    if (!strncmp(lbl, maker[i], n) && lbl[n]) return lbl + n;
+  }
+  return lbl;
+}
+
 static void mini_can_icon(int x, int y, int h, int accent, int active)
 {
   int cw = 16;
@@ -228,6 +243,13 @@ static void film_strip(const fsg_shelf_t *s)
   for (int i = 0; i < n; i++) {
     /* Continuous signed distance from the center gate in 1/256 stock units */
     int d = i * 256 - scr;
+    if (n >= FSG_RING_MIN) {
+      /* ring: draw each film on the side where it is nearer to the gate */
+      int ring = n * 256;
+      d %= ring;
+      if (d >= ring / 2) d -= ring;
+      else if (d < -ring / 2) d += ring;
+    }
     int ad = absi(d);
 
     /* M-Film pose_of() non-linear carousel spread:
@@ -288,7 +310,7 @@ static void film_strip(const fsg_shelf_t *s)
       fsg_text(x + 5, y + fh - 15, FSG_T_SMALL,
                in_gate ? FSG_AMBER : FSG_GREY_DIM, body, "%s", num);
     } else {
-      const char *lbl = s->labels[i] ? s->labels[i] : "";
+      const char *lbl = strip_label(s->labels[i]);
       int accent = strip_can_accent(lbl, i);
       mini_can_icon(x + 5, y + 1, fh, accent, in_gate);
 
@@ -594,7 +616,7 @@ static void cassette_card(const fsg_shelf_t *s,
            FSG_SLOT(FSG_SL_ACCENT), "%s", brand);
   fsg_text(x + 7, y + 27, FSG_T_SMALL, FSG_SLOT(FSG_SL_INK),
            FSG_SLOT(FSG_SL_PAPER), "%s", code);
-  if (art && art->iso == 0)
+  if ((art ? art->iso : s->stock.iso) == 0)
     fsg_text(x + 7, y + 46, FSG_T_LARGE, FSG_SLOT(FSG_SL_INK),
              FSG_SLOT(FSG_SL_PAPER), "LOOK");
   else
@@ -760,10 +782,11 @@ void fsg_draw_shelf(const fsg_shelf_t *s)
   /* ---- Left Column: Emulsion identity, description, ColorChecker -------- */
   {
     const int lx = px + 18, lw = div1 - lx - 14;
-    fsg_text(lx, py + 12, FSG_T_SMALL, FSG_GREY_DIM, FSG_PANEL, "EMULSION");
+    fsg_text(lx, py + 12, FSG_T_SMALL, FSG_GREY, FSG_PANEL, "%s",
+             s->counter ? s->counter : "EMULSION");
 
     /* ISO pill in top-right of left column, in the brand colour */
-    if (!(art && art->kind == 4 && art->iso == 0))   /* OM looks: no speed */
+    if ((art && art->iso) || s->stock.iso)   /* looks have no speed */
     {
       char iso_buf[16];
       snprintf(iso_buf, sizeof iso_buf, "ISO %d",
@@ -781,14 +804,10 @@ void fsg_draw_shelf(const fsg_shelf_t *s)
     {
       static const char *const bn[] = { NULL, "Kodak", "Fujifilm", "Ilford",
                                         "CineStill" };
-      static const char *const kn[] = { NULL, "COLOUR NEG", "SLIDE", "B&W",
-                                        "COLOUR LOOK" };
       const char *b = (art && art->brand >= 1 && art->brand <= 4)
                           ? bn[art->brand]
                           : (art ? "Custom" : (s->stock.brand ? s->stock.brand : ""));
-      const char *k = (art && art->kind >= 1 && art->kind <= 4)
-                          ? kn[art->kind]
-                          : (s->stock.kind ? s->stock.kind : "");
+      const char *k = s->stock.kind ? s->stock.kind : "";
       fsg_text(lx, py + 62, FSG_T_SMALL, FSG_WHITE, FSG_PANEL, "%s  -  %s", b, k);
     }
 

@@ -22,7 +22,6 @@
 #include "r8_audio.h"
 #include "crx_size.h"
 #include "crx_status.h"
-#include "r8_addrs.h"
 #include "../../r8_common/r8_mem.h"
 #include "../../r8_common/r8_strbuf.h"
 #include "../../r8_common/r8_fio.h"

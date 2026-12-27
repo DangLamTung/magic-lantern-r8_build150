@@ -196,6 +196,47 @@ int32_t replace_large_page_in_l2_table(uint32_t addr, uint32_t replacement, uint
     return 0;
 }
 
+// L2 entry for a 4kB small page, from flags in large page format (the attribute bits are elsewhere)
+static uint32_t small_page_entry(uint32_t physaddr, uint32_t flags)
+{
+    uint32_t small = flags & 0xe3c;     // nG, S, APX, AP, C, B: the same place in both
+    small |= (flags & 0x7000) >> 6;     // TEX
+    small |= (flags & 0x8000) >> 15;    // XN
+    return (physaddr & 0xfffff000) | small | 2;
+}
+
+// point one small (4kB) page of an L2 table to a different part of physical memory
+// The large page around it is split first if needed: the other 15 small pages keep its target and attributes.
+// addr: virtual address of the page (4kB aligned), within the 1MB range of the L2 table
+// replacement: physical address, 4kB aligned
+// l2tableaddr: physical address of L2 table (1024 bytes, 1024-byte alignment)
+// flags: flags for the new entry, in large page format
+int32_t replace_small_page_in_l2_table(uint32_t addr, uint32_t replacement, uint32_t l2tableaddr, uint32_t flags)
+{
+    if (l2tableaddr & 0x3ff || addr & 0xfff || replacement & 0xfff) {
+        return -1;
+    }
+    uint32_t *entry = (uint32_t *)l2tableaddr + ((addr >> 12) & 0xf0);
+    if ((entry[0] & 3) == 1) {
+        uint32_t large = entry[0];
+        for (uint32_t m = 0; m < 16; m++) {
+            entry[m] = small_page_entry((large & 0xffff0000) + m * 0x1000, large);
+        }
+    }
+    entry[(addr >> 12) & 0xf] = small_page_entry(replacement, flags);
+    return 0;
+}
+
+// where the small page of an L2 table that holds addr points to, if that isn't addr itself, else 0
+uint32_t small_page_target(uint32_t addr, uint32_t l2tableaddr)
+{
+    uint32_t entry = ((uint32_t *)l2tableaddr)[(addr >> 12) & 0xff];
+    if (!(entry & 2) || ((entry ^ addr) & 0xfffff000) == 0) {
+        return 0;
+    }
+    return entry & 0xfffff000;
+}
+
 // replace a 64kB large ROM page with its RAM copy
 // romaddr: start of ROM page (64kB aligned), has to fall within the range of L2 table
 // ramaddr: suitable 64kB aligned RAM address, caller is responsible for the

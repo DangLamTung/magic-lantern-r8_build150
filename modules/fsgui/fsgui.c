@@ -8,17 +8,20 @@ char           fsg_paths[FSG_MAX_LABELS][96];
 char           fsg_names[FSG_MAX_LABELS][36];
 int            fsg_real_files;
 
-static volatile int   fsg_run;
+volatile int   fsg_run;
 static volatile int   fsg_task_alive;     /* draw task has not finished its cleanup */
-static volatile int   fsg_screen;        /* 0 shelf, 1 aspect, 2 wb,
-                                          * 3 tools, 4 colour creator      */
+static void          *fsg_draw_stack;
+extern WEAK_FUNC(ret_0) uint32_t task_create_own_stack(const char *name, uint32_t prio, uint32_t stack_size,
+                                                       void *entry, void *arg, void **stack_mem);
+volatile int   fsg_screen;        /* 0 shelf, 1 aspect, 2 wb,
+                                   * 3 tools, 4 colour creator      */
 fs_creator_t   fsg_cr;             /* the 12-wedge wheel's state     */
 /* In-shutter grain/halation switch. Lives in the menu only: yuvhook re-reads the
  * bridge file on demand, so persisting it here is not required. */
 int            fsg_photo_look_on;
 int            fsg_hal_radius_from_recipe = 16;
 int            fsg_cr_ready;
-static volatile int   fsg_cr_save_req;    /* PLAY pressed on the wheel      */
+volatile int   fsg_cr_save_req;    /* PLAY pressed on the wheel      */
 char           fsg_slot_names[FS_CREATOR_SLOTS][24];
 
 /* Cheap signature of everything the creator screen draws, so the 30 ms loop can
@@ -48,15 +51,22 @@ int      fsg_cr_sig_valid;
 static int      fsg_cr_refresh;
 
 volatile int   fsg_sel_req = -1;  /* requested selection from keys */
-static volatile int   fsg_apply_req;     /* 1 = SET pressed, apply selected */
-static volatile int   fsg_apply_busy;
+volatile int   fsg_apply_req;     /* 1 = SET pressed, apply selected */
+volatile int   fsg_apply_busy;
 static volatile int   fsg_dump_req;      /* 1 = dump User Def 1 blob to SD */
-static volatile int   fsg_wb_req;        /* 1 = SET pressed on the WB screen */
-static volatile int   fsg_aspect_req;    /* 1..FSGUI_ASPECT_N = aspect idx+1 to save */
-static volatile int   fsg_tool_req;      /* 1..3 = tool index+1 requested */
+volatile int   fsg_wb_req;        /* 1 = SET pressed on the WB screen */
+volatile int   fsg_wb_save_req;   /* 1 = PLAY pressed on the WB screen */
+/* 0=OFF, 1=REC (Photo LV), 2=* AE-Lock, 3=AF Point [ ], 4=TRASH (hold=ML) */
+static CONFIG_INT("fsgui.shortcut_btn", fsg_shortcut_btn, 1);
+static volatile int fsg_trash_down;
+static volatile int fsg_trash_task_active;
+static void *fsg_trash_stack;
+static volatile int fsg_shortcut_eat_up;
+volatile int   fsg_aspect_req;    /* 1..FSGUI_ASPECT_N = aspect idx+1 to save */
+volatile int   fsg_tool_req;      /* 1..3 = tool index+1 requested */
 volatile int   fsg_lens_req;      /* 1 = inject a fake RF lens for testing */
 
-static int            fsg_set_count;
+int            fsg_set_count;
 static int            fsg_last_rc = -999;
 uint32_t       fsg_last_len;
 static char           fsg_status[64];
@@ -64,15 +74,38 @@ static char           fsg_status[64];
 /* ---- .REC recipe side-car support (ML/FILM/<NAME>.REC) ---- */
 
 fsg_rec_t      fsg_recs[FSG_MAX_LABELS];
+unsigned char  fsg_group[FSG_MAX_LABELS];   /* FSG_GRP_* of each film, in shelf order */
 int            fsg_active_idx = -1;
 char           fsg_active_name[40];
 
-/* Persistent UI state (ML/SETTINGS/FSGUI.CFG) */
 static int            fsg_last_key;         /* diagnostics: last module key code */
 static volatile int   fsg_last_raw_key = -1; /* diagnostics: last raw event->param (never wiped) */
 static volatile int   fsg_key_hist[4] = { -1, -1, -1, -1 }; /* last 4 raw params (< 0x9F) */
 static volatile int   fsg_key_log[32];      /* user button/dial params (< 0x9F) for FSGUI_KEYS.LOG */
 static volatile int   fsg_key_log_n;
+
+/* Codes above half-shutter are Canon's own events, except that a button Canon has
+ * given another job (LEFT and UP in LiveView can have one) seems to arrive as such a
+ * code too. Keep the ones that are not in the list below, so that FSGUI_KEYS.LOG and
+ * the status line can tell which code a key that does nothing sends. */
+static volatile int   fsg_odd_key[8];
+static volatile int   fsg_odd_key_n;
+static volatile int   fsg_odd_key_last = -1;
+
+static int fsg_is_background_event(int p)
+{
+    return p == 0xAA || p == 0xAB || p == 0xBB || p == 0xC5 || p == 0xC7 || p == 0xF9;
+}
+
+static void fsg_note_odd_key(int p)
+{
+    int i;
+    if (p <= 0x9F || p > 0xFF || fsg_is_background_event(p)) return;
+    fsg_odd_key_last = p;
+    for (i = 0; i < fsg_odd_key_n; i++)
+        if (fsg_odd_key[i] == p) return;
+    if (fsg_odd_key_n < 8) fsg_odd_key[fsg_odd_key_n++] = p;
+}
 static volatile int   fsg_close_req;        /* 1 = SET applied, return to LiveView */
 
 /* ---- Aspect Ratio picker (screen 1). The numeric PropMgr id for the
@@ -89,11 +122,11 @@ const fsg_aspect_t fsg_aspects[FSGUI_ASPECT_N] =
     { "1:1  Square",      "Canon 1:1 slot",                  1 },
 };
 
-static int            fsg_aspect_sel;
+int            fsg_aspect_sel;
 int            fsg_aspect_saved = -1;
 
 /* ---- Tools screen (screen 3) ---- */
-static int            fsg_tool_sel;
+int            fsg_tool_sel;
 static const char    *fsg_tool_labels[FSGUI_TOOL_N] =
 {
     "Dump User Def 1 -> SD",
@@ -226,8 +259,8 @@ static void fsgui_draw_task(void *unused)
     fsg_shelf.title = "FILM SHELF";
     fsg_shelf.grain = 0;
     fsg_shelf.strength = 100;
-    fsg_shelf.hint_l = "LEFT/RIGHT film  Q screen";
-    fsg_shelf.hint_r = "SET apply  MENU exit";
+    fsg_shelf.hint_l = "Swipe/Tap: Film   Q: Screen";
+    fsg_shelf.hint_r = "SET/Tap: Apply   MENU: Close";
 
     fsgui_scan_films();
 
@@ -271,6 +304,7 @@ static void fsgui_draw_task(void *unused)
     }
     fsg_sel_req = -1;
     fsgui_update_stock_meta();
+    fsgui_sync_wb_from_camera();
     fsg_spring.x = fsg_shelf.sel * 65536;
 
     /* Optional canister artwork pack */
@@ -284,7 +318,12 @@ static void fsgui_draw_task(void *unused)
      * ML Menu. Wait 120 ms so close_canon_menu() from gui_stop_menu() finishes
      * first. */
     msleep(120);
-    SetGUIRequestMode(lv ? FSGUI_CANON_GUIMODE_LV : FSGUI_CANON_GUIMODE_MENU);
+    int gui_mode = lv ? FSGUI_CANON_GUIMODE_LV : FSGUI_CANON_GUIMODE_MENU;
+    int gui_mode_lost = 0;
+    int gui_mode_check = get_ms_clock();
+    SetGUIRequestMode(gui_mode);
+    fsg_odd_key_n = 0;
+    fsg_odd_key_last = -1;
 
     while (fsg_run)
     {
@@ -294,7 +333,21 @@ static void fsgui_draw_task(void *unused)
         if (get_halfshutter_pressed())
         {
             fsg_run = 0;
+            fsgui_touch_mark_close();
             break;
+        }
+
+        /* Canon can leave this mode by itself after about a second (the ML menu had
+         * the same problem, see menu_ensure_canon_dialog). LEFT and UP then get their
+         * Canon jobs back, so ask again, but only a few times. */
+        if (get_ms_clock() - gui_mode_check > 1000)
+        {
+            gui_mode_check = get_ms_clock();
+            if (get_gui_mode() != gui_mode && gui_mode_lost < 5 && !gui_menu_shown())
+            {
+                gui_mode_lost++;
+                SetGUIRequestMode(gui_mode);
+            }
         }
 
         /* Pause drawing while ML menu is on top */
@@ -305,9 +358,19 @@ static void fsgui_draw_task(void *unused)
 
         if (fsg_sel_req >= 0 && fsg_sel_req < fsg_shelf.count)
         {
+            int half = fsg_shelf.count * 32768;
             fsg_shelf.sel = fsg_sel_req;
             fsg_sel_req = -1;
             fsgui_update_stock_meta();
+
+            /* The strip is a ring: go from the last film to the first over the
+             * edge, not back through all the others. */
+            if (fsg_shelf.count >= FSG_RING_MIN)
+            {
+                int d = fsg_shelf.sel * 65536 - fsg_spring.x;
+                if (d > half)       fsg_spring.x += 2 * half;
+                else if (d < -half) fsg_spring.x -= 2 * half;
+            }
         }
 
         fsg_chrome_init();
@@ -369,8 +432,8 @@ static void fsgui_draw_task(void *unused)
                 badge_buf[36] = '\0';
                 fsg_shelf.badge = badge_buf;
             }
-            fsg_shelf.hint_l = "< > / Wheel: Browse";
-            fsg_shelf.hint_r = "SET: Apply   MENU: Close";
+            fsg_shelf.hint_l = "INFO: Screen  L/R: Film  UP/DOWN: Group";
+            fsg_shelf.hint_r = "SET: Apply  MENU: Close";
             fsg_draw_shelf(&fsg_shelf);
             break;
         }
@@ -424,10 +487,35 @@ static void fsgui_draw_task(void *unused)
         {
             fsg_wb_req = 0;
             fsgui_apply_wb();
-            snprintf(fsg_status, sizeof(fsg_status),
-                     "WB applied: BA=%d GM=%d (R%s%d B%s%d)",
-                     fsg_wb.ba, fsg_wb.gm,
-                     fsg_sgn(fsg_wb.r), fsg_wb.r, fsg_sgn(fsg_wb.b), fsg_wb.b);
+            if (fsg_wb.wb_mode == FSG_WB_MODE_KELVIN)
+            {
+                snprintf(fsg_status, sizeof(fsg_status),
+                         "WB: %dK (R%s%d B%s%d)",
+                         fsg_wb.kelvin,
+                         fsg_sgn(fsg_wb.r), fsg_wb.r, fsg_sgn(fsg_wb.b), fsg_wb.b);
+            }
+            else
+            {
+                snprintf(fsg_status, sizeof(fsg_status),
+                         "WB: %s (R%s%d B%s%d)",
+                         fsg_wb_mode_name(fsg_wb.wb_mode),
+                         fsg_sgn(fsg_wb.r), fsg_wb.r, fsg_sgn(fsg_wb.b), fsg_wb.b);
+            }
+        }
+
+        if (fsg_wb_save_req)
+        {
+            int target = (fsg_active_idx >= 0 && fsg_active_idx < fsg_shelf.count)
+                         ? fsg_active_idx : fsg_shelf.sel;
+            int rc;
+            fsg_wb_save_req = 0;
+            rc = fsgui_save_wb_rec(target);
+            if (rc == 0 && target >= 0 && target < fsg_shelf.count)
+                snprintf(fsg_status, sizeof(fsg_status),
+                         "SAVED WB -> %s.REC (rc=%d)", fsg_names[target], rc);
+            else
+                snprintf(fsg_status, sizeof(fsg_status),
+                         "SAVE WB FAILED (rc=%d)", rc);
         }
 
         if (fsg_aspect_req)
@@ -510,6 +598,7 @@ static void fsgui_draw_task(void *unused)
         {
             fsg_close_req = 0;
             fsg_run = 0;
+            fsgui_touch_mark_close();
             gui_stop_menu();
             clrscr();
             msleep(120);
@@ -525,6 +614,10 @@ static void fsgui_draw_task(void *unused)
             break;
         }
 
+        if (fsg_odd_key_last >= 0)
+        {
+            bmp_printf(FONT_SMALL, 390, 452, "key %02X", fsg_odd_key_last);
+        }
         if (fsg_status[0])
         {
             bmp_printf(FONT_SMALL, 20, 452, "%s", fsg_status);
@@ -538,9 +631,10 @@ static void fsgui_draw_task(void *unused)
     fsg_chrome_reset();
     clrscr();
     SetGUIRequestMode(0);       /* exit GUIMODE_ML_MENU back to LiveView IDLE */
+    fsgui_touch_mark_close();
 
     /* Save captured raw keycodes to ML/LOGS/FSGUI_KEYS.LOG for diagnosis. */
-    if (fsg_key_log_n > 0)
+    if (fsg_key_log_n > 0 || fsg_odd_key_n > 0)
     {
         char kb[256];
         int pos = snprintf(kb, sizeof(kb), "n=%d sel=%d cnt=%d keys:",
@@ -551,6 +645,10 @@ static void fsgui_draw_task(void *unused)
             pos += snprintf(kb + pos, sizeof(kb) - (size_t)pos, " %02X",
                             fsg_key_log[i] & 0xFF);
         }
+        pos += snprintf(kb + pos, sizeof(kb) - (size_t)pos, " | mode lost %d, other:",
+                        gui_mode_lost);
+        for (i = 0; i < fsg_odd_key_n && pos < (int)sizeof(kb) - 8; i++)
+            pos += snprintf(kb + pos, sizeof(kb) - (size_t)pos, " %02X", fsg_odd_key[i]);
         if (pos < (int)sizeof(kb) - 2)
         {
             kb[pos++] = '\n';
@@ -573,6 +671,7 @@ static void fsgui_draw_task(void *unused)
 void fsgui_open(int screen)
 {
     fsg_screen = screen;
+    fsgui_touch_reset();
     /* Close the ML menu first so ML's menu_redraw_task does not draw over
      * fsgui_draw_task or swallow keys while Film Shelf is open. */
     gui_stop_menu();
@@ -591,7 +690,8 @@ void fsgui_open(int screen)
     }
     fsg_task_alive = 1;
     fsg_run = 1;
-    if (!task_create("fsgui_draw", 0x1e, 0x2000, fsgui_draw_task, 0))
+    if (fsg_draw_stack) { free(fsg_draw_stack); fsg_draw_stack = NULL; }
+    if (!task_create_own_stack("fsgui_draw", 0x1e, 0x2000, fsgui_draw_task, 0, &fsg_draw_stack))
     {
         fsg_run = 0;
         fsg_task_alive = 0;
@@ -682,6 +782,12 @@ static void fsgui_sel_dump(void *p, int s)
     fsg_dump_req = 1;
 }
 
+static void fsg_group_jump(int dir)
+{
+    int cur = (fsg_sel_req >= 0) ? fsg_sel_req : fsg_shelf.sel;
+    fsg_sel_req = fsg_group_step(fsg_group, fsg_shelf.count, cur, dir);
+}
+
 static unsigned int fsgui_keypress(unsigned int key)
 {
     if (!fsg_run || gui_menu_shown())
@@ -705,6 +811,7 @@ static unsigned int fsgui_keypress(unsigned int key)
         if (key == MODULE_KEY_MENU)
         {
             fsg_run = 0;
+            fsgui_touch_mark_close();
             return FSGUI_KEY_EATEN;
         }
         if (key == MODULE_KEY_PLAY)
@@ -776,8 +883,7 @@ static unsigned int fsgui_keypress(unsigned int key)
     case MODULE_KEY_PRESS_UP:
         if (fsg_screen == 0 && fsg_shelf.count > 0)
         {
-            int cur = (fsg_sel_req >= 0) ? fsg_sel_req : fsg_shelf.sel;
-            fsg_sel_req = (cur + fsg_shelf.count - 1) % fsg_shelf.count;
+            fsg_group_jump(-1);
             return FSGUI_KEY_EATEN;
         }
         if (fsg_screen == 2)
@@ -796,8 +902,7 @@ static unsigned int fsgui_keypress(unsigned int key)
     case MODULE_KEY_PRESS_DOWN:
         if (fsg_screen == 0 && fsg_shelf.count > 0)
         {
-            int cur = (fsg_sel_req >= 0) ? fsg_sel_req : fsg_shelf.sel;
-            fsg_sel_req = (cur + 1) % fsg_shelf.count;
+            fsg_group_jump(1);
             return FSGUI_KEY_EATEN;
         }
         if (fsg_screen == 2)
@@ -822,7 +927,16 @@ static unsigned int fsgui_keypress(unsigned int key)
 
     case MODULE_KEY_MENU:
         fsg_run = 0;
+        fsgui_touch_mark_close();
         return FSGUI_KEY_EATEN;
+
+    case MODULE_KEY_PLAY:
+        if (fsg_screen == 2)
+        {
+            fsg_wb_save_req = 1;
+            return FSGUI_KEY_EATEN;
+        }
+        return FSGUI_KEY_PASS;
 
     case MODULE_KEY_PRESS_SET:
         /* Shelf: load the selected .BIN. WB: push the shift pair. Nothing
@@ -856,6 +970,49 @@ static unsigned int fsgui_keypress(unsigned int key)
     }
 }
 
+static void fsg_shortcut_codes(int *press_out, int *unpress_out)
+{
+    switch (fsg_shortcut_btn)
+    {
+    case 1: *press_out = 0x2D; *unpress_out = 0x2E; return; /* REC (Photo LV) */
+    case 2: *press_out = 0x48; *unpress_out = 0x49; return; /* * AE-Lock */
+    case 3: *press_out = 0x4A; *unpress_out = 0x4B; return; /* AF Point [ ] */
+    case 4: *press_out = 0x14; *unpress_out = 0x15; return; /* TRASH (hold=ML) */
+    default: *press_out = -1;  *unpress_out = -1;   return; /* OFF */
+    }
+}
+
+static int fsg_shortcut_ready(void)
+{
+    if (fsg_shortcut_btn <= 0) return 0;
+    if (fsg_run || fsg_task_alive || gui_menu_shown() || RECORDING) return 0;
+    if (!lv || is_movie_mode() || gui_state != GUISTATE_IDLE) return 0;
+    return 1;
+}
+
+static void fsg_trash_hold_task(void *unused)
+{
+    int elapsed = 0;
+    (void)unused;
+    while (fsg_trash_down && elapsed < 450)
+    {
+        msleep(25);
+        elapsed += 25;
+    }
+    if (fsg_trash_down)
+    {
+        /* Held >= 450 ms: open ML Menu as usual. */
+        fsg_shortcut_eat_up = 1;
+        fsg_trash_down = 0;
+        gui_open_menu();
+    }
+    else if (!gui_menu_shown() && !RECORDING && lv && !is_movie_mode())
+    {
+        fsgui_open(0);
+    }
+    fsg_trash_task_active = 0;   /* last: from here on the next TRASH press frees this stack */
+}
+
 /* Raw keypress handler: catches R8 hardware keycodes directly (including
  * BGMT_PRESS_LEFT = 0x3E, dials, and unpress codes) before module_translate_key().
  * Also swallows unhandled user events (0x00..0x9E) while Film Shelf is open so
@@ -864,18 +1021,74 @@ static unsigned int fsgui_keypress_raw(unsigned int ctx)
 {
     struct event *ev = (struct event *)ctx;
     int p;
-    if (!ev || !fsg_run)
+    int sc_press = -1, sc_unpress = -1;
+    if (!ev)
         return FSGUI_KEY_PASS;
 
-    p = ev->param;
+    if (ev->param == 0xC5 && !gui_menu_shown())
+        return (unsigned int)fsgui_touch_c5(ev);
 
-    if (gui_menu_shown())
+    p = ev->param;
+    fsg_shortcut_codes(&sc_press, &sc_unpress);
+
+    if (!fsg_run)
     {
-        if (p == 0x9F) fsg_run = 0;   /* half-shutter also closes us */
+        if (sc_unpress >= 0 && p == sc_unpress)
+        {
+            if (fsg_trash_down || fsg_shortcut_eat_up)
+            {
+                fsg_trash_down = 0;
+                fsg_shortcut_eat_up = 0;
+                return FSGUI_KEY_EATEN;
+            }
+            return FSGUI_KEY_PASS;
+        }
+        if (sc_press >= 0 && p == sc_press && !IS_FAKE(ev) && fsg_shortcut_ready())
+        {
+            if (fsg_shortcut_btn == 4)
+            {
+                if (fsg_trash_task_active)
+                    return FSGUI_KEY_EATEN;
+                fsg_trash_down = 1;
+                fsg_trash_task_active = 1;
+                if (fsg_trash_stack) { free(fsg_trash_stack); fsg_trash_stack = NULL; }
+                if (!task_create_own_stack("fsg_trash", 0x1e, 0x1000, fsg_trash_hold_task, 0, &fsg_trash_stack))
+                {
+                    fsg_trash_down = 0;
+                    fsg_trash_task_active = 0;
+                    return FSGUI_KEY_PASS;
+                }
+                return FSGUI_KEY_EATEN;
+            }
+            fsg_shortcut_eat_up = 1;
+            fsgui_open(0);
+            return FSGUI_KEY_EATEN;
+        }
         return FSGUI_KEY_PASS;
     }
 
+    if (gui_menu_shown())
+    {
+        if (p == 0x9F)
+        {
+            fsg_run = 0;   /* half-shutter also closes us */
+            fsgui_touch_mark_close();
+        }
+        return FSGUI_KEY_PASS;
+    }
+
+    /* Shortcut button or TRASH closes Film Shelf right back to Photo LV. */
+    if ((sc_press >= 0 && p == sc_press) || p == 0x14)
+    {
+        fsg_run = 0;
+        if (sc_press >= 0 && p == sc_press)
+            fsg_shortcut_eat_up = 1;
+        fsgui_touch_mark_close();
+        return FSGUI_KEY_EATEN;
+    }
+
     fsg_last_key = p;
+    fsg_note_odd_key(p);
 
     /* Record ONLY user button/dial events (< 0x9F): Canon LiveView spams
      * >= 0x9F events (0xAA, 0xAB, 0xC7, 0xF9, 0xBB) continuously. */
@@ -895,6 +1108,7 @@ static unsigned int fsgui_keypress_raw(unsigned int ctx)
     if (p == 0x9F) /* BGMT_PRESS_HALFSHUTTER */
     {
         fsg_run = 0;
+        fsgui_touch_mark_close();
         return FSGUI_KEY_PASS;
     }
 
@@ -907,8 +1121,13 @@ static unsigned int fsgui_keypress_raw(unsigned int ctx)
         int cnt = fsg_shelf.count;
         int cur = (fsg_sel_req >= 0) ? fsg_sel_req : fsg_shelf.sel;
 
-        /* LEFT / UP / WHEEL_LEFT / WHEEL_UP */
-        if (p == 0x3E || p == 0x40 || p == 0x79 || p == 0x7D || p == 0x7B ||
+        if (p == 0x40 || p == 0x42)   /* UP / DOWN: previous / next group */
+        {
+            fsg_group_jump(p == 0x42 ? 1 : -1);
+            return FSGUI_KEY_EATEN;
+        }
+        /* LEFT / WHEEL_LEFT / WHEEL_UP */
+        if (p == 0x3E || p == 0x79 || p == 0x7D || p == 0x7B ||
             p == 0x08 || p == 0x01 || p == 0x02 || p == 0x05)
         {
             cur--;
@@ -916,8 +1135,8 @@ static unsigned int fsgui_keypress_raw(unsigned int ctx)
             fsg_sel_req = cur;
             return FSGUI_KEY_EATEN;
         }
-        /* RIGHT / DOWN / WHEEL_RIGHT / WHEEL_DOWN */
-        if (p == 0x3C || p == 0x42 || p == 0x78 || p == 0x7C || p == 0x77 ||
+        /* RIGHT / WHEEL_RIGHT / WHEEL_DOWN */
+        if (p == 0x3C || p == 0x78 || p == 0x7C || p == 0x77 ||
             p == 0x09 || p == 0x00 || p == 0x03 || p == 0x04)
         {
             cur++;
@@ -966,30 +1185,68 @@ static unsigned int fsgui_keypress_raw(unsigned int ctx)
     }
     else if (fsg_screen == 2)
     {
-        if (p == 0x3E || p == 0x08 || p == 0x01)
-        {
-            if (fsg_wb.b > -9) fsg_wb.b--;
-            fsg_wb.moved = 1;
-            return FSGUI_KEY_EATEN;
-        }
-        if (p == 0x3C || p == 0x09 || p == 0x00)
-        {
-            if (fsg_wb.b < 9) fsg_wb.b++;
-            fsg_wb.moved = 1;
-            return FSGUI_KEY_EATEN;
-        }
-        if (p == 0x40)
-        {
-            if (fsg_wb.r < 9) fsg_wb.r++;
-            fsg_wb.moved = 1;
-            return FSGUI_KEY_EATEN;
-        }
-        if (p == 0x42)
+        if (p == 0x3E) /* D-pad LEFT: Red - */
         {
             if (fsg_wb.r > -9) fsg_wb.r--;
             fsg_wb.moved = 1;
+            fsg_wb.applied = 0;
+            fsg_wb.saved_rec = 0;
             return FSGUI_KEY_EATEN;
         }
+        if (p == 0x3C) /* D-pad RIGHT: Red + */
+        {
+            if (fsg_wb.r < 9) fsg_wb.r++;
+            fsg_wb.moved = 1;
+            fsg_wb.applied = 0;
+            fsg_wb.saved_rec = 0;
+            return FSGUI_KEY_EATEN;
+        }
+        if (p == 0x40) /* D-pad UP: Blue + */
+        {
+            if (fsg_wb.b < 9) fsg_wb.b++;
+            fsg_wb.moved = 1;
+            fsg_wb.applied = 0;
+            fsg_wb.saved_rec = 0;
+            return FSGUI_KEY_EATEN;
+        }
+        if (p == 0x42) /* D-pad DOWN: Blue - */
+        {
+            if (fsg_wb.b > -9) fsg_wb.b--;
+            fsg_wb.moved = 1;
+            fsg_wb.applied = 0;
+            fsg_wb.saved_rec = 0;
+            return FSGUI_KEY_EATEN;
+        }
+        if (p == 0x08 || p == 0x09) /* Top dial: Kelvin -100 / +100 */
+        {
+            int k = (fsg_wb.kelvin >= FSG_WB_K_MIN && fsg_wb.kelvin <= FSG_WB_K_MAX)
+                    ? fsg_wb.kelvin : 5500;
+            k += (p == 0x09) ? FSG_WB_K_STEP : -FSG_WB_K_STEP;
+            if (k < FSG_WB_K_MIN) k = FSG_WB_K_MIN;
+            if (k > FSG_WB_K_MAX) k = FSG_WB_K_MAX;
+            fsg_wb.kelvin = k;
+            fsg_wb.wb_mode = FSG_WB_MODE_KELVIN;
+            fsg_wb.moved = 1;
+            fsg_wb.applied = 0;
+            fsg_wb.saved_rec = 0;
+            return FSGUI_KEY_EATEN;
+        }
+        if (p == 0x01 || p == 0x00) /* Thumb wheel: cycle WB mode */
+        {
+            int m = fsg_wb.wb_mode + ((p == 0x01) ? 1 : -1);
+            if (m < 0) m = FSG_WB_MODE_COUNT - 1;
+            if (m >= FSG_WB_MODE_COUNT) m = 0;
+            fsg_wb.wb_mode = m;
+            if (m == FSG_WB_MODE_KELVIN &&
+                (fsg_wb.kelvin < FSG_WB_K_MIN || fsg_wb.kelvin > FSG_WB_K_MAX))
+                fsg_wb.kelvin = 5500;
+            fsg_wb.moved = 1;
+            fsg_wb.applied = 0;
+            fsg_wb.saved_rec = 0;
+            return FSGUI_KEY_EATEN;
+        }
+        if (p == 0x12) /* PLAY: save WB to active film .REC (handled in fsgui_keypress) */
+            return FSGUI_KEY_PASS;
     }
     else if (fsg_screen == 3)
     {
@@ -1073,6 +1330,18 @@ static struct menu_entry fsgui_menu[] =
         .help   = "Visual film shelf: pick a stock and apply it to the pipeline.",
     },
     {
+        .name   = "WB & Kelvin",
+        .select = fsgui_sel_wb,
+        .help   = "Set WB Mode, Kelvin (2500-10000K), and Fuji R/B shift; PLAY saves to .REC.",
+    },
+    {
+        .name   = "Film Shelf button",
+        .priv   = &fsg_shortcut_btn,
+        .min    = 0, .max = 4,
+        .choices = (const char *[]) { "OFF", "REC (Photo LV)", "* AE-Lock", "AF Point [ ]", "TRASH (hold=ML)" },
+        .help   = "One-tap Film Shelf in Photo LV (press again to close). TRASH stays free for ML Menu.",
+    },
+    {
         .name   = "Colour Wheel",
         .select = fsgui_sel_creator_wheel,
         .help   = "12-wedge colour creator: rotate/saturate/lift each hue, then save it as a .fs look.",
@@ -1137,8 +1406,10 @@ static unsigned int fsgui_deinit(void)
 {
     int i;
     fsg_run = 0;
+    fsg_trash_down = 0;
     ml_ui_capture_inputs = 0;
-    for (i = 0; i < 40 && fsg_task_alive; i++) msleep(50);
+    for (i = 0; i < 40 && (fsg_task_alive || fsg_trash_task_active); i++) msleep(50);
+    if (!fsg_task_alive && fsg_draw_stack) { free(fsg_draw_stack); fsg_draw_stack = NULL; }
     return 0;
 }
 
@@ -1157,3 +1428,7 @@ MODULE_CBRS_END()
 MODULE_PROPHANDLERS_START()
     MODULE_PROPHANDLER(0x04010000)
 MODULE_PROPHANDLERS_END()
+
+MODULE_CONFIGS_START()
+    MODULE_CONFIG(fsg_shortcut_btn)
+MODULE_CONFIGS_END()

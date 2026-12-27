@@ -307,128 +307,96 @@ static void __attribute__((naked, target("arm"))) eis_timer1_hook_arm(void)
     );
 }
 
+/* One hook = `ldr.w pc, [pc]` and the address it loads. Both words go into one patch: as two
+ * patches, the other core could run the jump while the address is still the old code. */
+struct hook8 {
+    uint32_t addr, old[2], jump;
+    void (*target)(void);
+    const char *name;
+};
+
+static const struct hook8 eis_hooks[3] = {
+    { EIS0_HOOK_ADDR, { EIS_HOOK_W0_OLD, EIS_HOOK_W1_OLD }, EIS0_HOOK_W0_NEW,
+      eis_timer0_hook_arm, "gyroprb: EIS timer0" },
+    { EIS1_HOOK_ADDR, { EIS_HOOK_W0_OLD, EIS_HOOK_W1_OLD }, EIS1_HOOK_W0_NEW,
+      eis_timer1_hook_arm, "gyroprb: EIS timer1" },
+    { EIS_CALLER_HOOK_ADDR, { EIS_CALLER_HOOK_W0_OLD, EIS_CALLER_HOOK_W1_OLD }, EIS_CALLER_HOOK_W0_NEW,
+      eis_sync_caller_hook_arm, "gyroprb: EIS sync invoker" },
+};
+
+static const struct hook8 tc_hooks[2] = {
+    { MP4TC_HOOK_ADDR, { MP4TC_HOOK_W0_OLD, MP4TC_HOOK_W1_OLD }, MP4TC_HOOK_W0_NEW,
+      mp4tc_hook_arm, "gyroprb: MP4W_AppendTimeCode" },
+    { MVRTC_HOOK_ADDR, { MVRTC_HOOK_W0_OLD, MVRTC_HOOK_W1_OLD }, MVRTC_HOOK_W0_NEW,
+      mvrtc_hook_arm, "gyroprb: MVR_TimeCodeCountCBR" },
+};
+
+static void hooks_remove(const struct hook8 *h, int n)
+{
+    while (n-- > 0) unpatch_memory((uintptr_t)h[n].addr);
+}
+
+/* All or none. 1 = installed; -4 = other code there, -20 = no pages or heap, -10 - x = patch
+ * error x, -5 = not there after patching. */
+static int hooks_install(const struct hook8 *h, int n)
+{
+    struct patch ps[3];
+    uint32_t new_words[3][2];
+
+    memset(ps, 0, sizeof(ps));
+    for (int i = 0; i < n; i++)
+    {
+        if (memcmp((void *)(uintptr_t)h[i].addr, h[i].old, 8) != 0) return -4;
+        new_words[i][0] = h[i].jump;
+        new_words[i][1] = (uint32_t)(uintptr_t)h[i].target;
+        ps[i].addr = (uint8_t *)(uintptr_t)h[i].addr;
+        ps[i].size = 8;
+        ps[i].old_values = (uint8_t *)h[i].old;
+        ps[i].new_values = (uint8_t *)new_words[i];
+        ps[i].is_instruction = 1;
+        ps[i].keep_rom_memtype = 1;
+        ps[i].description = h[i].name;
+    }
+    if (mmu_reserve_pages_for_patches(ps, n) != 0) return -20;
+
+    for (int i = 0; i < n; i++)
+    {
+        int rc = apply_patches(&ps[i], 1);
+        if (rc != 0)
+        {
+            hooks_remove(h, i);
+            return -10 - rc;
+        }
+        msleep(40);     /* a new page stops CPU1: not twice within one frame */
+    }
+    for (int i = 0; i < n; i++)
+    {
+        if (memcmp((void *)(uintptr_t)h[i].addr, new_words[i], 8) != 0)
+        {
+            hooks_remove(h, n);
+            return -5;
+        }
+    }
+    return 1;
+}
+
+/* -20 leaves the ROM as it was: try again next time, the memory may be free then. */
+static int hooks_need_install(int rc)
+{
+    return rc == -99 || rc == -20;
+}
+
 int gp_eis_hook_install(void)
 {
     if (!gp_sync_eis) { gp_eis_hook_rc = -1; return -1; }
-    if (gp_eis_hook_rc != -99) return gp_eis_hook_rc;
-    uint32_t a0 = *(volatile uint32_t *)(uintptr_t)EIS0_HOOK_ADDR;
-    uint32_t a1 = *(volatile uint32_t *)(uintptr_t)(EIS0_HOOK_ADDR + 4);
-    uint32_t b0 = *(volatile uint32_t *)(uintptr_t)EIS1_HOOK_ADDR;
-    uint32_t b1 = *(volatile uint32_t *)(uintptr_t)(EIS1_HOOK_ADDR + 4);
-    uint32_t c0 = *(volatile uint32_t *)(uintptr_t)EIS_CALLER_HOOK_ADDR;
-    uint32_t c1 = *(volatile uint32_t *)(uintptr_t)(EIS_CALLER_HOOK_ADDR + 4);
-    if (a0 != EIS_HOOK_W0_OLD || a1 != EIS_HOOK_W1_OLD ||
-        b0 != EIS_HOOK_W0_OLD || b1 != EIS_HOOK_W1_OLD ||
-        c0 != EIS_CALLER_HOOK_W0_OLD || c1 != EIS_CALLER_HOOK_W1_OLD)
-    {
-        gp_eis_hook_rc = -4;
-        return -4;
-    }
-    struct patch ps[6];
-    memset(ps, 0, sizeof(ps));
-    ps[0].addr = (uint8_t *)(uintptr_t)EIS0_HOOK_ADDR;
-    ps[0].old_value = EIS_HOOK_W0_OLD; ps[0].new_value = EIS0_HOOK_W0_NEW;
-    ps[0].size = 4; ps[0].is_instruction = 1; ps[0].keep_rom_memtype = 1;
-    ps[0].description = "gyroprb: EIS timer0 ldr.w pc,#2";
-    ps[1].addr = (uint8_t *)(uintptr_t)(EIS0_HOOK_ADDR + 4);
-    ps[1].old_value = EIS_HOOK_W1_OLD; ps[1].new_value = (uint32_t)(uintptr_t)&eis_timer0_hook_arm;
-    ps[1].size = 4; ps[1].is_instruction = 0; ps[1].keep_rom_memtype = 1;
-    ps[1].description = "gyroprb: EIS timer0 target";
-    ps[2].addr = (uint8_t *)(uintptr_t)EIS1_HOOK_ADDR;
-    ps[2].old_value = EIS_HOOK_W0_OLD; ps[2].new_value = EIS1_HOOK_W0_NEW;
-    ps[2].size = 4; ps[2].is_instruction = 1; ps[2].keep_rom_memtype = 1;
-    ps[2].description = "gyroprb: EIS timer1 ldr.w pc,#0";
-    ps[3].addr = (uint8_t *)(uintptr_t)(EIS1_HOOK_ADDR + 4);
-    ps[3].old_value = EIS_HOOK_W1_OLD; ps[3].new_value = (uint32_t)(uintptr_t)&eis_timer1_hook_arm;
-    ps[3].size = 4; ps[3].is_instruction = 0; ps[3].keep_rom_memtype = 1;
-    ps[3].description = "gyroprb: EIS timer1 target";
-    ps[4].addr = (uint8_t *)(uintptr_t)EIS_CALLER_HOOK_ADDR;
-    ps[4].old_value = EIS_CALLER_HOOK_W0_OLD; ps[4].new_value = EIS_CALLER_HOOK_W0_NEW;
-    ps[4].size = 4; ps[4].is_instruction = 1; ps[4].keep_rom_memtype = 1;
-    ps[4].description = "gyroprb: EIS sync invoker ldr.w pc,#0";
-    ps[5].addr = (uint8_t *)(uintptr_t)(EIS_CALLER_HOOK_ADDR + 4);
-    ps[5].old_value = EIS_CALLER_HOOK_W1_OLD; ps[5].new_value = (uint32_t)(uintptr_t)&eis_sync_caller_hook_arm;
-    ps[5].size = 4; ps[5].is_instruction = 0; ps[5].keep_rom_memtype = 1;
-    ps[5].description = "gyroprb: EIS sync invoker target";
-
-    if (mmu_reserve_pages_for_patches(ps, 6) != 0)
-    {
-        gp_eis_hook_rc = -20;   /* no pages/heap: leave the ROM untouched */
-        return gp_eis_hook_rc;
-    }
-    int rc = apply_patches(ps, 6);
-    if (rc != 0)
-    {
-        gp_eis_hook_rc = -10 - rc;
-        return gp_eis_hook_rc;
-    }
-    if (*(volatile uint32_t *)(uintptr_t)EIS0_HOOK_ADDR != EIS0_HOOK_W0_NEW ||
-        *(volatile uint32_t *)(uintptr_t)(EIS0_HOOK_ADDR + 4) != (uint32_t)(uintptr_t)&eis_timer0_hook_arm ||
-        *(volatile uint32_t *)(uintptr_t)EIS1_HOOK_ADDR != EIS1_HOOK_W0_NEW ||
-        *(volatile uint32_t *)(uintptr_t)(EIS1_HOOK_ADDR + 4) != (uint32_t)(uintptr_t)&eis_timer1_hook_arm ||
-        *(volatile uint32_t *)(uintptr_t)EIS_CALLER_HOOK_ADDR != EIS_CALLER_HOOK_W0_NEW ||
-        *(volatile uint32_t *)(uintptr_t)(EIS_CALLER_HOOK_ADDR + 4) != (uint32_t)(uintptr_t)&eis_sync_caller_hook_arm)
-    {
-        gp_eis_hook_rc = -5;
-        return -5;
-    }
-    gp_eis_hook_rc = 1;
-    return 1;
+    if (hooks_need_install(gp_eis_hook_rc)) gp_eis_hook_rc = hooks_install(eis_hooks, 3);
+    return gp_eis_hook_rc;
 }
 
 int gp_mp4tc_hook_install(void)
 {
-    if (gp_mp4tc_hook_rc != -99) return gp_mp4tc_hook_rc;
-    uint32_t m0 = *(volatile uint32_t *)(uintptr_t)MP4TC_HOOK_ADDR;
-    uint32_t m1 = *(volatile uint32_t *)(uintptr_t)(MP4TC_HOOK_ADDR + 4);
-    uint32_t v0 = *(volatile uint32_t *)(uintptr_t)MVRTC_HOOK_ADDR;
-    uint32_t v1 = *(volatile uint32_t *)(uintptr_t)(MVRTC_HOOK_ADDR + 4);
-    if (m0 != MP4TC_HOOK_W0_OLD || m1 != MP4TC_HOOK_W1_OLD ||
-        v0 != MVRTC_HOOK_W0_OLD || v1 != MVRTC_HOOK_W1_OLD)
-    {
-        gp_mp4tc_hook_rc = -4;
-        return -4;
-    }
-    struct patch ps[4];
-    memset(ps, 0, sizeof(ps));
-    ps[0].addr = (uint8_t *)(uintptr_t)MP4TC_HOOK_ADDR;
-    ps[0].old_value = MP4TC_HOOK_W0_OLD; ps[0].new_value = MP4TC_HOOK_W0_NEW;
-    ps[0].size = 4; ps[0].is_instruction = 1; ps[0].keep_rom_memtype = 1;
-    ps[0].description = "gyroprb: MP4W_AppendTimeCode ldr.w pc,#0";
-    ps[1].addr = (uint8_t *)(uintptr_t)(MP4TC_HOOK_ADDR + 4);
-    ps[1].old_value = MP4TC_HOOK_W1_OLD; ps[1].new_value = (uint32_t)(uintptr_t)&mp4tc_hook_arm;
-    ps[1].size = 4; ps[1].is_instruction = 0; ps[1].keep_rom_memtype = 1;
-    ps[1].description = "gyroprb: MP4W_AppendTimeCode target";
-    ps[2].addr = (uint8_t *)(uintptr_t)MVRTC_HOOK_ADDR;
-    ps[2].old_value = MVRTC_HOOK_W0_OLD; ps[2].new_value = MVRTC_HOOK_W0_NEW;
-    ps[2].size = 4; ps[2].is_instruction = 1; ps[2].keep_rom_memtype = 1;
-    ps[2].description = "gyroprb: MVR_TimeCodeCountCBR ldr.w pc,#0";
-    ps[3].addr = (uint8_t *)(uintptr_t)(MVRTC_HOOK_ADDR + 4);
-    ps[3].old_value = MVRTC_HOOK_W1_OLD; ps[3].new_value = (uint32_t)(uintptr_t)&mvrtc_hook_arm;
-    ps[3].size = 4; ps[3].is_instruction = 0; ps[3].keep_rom_memtype = 1;
-    ps[3].description = "gyroprb: MVR_TimeCodeCountCBR target";
-
-    if (mmu_reserve_pages_for_patches(ps, 4) != 0)
-    {
-        gp_mp4tc_hook_rc = -20;   /* no pages/heap: leave the ROM untouched */
-        return gp_mp4tc_hook_rc;
-    }
-    int rc = apply_patches(ps, 4);
-    if (rc != 0)
-    {
-        gp_mp4tc_hook_rc = -10 - rc;
-        return gp_mp4tc_hook_rc;
-    }
-    if (*(volatile uint32_t *)(uintptr_t)MP4TC_HOOK_ADDR != MP4TC_HOOK_W0_NEW ||
-        *(volatile uint32_t *)(uintptr_t)(MP4TC_HOOK_ADDR + 4) != (uint32_t)(uintptr_t)&mp4tc_hook_arm ||
-        *(volatile uint32_t *)(uintptr_t)MVRTC_HOOK_ADDR != MVRTC_HOOK_W0_NEW ||
-        *(volatile uint32_t *)(uintptr_t)(MVRTC_HOOK_ADDR + 4) != (uint32_t)(uintptr_t)&mvrtc_hook_arm)
-    {
-        gp_mp4tc_hook_rc = -5;
-        return -5;
-    }
-    gp_mp4tc_hook_rc = 1;
-    return 1;
+    if (hooks_need_install(gp_mp4tc_hook_rc)) gp_mp4tc_hook_rc = hooks_install(tc_hooks, 2);
+    return gp_mp4tc_hook_rc;
 }
 
 /* Minimal read-only SensorDriverState spy: runs in Canon's INT-10h state
@@ -567,20 +535,12 @@ void gp_hooks_uninstall(void)
 {
     if (gp_eis_hook_rc == 1)
     {
-        unpatch_memory((uintptr_t)EIS0_HOOK_ADDR);
-        unpatch_memory((uintptr_t)(EIS0_HOOK_ADDR + 4));
-        unpatch_memory((uintptr_t)EIS1_HOOK_ADDR);
-        unpatch_memory((uintptr_t)(EIS1_HOOK_ADDR + 4));
-        unpatch_memory((uintptr_t)EIS_CALLER_HOOK_ADDR);
-        unpatch_memory((uintptr_t)(EIS_CALLER_HOOK_ADDR + 4));
+        hooks_remove(eis_hooks, 3);
         gp_eis_hook_rc = -99;
     }
     if (gp_mp4tc_hook_rc == 1)
     {
-        unpatch_memory((uintptr_t)MP4TC_HOOK_ADDR);
-        unpatch_memory((uintptr_t)(MP4TC_HOOK_ADDR + 4));
-        unpatch_memory((uintptr_t)MVRTC_HOOK_ADDR);
-        unpatch_memory((uintptr_t)(MVRTC_HOOK_ADDR + 4));
+        hooks_remove(tc_hooks, 2);
         gp_mp4tc_hook_rc = -99;
     }
 }

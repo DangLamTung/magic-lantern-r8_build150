@@ -31,7 +31,9 @@ boot; `fsgui.auto.wb` / `fsgui.auto.lens` also exist).
 - **Film Shelf** (`Film ▸ Film Sim`): full-screen 3-column shelf — film data (brand colour,
   ISO, format, process, character), 24-patch **ColorChecker** (top = scene, bottom = film),
   **GRAIN / HALATION / STRENGTH** display, recipe box (WB / GM / EV / look), **vector scope**
-  (18 arrows) and the canister label. `◄/►`/wheel browses (**never writes anything**);
+  (18 arrows) and the canister label. films are sorted by group
+  (Kodak, Fuji, cinema, black & white, custom looks). `◄/►`/wheel browses, `▲/▼` jumps to the
+  previous/next group (**never writes anything**);
   **`SET` applies** the selected film to User Def 1 and writes the `.REC` WB recipe;
   `MENU`/`Q` exits. Scrolling is safe; only an explicit `SET` (or `Load film from card`)
   touches PropMgr/NVRAM.
@@ -99,13 +101,13 @@ Screenshots (QEMU emulator, 720×480):
 
 ```
 ML/FILM/<NAME>.BIN          83,036-byte film recipe (required)
-ML/FILM/<NAME>.REC          optional sidecar: NAME, BRAND, WB_BA, WB_GM, ASPECT
+ML/FILM/<NAME>.REC          optional sidecar: NAME, BRAND, WB_MODE, WB_K, WB_BA, WB_GM, ASPECT, GROUP
 ML/FILM/<NAME>.fs           Colour Creator recipe (12-wedge look)
 ML/FILM/BAKED.BIN / .REC    output of "Bake wheel -> BAKED.BIN"
 ML/FILMSIM/SHELF.DAT        shelf art (ColorChecker output, scope, labels) — optional art
 ML/DATA/FILMCAN.DAT         legacy canister labels (optional)
 ML/LOGS/FLAVOR1.BIN         backup of the current User Def 1 blob
-ML/SETTINGS/FSGUI.CFG       shelf state
+ML/SETTINGS/FILMSEL.CFG     film that is active
 ML/LOGS/FSGUI.LOG           action log
 ```
 

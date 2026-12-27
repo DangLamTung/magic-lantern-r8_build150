@@ -17,14 +17,16 @@
 #define OFF_GYRO_YAW    0x48
 #define OFF_GYRO_ROLL   0x4C
 
-#define SYNC_IMU_MAX     180000u   /* change samples; 16 B each = 2.88 MB, ~90 s at 500 us */
+/* All rings live in one block from shoot_malloc (see sync_alloc), about 3.9 MB. They don't use
+ * Canon's AllocateMemory heap, which Open Gate needs, so making them smaller doesn't help it. */
+#define SYNC_IMU_MAX     180000u   /* change samples, 16 B each: ~90 s at 500 us */
 #define SYNC_VSYNC_MAX   6000u     /* 2 min at 50 fps */
 #define SYNC_REC_MAX     4096u
-#define SYNC_SENS_MAX    16384u    /* power-of-2 ring buffer (256 KB) */
-#define SYNC_CALLER_MAX  8192u     /* power-of-2 ring buffer (96 KB) */
+#define SYNC_SENS_MAX    16384u    /* power of 2; 4 rows per frame at 25p: ~160 s */
+#define SYNC_CALLER_MAX  8192u     /* power of 2 */
 #define SYNC_MP4TC_MAX   8192u     /* ~5.4 min at 25p */
 #define SYNC_MVRTC_MAX   1024u
-#define SYNC_EIS_MAX     16384u    /* power-of-2 ring buffer (~768 KB) */
+#define SYNC_EIS_MAX     8192u     /* power of 2; ~82 s at 25p */
 
 #define R8_SENSOR_DRIVER_STATE_GLOBAL 0x16030u
 #define EIS0_HOOK_ADDR       0xE0A0E2F6u

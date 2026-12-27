@@ -23,6 +23,7 @@ struct fp_poll_state {
     uint32_t last_poll_ms;
     int has_polled;
     int logged_defer;
+    int cur_file_number;    /* Canon's number of the last file, 0 = unknown; set by the caller */
 };
 
 static inline void fp_poll_copy_name(char *dst, size_t cap, const char *src)
@@ -39,6 +40,10 @@ static inline void fp_poll_copy_name(char *dst, size_t cap, const char *src)
  * - Baseline is adopted on the first safe idle tick BEFORE checking shot_pending,
  *   so the first photo taken after power-on is processed instead of becoming the
  *   baseline (MODULE_INIT stays zero-FIO).
+ * - If a photo was taken before that tick (LiveView stayed on), the newest JPG is that
+ *   photo when it has Canon's current file number, and it is processed.
+ * - The card is always searched once before giving up, so a photo taken while another
+ *   one was processed is not lost.
  * - Uses r8_dcim_is_newer() instead of lexicographic strcmp(), handling custom
  *   prefixes and 9999 -> 0001 rollover.
  */
@@ -65,6 +70,14 @@ static inline enum fp_poll_action fp_poll_step(
         {
             fp_poll_copy_name(st->last_seen, sizeof(st->last_seen), latest);
             st->last_seen_ts = ts;
+            if (st->shot_pending && st->cur_file_number > 0 &&
+                r8_dcf_number(latest) == st->cur_file_number)
+            {
+                st->seen_init = 1;
+                st->shot_pending = 0;
+                fp_poll_copy_name(out_name, out_cap, latest);
+                return FP_POLL_TRIGGER;
+            }
         }
         else
         {
@@ -88,24 +101,21 @@ static inline enum fp_poll_action fp_poll_step(
     st->last_poll_ms = now;
     st->has_polled = 1;
 
-    if ((uint32_t)(now - st->shot_ms) > 5000u)
-    {
-        st->shot_pending = 0;
-        return FP_POLL_TIMEOUT;
-    }
-
     char latest[32];
     uint32_t ts = 0;
-    if (find_latest(ctx, latest, sizeof(latest), &ts) != 0)
-        return FP_POLL_NONE;
-
-    if (r8_dcim_is_newer(latest, ts, st->last_seen, st->last_seen_ts))
+    if (find_latest(ctx, latest, sizeof(latest), &ts) == 0 &&
+        r8_dcim_is_newer(latest, ts, st->last_seen, st->last_seen_ts))
     {
         fp_poll_copy_name(st->last_seen, sizeof(st->last_seen), latest);
         st->last_seen_ts = ts;
         st->shot_pending = 0;
         fp_poll_copy_name(out_name, out_cap, latest);
         return FP_POLL_TRIGGER;
+    }
+    if ((uint32_t)(now - st->shot_ms) > 5000u)
+    {
+        st->shot_pending = 0;
+        return FP_POLL_TIMEOUT;
     }
     return FP_POLL_NONE;
 }

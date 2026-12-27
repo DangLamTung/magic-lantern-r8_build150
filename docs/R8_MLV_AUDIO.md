@@ -1,12 +1,13 @@
 # Sound in MLV on the EOS R8 (1.5.0)
 
-**Status: experimental, no clip with sound yet.** Off by default (`raw.audio = 0`).
+**Status: experimental.** Off by default (`raw.audio = 0`).
 
-- First try on the camera (2026-12-24, five clips): every clip was recorded without sound, with the message
-  "Canon audio stream busy". The module read the state of Canon's audio stream at the wrong place: the state object is
-  at +8 of the context at `0xFC80` (`0xE02C9634`), +4 holds the task. Fixed, not tried on the camera again.
-- The rest of the code is based on the disassembly of the ROM and on logs of Canon's own H.264 recording. QEMU does not
-  emulate the audio hardware.
+- 2026-12-26: first two clips with sound (`.CRM`, 7.9 s and 16.1 s). Nothing was lost or late, measured rate 48,058 and
+  48,000 Hz. The byte order was wrong: Canon's samples are big-endian, the module took them for little-endian, so these
+  two clips play as noise. Fixed, not recorded again since.
+- 2026-12-24: five clips without sound ("Canon audio stream busy"), because the state of Canon's audio stream was read
+  at the wrong place. It is at +8 of the context at `0xFC80` (`0xE02C9634`).
+- QEMU does not emulate the audio hardware.
 
 Menu: *Movie > RAW setting > Sound in MLV*. Records 48 kHz, 16-bit, stereo PCM.
 
@@ -48,8 +49,6 @@ the screen and in the clip log. Sound needs:
 
 ## Not known
 
-- Whether Canon delivers sound while LiveView runs in ML's raw mode.
-- Byte order: Canon's factory test and USB camera use the setting we use (0). The clip log says what the samples look like.
 - What happens when PLAY or the power switch is used during a clip. Canon asserts when playback takes the audio device
   while it records. **Stop the clip first.**
 

@@ -71,6 +71,7 @@ The camera has four readouts for RAW, chosen by the Canon movie mode and by *Sta
 | 1:1 zoom | 6192×4120 | square, no binning | LiveView zoom 5× or 10× |
 
 50/60p is refused: Canon's `SensorDriverState` asserts when RAW is on at 50p.
+RAW video switches itself off when the camera is changed to 50/60p, and while Open Gate is on.
 
 ## 3. What has been recorded
 
@@ -86,15 +87,18 @@ There is no fixed bitrate, the scene decides: noise, fine detail and light make 
 | 6016×3400 | `M24-1748` | 702 / 28 s | 3.02 MB | 1.18 | REC |
 | 6016×3400 | `M24-1750`, `1751`, `1752` | 216, 132, 341 | 3.05 to 3.54 MB | 1.19 to 1.38 | REC |
 | 6016×3400 | `M24-1753` | 95 / 3.8 s | 5.71 MB | 2.23 | REC |
+| 6016×3400, city in full daylight | `M26-1449` | 183 / 7.3 s | 8.15 MB | 3.18 | card too slow, buffer full |
 | **6016×2516** | `M24-1341` | **2,100 / 84 s** | 2.00 MB | 1.06 | 4 GB, see below |
 | **4016×2256** full width | `M24-1623` | **3,542 / 142 s** | 0.95 MB | 0.85 | REC |
 | **3840×2560** crop | `M24-1216` | **2,777 / 111 s** | 1.51 MB | 1.23 | 4 GB, see below |
 | **3840×2160** crop | `M24-1338` | **2,944 / 118 s** | 1.30 MB | 1.25 | REC |
 | 3520×1980 | `M24-1115` | 1,906 / 76 s | 1.31 MB | 1.54 | card, only 24 MiB/s that time |
+| 3520×1980, ISO 4500 | `M26-1601` | 380 / 15 s | 3.42 MB | 3.92 | REC |
 
 - The encoder lost no frame in these clips. It needs 4 to 12 ms per frame.
-- 4K sizes fit on this card with room to spare. At 6016×3400 the clip runs until the memory is full: 43 s in a dim
-  room, less in a bright one.
+- In a dim room 4K sizes fit on this card with room to spare, and 6016×3400 runs 43 s until the memory is full. Daylight
+  with fine detail, or high ISO, makes the frames about three times as large: 6016×3400 at 25p then needs 204 MB/s and
+  stopped after 7 s. With as many bits per pixel, 4016×2256 would need about 90 MB/s, also more than this card writes.
 - At 4 GB the clip now goes on in a new file. Tested on a computer, not on the camera yet; the two clips above were made
   before that.
 - Every frame decoded, none damaged: `M24-1048` (1920×1080, 134 frames), `M24-1115` (3520×1980, 1,906) and `M24-1118` and

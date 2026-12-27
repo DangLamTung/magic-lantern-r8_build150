@@ -56,6 +56,14 @@ int32_t create_l2_table(uint32_t addr, uint32_t l2tableaddr, uint32_t flags);
 // does nothing and returns nonzero in case of inappropriate addresses
 int32_t replace_large_page_in_l2_table(uint32_t addr, uint32_t replacement, uint32_t l2tableaddr, uint32_t flags);
 
+// point one small (4kB) page of an L2 table to a different part of physical memory; a large page around it is split,
+// its other 15 small pages keep target and attributes
+// flags: flags for the new entry, in large page format
+int32_t replace_small_page_in_l2_table(uint32_t addr, uint32_t replacement, uint32_t l2tableaddr, uint32_t flags);
+
+// where the small page of an L2 table that holds addr points to, if that isn't addr itself, else 0
+uint32_t small_page_target(uint32_t addr, uint32_t l2tableaddr);
+
 // replace a 64kB large ROM page with its RAM copy
 // romaddr: start of ROM page (64kB aligned), has to fall within the range of L2 table
 // ramaddr: suitable 64kB aligned RAM address, caller is responsible for the

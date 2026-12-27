@@ -3,7 +3,8 @@
 
 Compiles the real functions from src/patch.c and src/patch_mmu.c. ROM is plain
 memory here, and the remap is imitated by copying the RAM pages over it where
-the camera would sync caches. This checks the bookkeeping, not caches or CPU1.
+the camera would sync caches. This checks the bookkeeping, not caches or CPU1,
+with 64 kB pages; test_mmu_remap.py checks the tables and the 4 kB pages.
 Runs on macOS and Linux, needs a compiler that can build x86-64:
 
     python3 tools/host_tests/test_apply_patches.py [ML source tree]
@@ -32,6 +33,9 @@ C += struct(patch_h, "patch") + struct(MMU_H, "mmu_L2_page_info") + struct(MMU_H
 #define MAX_PATCHES 96
 #define COUNT(x) (sizeof(x) / sizeof((x)[0]))
 #define MMU_PAGE_SIZE 0x10000
+#define MMU_BACKING_SIZE MMU_PAGE_SIZE
+#define MMU_BACKING_PER_64K 1
+#define MIN(a, b) ((a) < (b) ? (a) : (b))
 #define MMU_L2_TABLE_SIZE 0x400
 #define MMU_RUNTIME_PAGES_MAX 0
 #define MMU_RUNTIME_L2_TABLES 0
@@ -65,14 +69,18 @@ int _unpatch_memory(uint32_t a);
 int unpatch_memory(uintptr_t a) { return _unpatch_memory(a); }
 static uint8_t *find_phys_mem(uint32_t);
 """
-body = func(MMU_C, "assign_64k_to_L2_table") + func(MMU_C, "find_L2_for_patch") + func(MMU_C, "find_phys_mem")
+body = "".join(func(MMU_C, f) for f in ("take_backing_page", "backing_of", "L2_for_section", "L2_for_new_page",
+                                         "find_phys_mem", "write_through", "is_remapped"))
 # patch_memory_rom(): keep the checks and the fast path, imitate the MMU part
 rom = func(MMU_C, "patch_memory_rom")
 rom = rom[:rom.index("    uint32_t old_int = cli();\n    uint64_t t_cli")] + r"""
-    struct mmu_L2_page_info *t = fail_map ? NULL : find_L2_for_patch(patch, L2, 8);
-    if (t == NULL) return E_PATCH_BAD_MMU_PAGE;
-    t->in_use = 1;
-    memcpy(find_phys_mem((uint32_t)(uintptr_t)patch->addr), patch->size > 4 ? patch->new_values : (uint8_t *)&patch->new_value, patch->size);
+    uint32_t page = (uint32_t)(uintptr_t)patch->addr & 0xffff0000;
+    struct mmu_L2_page_info *t = fail_map ? NULL : L2_for_new_page(page);
+    uint8_t *ram = t ? take_backing_page() : NULL;
+    if (ram == NULL) return E_PATCH_BAD_MMU_PAGE;
+    memcpy(ram, (void *)(uintptr_t)page, 0x10000);
+    t->phys_mem[(page >> 16) & 0xf] = ram; t->virt_page_mapped = page & 0xfff00000; t->in_use = 1;
+    write_through((uint32_t)(uintptr_t)patch->addr, patch->size > 4 ? patch->new_values : (uint8_t *)&patch->new_value, patch->size);
     _sync_caches();
     return 0;
 }

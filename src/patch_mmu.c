@@ -38,7 +38,19 @@ void register_wake_handler(void)
 #error "Attempting to build patch_mmu.c but cam not listed as having an MMU - this is probably a mistake"
 #endif
 
-// CONFIG_MMU_RUNTIME_PAGES_MAX: room for this many runtime 64 kB pages in all.
+// CONFIG_MMU_SMALL_PAGES: remap ROM in 4 kB pages instead of 64 kB ones. A patch
+// is mostly 4 bytes, so this needs a sixteenth of the RAM, and the copy made with
+// interrupts off is 4 kB instead of 64. Below, "page" is a page of
+// MMU_BACKING_SIZE bytes; the boot-time space is still counted in 64 kB
+// (CONFIG_MMU_REMAP_PAGES), which holds MMU_BACKING_PER_64K of them.
+#ifdef CONFIG_MMU_SMALL_PAGES
+#define MMU_BACKING_SIZE 0x1000
+#else
+#define MMU_BACKING_SIZE MMU_PAGE_SIZE
+#endif
+#define MMU_BACKING_PER_64K (MMU_PAGE_SIZE / MMU_BACKING_SIZE)
+
+// CONFIG_MMU_RUNTIME_PAGES_MAX: room for this many runtime pages in all.
 // CONFIG_MMU_RUNTIME_PAGES of them are taken at boot by mmu_runtime_pages_init();
 // a feature that needs more only while it is enabled takes them on demand with
 // mmu_reserve_pages_for_patches(). Defaults to CONFIG_MMU_RUNTIME_PAGES.
@@ -143,125 +155,126 @@ extern int send_software_interrupt(uint32_t interrupt, uint32_t shifted_cpu_id);
 extern void *memcpy_dryos(void *dst, const void *src, uint32_t count);
 //extern void early_printf(char *fmt, ...);
 
-// This index is how far into our set of available 64k RAM pages
+// This index is how far into our set of available RAM pages
 // we are (boot pages first, then runtime pages).  When exhausted,
 // we have no more RAM to back ROM edits.
 static uint32_t backing_page_index = 0;
 
-static int assign_64k_to_L2_table(struct patch *patch,
-                                  struct mmu_L2_page_info *L2_page)
+static uint8_t *find_phys_mem(uint32_t virtual_addr);
+
+static inline void l2_invalidate_pa(uint32_t phys_addr, uint32_t size)
 {
-    // SJE TODO can / should we use a semaphore here?  I'm not sure we can
-    // given the fairly early context we want to call this.
-
-    // An L2 section is split into 64kB "large pages", of which there can be 16
-    // in use.  Determine which of these wants to be used.
-    uint32_t i = (uint32_t)patch->addr & 0x000f0000;
-    i >>= 16;
-    qprintf("L2 backing page index: 0x%08x\n", i);
-
-    // If possible, use that page, else, bail (we have run out of
-    // available RAM to use for backing ROM edits).
-    uint8_t **pages = L2_page->phys_mem;
-    if (pages[i] == NULL)
+#if defined(CONFIG_DIGIC_VII) || defined(CONFIG_DIGIC_VIII) || defined(CONFIG_DIGIC_X)
+    /* On R8, phys_mem (RAM, TEX=4) is Outer Non-Cacheable while remapped ROM
+     * with keep_rom_memtype=1 (TEX=5) is Outer Write-Back (PL310 L2-cached).
+     * dcache_clean_multicore() (0xC11007B0) only cleans dirty L2 lines and
+     * leaves stale clean lines in PL310 L2. Invalidate by PA (0xC1100770,
+     * same reg as R8 ROM 0xE01537DA) + cache_sync (0xC1100730) so subsequent
+     * ROM VA reads fetch the updated DRAM bytes. */
+    uint32_t cur = phys_addr & ~31u;
+    uint32_t end = phys_addr + size;
+    while (cur < end)
     {
-        uint32_t boot_pages = global_mmu_conf.max_64k_pages_remapped;
-        if (backing_page_index < boot_pages)
-        {
-            pages[i] = global_mmu_conf.phys_mem_pages + MMU_PAGE_SIZE * backing_page_index;
-        }
-#if MMU_RUNTIME_PAGES_MAX > 0
-        else if (backing_page_index - boot_pages < global_mmu_conf.runtime_64k_pages)
-        {
-            pages[i] = global_mmu_conf.runtime_pages[backing_page_index - boot_pages];
-        }
+        *(volatile uint32_t *)0xC1100770 = cur;
+        cur += 32u;
+    }
+    *(volatile uint32_t *)0xC1100730 = 0;
+    asm volatile ("dsb sy" : : : "memory");
+#else
+    (void)phys_addr;
+    (void)size;
 #endif
-        else
-        {
-            return -1;
-        }
-        qprintf("Rom->Ram copy: 0x%08x, 0x%08x\n", (uint32_t)patch->addr & 0xffff0000, pages[i]);
-        memcpy_dryos(pages[i],
-                     (uint8_t *)((uint32_t)patch->addr & 0xffff0000),
-                     MMU_PAGE_SIZE);
-        backing_page_index++;
-    }
-    else
-    { // We hit a page already allocated by a previous patch
-      // and can re-use it.
-        return 0;
-    }
-    return 0;
 }
 
-// Given an array of possible pages, some of which may be in use,
-// determine which page should be used for a given patch.
-// 
-// This is to make patches in the same 64kB region use the same
-// page in ram.
-//
-// Returns info on the L2 table that should be use for the patch.
-// Which ram page within that region can be determined by masking
-// the patch address, an L2 table handles 1MB of ram and can have
-// up to 16 associated 64k ram pages assigned.  This depends on
-// global_mmu_conf.max_64k_pages_remapped, which is a limit
-// across *all* L2 tables.
-//
-// Returns NULL if no page can be found; this means there are too
-// many patches for the pages, all are in use and the patch
-// doesn't share an address.  Or, that a patch spans a 64kB
-// boundary, this is not handled.
-static struct mmu_L2_page_info *find_L2_for_patch(struct patch *patch,
-                                                  struct mmu_L2_page_info *l2_pages,
-                                                  uint32_t num_pages)
+// Next unused piece of RAM to back a ROM page (MMU_BACKING_SIZE bytes), or NULL.
+static uint8_t *take_backing_page(void)
 {
-    // L2 tables cover 1MB of remapped mem each
-
-    if (num_pages == 0)
-        return NULL;
-
-    // check our patch doesn't span two 64kB pages, this is unhandled (currently)
-    if (patch->addr + patch->size > (uint8_t *)(((uint32_t)patch->addr & 0xffff0000) + MMU_PAGE_SIZE))
-        return NULL;
-
-    // loop backwards so we assign unused pages forwards,
-    // meaning if called on a sorted set of pages they're
-    // assigned sorted by address.
-    struct mmu_L2_page_info *unused_page = NULL;
-    struct mmu_L2_page_info *l2_page = NULL;
-    for(uint32_t i = num_pages; i != 0; i--)
-    {
-        l2_page = (l2_pages + i - 1);
-        if (l2_page->virt_page_mapped == ((uint32_t)patch->addr & 0xfff00000) &&
-            l2_page->in_use)
-        {
-            if (assign_64k_to_L2_table(patch, l2_page) == 0)
-                return l2_page;
-            else
-                return NULL;
-        }
-        else if (l2_page->in_use == 0
-#if MMU_RUNTIME_L2_TABLES > 0
-                 && l2_page->L2_table != NULL // runtime table not allocated (yet)
+    uint32_t boot_pages = global_mmu_conf.max_64k_pages_remapped * MMU_BACKING_PER_64K;
+    if (backing_page_index < boot_pages)
+        return global_mmu_conf.phys_mem_pages + MMU_BACKING_SIZE * backing_page_index++;
+#if MMU_RUNTIME_PAGES_MAX > 0
+    if (backing_page_index - boot_pages < global_mmu_conf.runtime_page_count)
+        return global_mmu_conf.runtime_pages[backing_page_index++ - boot_pages];
 #endif
-                )
-        {
-            unused_page = l2_page;
-        }
-    }
-    if(unused_page == NULL) // no matching pages and no free pages; too many patches
-    {
-        //early_printf("Too many distinct patch addresses for available patch pages\n");
-        return NULL;
-    }
+    return NULL;
+}
 
-    // page was free, no matches found, use this page
-    if (assign_64k_to_L2_table(patch, unused_page) == 0)
+// RAM copy of the ROM page (MMU_BACKING_SIZE) that holds addr, or NULL if that
+// page isn't remapped. t is the L2 table for the 1 MB section of addr.
+static uint8_t *backing_of(const struct mmu_L2_page_info *t, uint32_t addr)
+{
+#ifdef CONFIG_MMU_SMALL_PAGES
+    // the L2 table itself tells: pages that aren't remapped map to themselves
+    return (uint8_t *)small_page_target(addr, (uint32_t)t->L2_table);
+#else
+    return t->phys_mem[(addr >> 16) & 0xf];
+#endif
+}
+
+// The L2 table that remaps the 1 MB section holding addr, or NULL.
+static struct mmu_L2_page_info *L2_for_section(uint32_t addr)
+{
+    for (uint32_t i = 0; i < global_mmu_conf.max_L2_tables; i++)
     {
-        unused_page->virt_page_mapped = (uint32_t)patch->addr & 0xfff00000;
-        return unused_page;
+        struct mmu_L2_page_info *t = &global_mmu_conf.L2_tables[i];
+        if (t->in_use && t->virt_page_mapped == (addr & 0xfff00000))
+            return t;
     }
-    return NULL; // could not assign 64k page, probably exhausted pool of pages
+    return NULL;
+}
+
+// The same, or a free table for that section (in_use is still 0 then), or NULL
+// if there are too many sections for the tables.
+static struct mmu_L2_page_info *L2_for_new_page(uint32_t addr)
+{
+    struct mmu_L2_page_info *t = L2_for_section(addr);
+    for (uint32_t i = 0; t == NULL && i < global_mmu_conf.max_L2_tables; i++)
+    {
+        struct mmu_L2_page_info *f = &global_mmu_conf.L2_tables[i];
+        if (f->in_use == 0
+#if MMU_RUNTIME_L2_TABLES > 0
+            && f->L2_table != NULL // runtime table not allocated (yet)
+#endif
+           )
+            t = f;
+    }
+    return t;
+}
+
+static inline void dcache_clean_invalidate_va(uint32_t addr, uint32_t size)
+{
+    uint32_t cur = addr & ~31u;
+    uint32_t end = addr + size;
+    while (cur < end)
+    {
+        asm volatile ("mcr p15, 0, %0, c7, c14, 1" : : "r"(cur) : "memory");
+        cur += 32u;
+    }
+    asm volatile ("dsb sy" : : : "memory");
+}
+
+// Writes size bytes to the RAM behind addr (its RAM copy, page by page, if addr is
+// in ROM) and makes them visible at addr. The pages must be remapped already.
+static void write_through(uint32_t addr, const void *src, uint32_t size)
+{
+    while (size)
+    {
+        uint32_t n = MIN(size, MMU_BACKING_SIZE - (addr & (MMU_BACKING_SIZE - 1)));
+        uint8_t *ram = find_phys_mem(addr);
+        if (n == 4 && size == 4)
+            *(uint32_t *)ram = *(const uint32_t *)src; // one store, for cpu1
+        else
+            memcpy(ram, src, n);
+        dcache_clean((uint32_t)ram, n);
+        dcache_clean_multicore((uint32_t)ram, n);
+        if (IS_ROM_PTR(addr))
+            l2_invalidate_pa((uint32_t)ram, n);
+        dcache_clean_invalidate_va(addr, n);
+        icache_invalidate(addr, n);
+        addr += n;
+        src = (const uint8_t *)src + n;
+        size -= n;
+    }
 }
 
 // Given info on a set of translation tables, and info about a patch,
@@ -305,80 +318,90 @@ static int apply_data_patch(struct mmu_config *mmu_conf,
 
     qprintf("\npatch->addr: 0x%08x\n", (uint32_t)(patch->addr));
 
-    uint32_t aligned_patch_addr = (uint32_t)patch->addr & 0xffff0000;
-
     // NB there is no check for whether address being patched is originally in ram.
     // It's wasteful to use this routine to patch ram.
     // If you use apply_patches(), it should only get to here if you're targeting rom.
 
-    struct mmu_L2_page_info *target_page = find_L2_for_patch(patch,
-                                                             mmu_conf->L2_tables,
-                                                             mmu_conf->max_L2_tables);
-
-    if (target_page == NULL)
-    {
-        qprintf("Target page NULL: 0x%08x\n", patch);
-        return E_PATCH_BAD_MMU_PAGE;
-    }
     if (patch->size < 4)
     {
         qprintf("Not applying patch, size < 4\n");
         return E_PATCH_TOO_SMALL;
     }
 
-    // add page to tables
-    qprintf("Doing TT edit: 0x%08x\n", aligned_patch_addr);
-    qprintf("Target L2: 0x%08x\n", target_page->L2_table);
+    uint32_t first = (uint32_t)patch->addr & ~(MMU_BACKING_SIZE - 1);
+    uint32_t last = ((uint32_t)patch->addr + patch->size - 1) & ~(MMU_BACKING_SIZE - 1);
+#ifndef CONFIG_MMU_SMALL_PAGES
+    // a patch that spans two 64kB pages is unhandled (currently)
+    if (first != last)
+        return E_PATCH_BAD_MMU_PAGE;
+#endif
 
-    qprintf("Splitting L1 for: 0x%08x\n", patch->addr);
-    // point containing L1 table entry to our L2
-    split_l1_supersection((uint32_t)patch->addr, (uint32_t)mmu_conf->L1_table);
-    if (target_page->in_use == 0)
-    { // this wipes the L2 table so we must only do it the first time
-      // we map a page in this section
-        replace_section_with_l2_table((uint32_t)patch->addr,
-                                      (uint32_t)mmu_conf->L1_table,
-                                      (uint32_t)target_page->L2_table,
-                                      flags_new);
-        target_page->in_use = 1;
-    }
-
-    // Remap ROM page in RAM
-    uint32_t i = (uint32_t)patch->addr & 0x000f0000;
-    i >>= 16;
-    qprintf("Phys mem: 0x%08x\n", target_page->phys_mem[i]);
-    replace_rom_page(aligned_patch_addr,
-                     (uint32_t)target_page->phys_mem[i],
-                     (uint32_t)target_page->L2_table,
-                     flags_new);
-
-    // Edit patch region in RAM copy
-    if (patch->size > 4)
+    // First remap every page, content unchanged, and only then write the patch:
+    // if the pool runs out half way, the ROM still reads as before.
+    for (uint32_t page = first; ; page += MMU_BACKING_SIZE)
     {
-        memcpy_dryos(target_page->phys_mem[i] + ((uint32_t)patch->addr & 0xffff),
-                     patch->new_values,
-                     patch->size);
-        qprintf("*patch->new_values: 0x%08x\n\n", *patch->new_values);
-    }
-    else if (patch->size == 4)
-    {
-        qprintf("target: 0x%x\n", (target_page->phys_mem[i] + ((uint32_t)patch->addr & 0xffff)));
-        *(uint32_t *)(target_page->phys_mem[i] + ((uint32_t)patch->addr & 0xffff)) = patch->new_value;
-        qprintf("patch->new_value: 0x%08x\n\n", patch->new_value);
+        struct mmu_L2_page_info *t = L2_for_new_page(page);
+        if (t == NULL)
+        {
+            qprintf("Too many sections: 0x%08x\n", page);
+            return E_PATCH_BAD_MMU_PAGE;
+        }
+
+        if (!t->in_use || backing_of(t, page) == NULL)
+        {
+            uint8_t *ram = take_backing_page();
+            if (ram == NULL)
+            {
+                qprintf("Out of RAM pages: 0x%08x\n", page);
+                return E_PATCH_BAD_MMU_PAGE;
+            }
+
+            // finish the copy in DRAM before any table entry points to it
+            memcpy_dryos(ram, (uint8_t *)page, MMU_BACKING_SIZE);
+            dcache_clean((uint32_t)ram, MMU_BACKING_SIZE);
+            dcache_clean_multicore((uint32_t)ram, MMU_BACKING_SIZE);
+            l2_invalidate_pa((uint32_t)ram, MMU_BACKING_SIZE);
+
+            // point containing L1 table entry to our L2
+            split_l1_supersection(page, (uint32_t)mmu_conf->L1_table);
+#ifdef CONFIG_MMU_SMALL_PAGES
+            // Nothing but the copied pages changes: the rest of the section
+            // keeps the attributes it has in Canon's table.
+            if (t->in_use == 0)
+                replace_section_with_l2_table(page, (uint32_t)mmu_conf->L1_table,
+                                              (uint32_t)t->L2_table, flags_rom);
+            replace_small_page_in_l2_table(page, (uint32_t)ram, (uint32_t)t->L2_table, flags_new);
+#else
+            // this wipes the L2 table so we must only do it the first time
+            // we map a page in this section
+            if (t->in_use == 0)
+                replace_section_with_l2_table(page, (uint32_t)mmu_conf->L1_table,
+                                              (uint32_t)t->L2_table, flags_new);
+            t->phys_mem[(page >> 16) & 0xf] = ram;
+            replace_rom_page(page, (uint32_t)ram, (uint32_t)t->L2_table, flags_new);
+#endif
+            t->virt_page_mapped = page & 0xfff00000;
+            t->in_use = 1;
+
+            // sync caches over edited table region
+            dcache_clean((uint32_t)t->L2_table, MMU_L2_TABLE_SIZE);
+            dcache_clean_multicore((uint32_t)t->L2_table, MMU_L2_TABLE_SIZE);
+
+            // ensure icache takes new code if relevant
+            icache_invalidate(page, MMU_BACKING_SIZE);
+            dcache_clean(page, MMU_BACKING_SIZE);
+        }
+
+        if (page == last)
+            break;
     }
 
-    // sync caches over edited table region
-    dcache_clean((uint32_t)target_page->L2_table, MMU_L2_TABLE_SIZE);
-    dcache_clean_multicore((uint32_t)target_page->L2_table, MMU_L2_TABLE_SIZE);
-
-    // ensure icache takes new code if relevant
-    icache_invalidate((uint32_t)patch->addr, MMU_PAGE_SIZE);
+    write_through((uint32_t)patch->addr,
+                  patch->size > 4 ? (void *)patch->new_values : (void *)&patch->new_value,
+                  patch->size);
 
     dcache_clean((uint32_t)mmu_conf->L1_table, MMU_L1_TABLE_SIZE);
     dcache_clean_multicore((uint32_t)mmu_conf->L1_table, MMU_L1_TABLE_SIZE);
-
-    dcache_clean((uint32_t)target_page->phys_mem[i], MMU_PAGE_SIZE);
-    dcache_clean(aligned_patch_addr, MMU_PAGE_SIZE);
 
     return 0;
 }
@@ -576,10 +599,12 @@ static int calc_mmu_globals(uint32_t start_addr, uint32_t size)
         return -4;
     for (uint32_t i = 0; i < global_mmu_conf.max_L2_tables; i++)
     {
+#ifndef CONFIG_MMU_SMALL_PAGES
         for (uint8_t j = 0; j < 16; j++)
         {
             global_mmu_conf.L2_tables[i].phys_mem[j] = NULL;
         }
+#endif
 #if MMU_RUNTIME_L2_TABLES > 0
         // runtime tables are NULL until mmu_runtime_pages_init() allocates them
         if (i >= global_mmu_conf.max_64k_pages_remapped)
@@ -732,10 +757,10 @@ static void *alloc_runtime_block(uint32_t size)
     return _AllocateMemory(size);
 }
 
-// Adds n_pages 64kB pages and n_L2_tables L2 tables (one per 1 MB section
+// Adds n_pages pages and n_L2_tables L2 tables (one per 1 MB section
 // that holds remapped pages) for ROM patches, from Canon's AllocateMemory pool,
 // in blocks of at most MMU_RUNTIME_PAGES_PER_BLOCK pages, the L2 tables with
-// the first one: up to 64kB of each block is lost to the page alignment.
+// the first one: up to one page of each block is lost to the page alignment.
 // Task context only: it allocates. It only grows the pool and doesn't touch
 // the MMU tables: apply_patch() maps pages from it as usual, and cpu1 takes
 // them through apply_patch()'s SGI sync. Either everything asked for is added
@@ -764,8 +789,8 @@ static int mmu_add_runtime_pages(uint32_t n_pages, uint32_t n_L2_tables)
     {
         uint32_t n = MIN(left, MMU_RUNTIME_PAGES_PER_BLOCK);
         uint32_t n_L2 = n_blocks == 0 ? n_L2_tables : 0;
-        void *mem = alloc_runtime_block(n * MMU_PAGE_SIZE + n_L2 * MMU_L2_TABLE_SIZE
-                                        + (n ? MMU_PAGE_SIZE : MMU_L2_TABLE_SIZE));
+        void *mem = alloc_runtime_block(n * MMU_BACKING_SIZE + n_L2 * MMU_L2_TABLE_SIZE
+                                        + (n ? MMU_BACKING_SIZE : MMU_L2_TABLE_SIZE));
         if (mem == NULL)
         {
             err = -4;
@@ -776,7 +801,7 @@ static int mmu_add_runtime_pages(uint32_t n_pages, uint32_t n_L2_tables)
     } while (left);
 
     uint32_t old_int = cli();
-    if (global_mmu_conf.runtime_64k_pages + n_pages > MMU_RUNTIME_PAGES_MAX
+    if (global_mmu_conf.runtime_page_count + n_pages > MMU_RUNTIME_PAGES_MAX
         || free_runtime_L2_tables() < n_L2_tables)
     {
         sei(old_int);
@@ -787,18 +812,18 @@ static int mmu_add_runtime_pages(uint32_t n_pages, uint32_t n_L2_tables)
     left = n_pages;
     for (uint32_t b = 0; b < n_blocks; b++)
     {
-        // pages first, 64kB aligned; the L2 tables follow them (0x400 aligned).
+        // pages first, aligned; the L2 tables follow them (0x400 aligned).
         // The cached alias is the physical address the L1/L2 entries point to.
         uint32_t n = MIN(left, MMU_RUNTIME_PAGES_PER_BLOCK);
         uint32_t base = ROUND_UP((uint32_t)CACHEABLE(blocks[b]),
-                                 n ? MMU_PAGE_SIZE : MMU_L2_TABLE_SIZE);
+                                 n ? MMU_BACKING_SIZE : MMU_L2_TABLE_SIZE);
         for (uint32_t k = 0; k < n; k++)
-            runtime_pages[global_mmu_conf.runtime_64k_pages++] = (uint8_t *)(base + k * MMU_PAGE_SIZE);
+            runtime_pages[global_mmu_conf.runtime_page_count++] = (uint8_t *)(base + k * MMU_BACKING_SIZE);
         left -= n;
 
         if (b != 0)
             continue;
-        uint8_t *tables = (uint8_t *)(base + n * MMU_PAGE_SIZE);
+        uint8_t *tables = (uint8_t *)(base + n * MMU_BACKING_SIZE);
         uint32_t t = 0;
         for (uint32_t i = global_mmu_conf.max_64k_pages_remapped;
              i < global_mmu_conf.max_L2_tables && t < n_L2_tables; i++)
@@ -819,20 +844,22 @@ fail:
     return err;
 }
 
-// The L2 table that remaps the 1 MB section holding addr, or NULL.
-static struct mmu_L2_page_info *L2_for_section(uint32_t addr)
+// Does one of patches[0..count) touch the unit (page or section, a power of two)
+// that starts at base?
+static int patches_touch(const struct patch *patches, uint32_t count, uint32_t base, uint32_t unit)
 {
-    for (uint32_t i = 0; i < global_mmu_conf.max_L2_tables; i++)
+    for (uint32_t k = 0; k < count; k++)
     {
-        struct mmu_L2_page_info *t = &global_mmu_conf.L2_tables[i];
-        if (t->in_use && t->virt_page_mapped == (addr & 0xfff00000))
-            return t;
+        uint32_t addr = (uint32_t)patches[k].addr;
+        uint32_t end = addr + MAX(patches[k].size, 4) - 1;
+        if (IS_ROM_PTR(addr) && (addr & ~(unit - 1)) <= base && base <= (end & ~(unit - 1)))
+            return 1;
     }
-    return NULL;
+    return 0;
 }
 
-// Makes sure the pool can remap what patches[0..count) touch: the 64kB ROM
-// pages not remapped yet, and the 1 MB sections without an L2 table yet.
+// Makes sure the pool can remap what patches[0..count) touch: the ROM pages
+// not remapped yet, and the 1 MB sections without an L2 table yet.
 // Pages remapped earlier, by these patches or by any others, are reused
 // (unpatching keeps them mapped, with the ROM bytes back in the RAM copy),
 // and free boot or runtime pages and tables count, so a feature asks for its
@@ -855,31 +882,26 @@ int mmu_reserve_pages_for_patches(const struct patch *patches, uint32_t count)
         uint32_t addr = (uint32_t)patches[c].addr;
         if (!IS_ROM_PTR(addr))
             continue; // RAM is patched in place (apply_patch)
+        uint32_t end = addr + MAX(patches[c].size, 4) - 1;
 
         // count each page and section once
-        int seen_page = 0;
-        int seen_section = 0;
-        for (uint32_t k = 0; k < c; k++)
+        for (uint32_t page = addr & ~(MMU_BACKING_SIZE - 1); ; page += MMU_BACKING_SIZE)
         {
-            uint32_t other = (uint32_t)patches[k].addr;
-            if (!IS_ROM_PTR(other))
-                continue;
-            if ((other & 0xffff0000) == (addr & 0xffff0000))
-                seen_page = 1;
-            if ((other & 0xfff00000) == (addr & 0xfff00000))
-                seen_section = 1;
+            struct mmu_L2_page_info *t = L2_for_section(page);
+            if (!patches_touch(patches, c, page, MMU_BACKING_SIZE)
+                && (t == NULL || backing_of(t, page) == NULL))
+                new_pages++;
+            if ((page == (addr & ~(MMU_BACKING_SIZE - 1)) || (page & 0xfffff) == 0)
+                && t == NULL && !patches_touch(patches, c, page & 0xfff00000, 0x100000))
+                new_sections++;
+            if (page == (end & ~(MMU_BACKING_SIZE - 1)))
+                break;
         }
-
-        struct mmu_L2_page_info *t = L2_for_section(addr);
-        if (!seen_page && (t == NULL || t->phys_mem[(addr >> 16) & 0xf] == NULL))
-            new_pages++;
-        if (!seen_section && t == NULL)
-            new_sections++;
     }
 
     uint32_t old_int = cli();
-    uint32_t free_pages = global_mmu_conf.max_64k_pages_remapped
-                          + global_mmu_conf.runtime_64k_pages - backing_page_index;
+    uint32_t free_pages = global_mmu_conf.max_64k_pages_remapped * MMU_BACKING_PER_64K
+                          + global_mmu_conf.runtime_page_count - backing_page_index;
     uint32_t free_tables = 0;
     for (uint32_t i = 0; i < global_mmu_conf.max_L2_tables; i++)
     {
@@ -894,7 +916,7 @@ int mmu_reserve_pages_for_patches(const struct patch *patches, uint32_t count)
 
     // refuse up front what can never fit, so that only an allocation can
     // fail below
-    if (global_mmu_conf.runtime_64k_pages + n_pages > MMU_RUNTIME_PAGES_MAX
+    if (global_mmu_conf.runtime_page_count + n_pages > MMU_RUNTIME_PAGES_MAX
         || free_runtime_L2_tables() < n_L2)
         return -5;
 
@@ -1221,42 +1243,18 @@ uint32_t read_value(uint8_t *addr, int is_instruction)
 // since boot: a diagnostic for code that must not lose interrupts.
 uint32_t mmu_patch_max_irqoff_us = 0;
 
-static uint8_t *find_phys_mem(uint32_t virtual_addr);
-
-static inline void dcache_clean_invalidate_va(uint32_t addr, uint32_t size)
+// Are all ROM pages from addr to addr + size remapped?
+static int is_remapped(uint32_t addr, uint32_t size)
 {
-    uint32_t cur = addr & ~31u;
-    uint32_t end = addr + size;
-    while (cur < end)
+    uint32_t last = (addr + size - 1) & ~(MMU_BACKING_SIZE - 1);
+    for (uint32_t page = addr & ~(MMU_BACKING_SIZE - 1); ; page += MMU_BACKING_SIZE)
     {
-        asm volatile ("mcr p15, 0, %0, c7, c14, 1" : : "r"(cur) : "memory");
-        cur += 32u;
+        struct mmu_L2_page_info *t = L2_for_section(page);
+        if (t == NULL || backing_of(t, page) == NULL)
+            return 0;
+        if (page == last)
+            return 1;
     }
-    asm volatile ("dsb sy" : : : "memory");
-}
-
-static inline void l2_invalidate_pa(uint32_t phys_addr, uint32_t size)
-{
-#if defined(CONFIG_DIGIC_VII) || defined(CONFIG_DIGIC_VIII) || defined(CONFIG_DIGIC_X)
-    /* On R8, phys_mem (RAM, TEX=4) is Outer Non-Cacheable while remapped ROM
-     * with keep_rom_memtype=1 (TEX=5) is Outer Write-Back (PL310 L2-cached).
-     * dcache_clean_multicore() (0xC11007B0) only cleans dirty L2 lines and
-     * leaves stale clean lines in PL310 L2. Invalidate by PA (0xC1100770,
-     * same reg as R8 ROM 0xE01537DA) + cache_sync (0xC1100730) so subsequent
-     * ROM VA reads fetch the updated DRAM bytes. */
-    uint32_t cur = phys_addr & ~31u;
-    uint32_t end = phys_addr + size;
-    while (cur < end)
-    {
-        *(volatile uint32_t *)0xC1100770 = cur;
-        cur += 32u;
-    }
-    *(volatile uint32_t *)0xC1100730 = 0;
-    asm volatile ("dsb sy" : : : "memory");
-#else
-    (void)phys_addr;
-    (void)size;
-#endif
 }
 
 static int patch_memory_rom(struct patch *patch)
@@ -1271,30 +1269,22 @@ static int patch_memory_rom(struct patch *patch)
     if (patch->size < 4)
         return E_PATCH_TOO_SMALL;
 
-    // A patch across a 64kB boundary isn't supported: the next ROM page has its
-    // own backing RAM, elsewhere. find_L2_for_patch() refuses it too, but the
-    // fast path below doesn't get there, and would write past the end of
-    // the backing page.
+#ifndef CONFIG_MMU_SMALL_PAGES
+    // A patch across a 64kB boundary isn't supported
     if (patch->size > MMU_PAGE_SIZE - ((uint32_t)patch->addr & (MMU_PAGE_SIZE - 1)))
         return E_PATCH_BAD_MMU_PAGE;
+#endif
 
-    /* Fast path: if this 64kB ROM page is ALREADY remapped to RAM, no MMU
+    /* Fast path: if these ROM pages are ALREADY remapped to RAM, no MMU
      * table entry changes. Write directly to the backing RAM and clean the
-     * affected cache line — identical to _unpatch_memory(), avoiding repeated
+     * affected cache line - identical to _unpatch_memory(), avoiding repeated
      * dual-core CPU1 halts, TTBR/TLBIALL, and full _sync_caches() under cli(). */
-    uint8_t *phys_mem = find_phys_mem((uint32_t)patch->addr);
-    if (phys_mem != NULL)
+    if (is_remapped((uint32_t)patch->addr, patch->size))
     {
         uint32_t old_int = cli();
-        if (patch->size > 4)
-            memcpy(phys_mem, patch->new_values, patch->size);
-        else
-            *(uint32_t *)phys_mem = patch->new_value;
-        dcache_clean((uint32_t)phys_mem, patch->size);
-        dcache_clean_multicore((uint32_t)phys_mem, patch->size);
-        l2_invalidate_pa((uint32_t)phys_mem, patch->size);
-        dcache_clean_invalidate_va((uint32_t)patch->addr, patch->size);
-        icache_invalidate((uint32_t)patch->addr, patch->size);
+        write_through((uint32_t)patch->addr,
+                      patch->size > 4 ? (void *)patch->new_values : (void *)&patch->new_value,
+                      patch->size);
         sei(old_int);
         _sync_caches();
         return E_PATCH_OK;
@@ -1441,35 +1431,13 @@ static uint8_t *find_phys_mem(uint32_t virtual_addr)
         return (uint8_t *)virtual_addr;
     }
 
-    uint32_t L2_aligned_virt_addr = virtual_addr & 0xfff00000;
-    struct mmu_L2_page_info *L2_table = NULL;
-    uint32_t i;
-    for(i = 0; i < global_mmu_conf.max_L2_tables; i++)
-    {
-        struct mmu_L2_page_info *cand = &global_mmu_conf.L2_tables[i];
-        if (cand->in_use && cand->virt_page_mapped == L2_aligned_virt_addr)
-        {
-            L2_table = cand;
-            break;
-        }
-    }
-    if (L2_table == NULL)
-        return NULL;
-
-    // we now know that *some* addresses in the containing region
-    // are remapped, but not if the specific VA is
-
-    uint32_t low_half_virt_addr = virtual_addr & 0x0000ffff;
-    uint32_t page_index = virtual_addr & 0x000f0000;
-    page_index >>= 16;
-    if (L2_table->phys_mem[page_index] == NULL)
-        return NULL;
-
-    return L2_table->phys_mem[page_index] + low_half_virt_addr;
+    struct mmu_L2_page_info *t = L2_for_section(virtual_addr);
+    uint8_t *ram = t ? backing_of(t, virtual_addr) : NULL;
+    return ram ? ram + (virtual_addr & (MMU_BACKING_SIZE - 1)) : NULL;
 }
 
-// Remaps the 64kB ROM page holding addr to its RAM copy, content unchanged,
-// if it isn't remapped yet: the first remap of a page copies 64kB of ROM
+// Remaps the ROM page holding addr to its RAM copy, content unchanged,
+// if it isn't remapped yet: the first remap of a page copies it from ROM
 // and cleans the caches with interrupts off (patch_memory_rom). Called for
 // each page before a batch of patches goes in with interrupts off for the
 // whole batch (apply_patches), so that each page costs one short section
@@ -1539,9 +1507,7 @@ int _unpatch_memory(uint32_t _addr)
         goto end;
     }
 
-    // find backing ram addr for VA
-    uint8_t *phys_mem = find_phys_mem(_addr);
-    if (phys_mem == NULL)
+    if (IS_ROM_PTR(_addr) && !is_remapped(_addr, p->size))
     {
         // This addr is not patched.  Shouldn't happen, since
         // to get here we have to find it in patches_global
@@ -1551,26 +1517,20 @@ int _unpatch_memory(uint32_t _addr)
 
     if (p->size > 4)
     {
-        memcpy(phys_mem, p->old_values, p->size);
+        write_through(_addr, p->old_values, p->size);
         free(p->new_values);
         p->new_values = NULL;
         p->old_values = NULL;
     }
     else if (p->size == 4)
     {
-        *(uint32_t *)(phys_mem) = p->old_value;
+        write_through(_addr, &p->old_value, 4);
     }
     else
     {
         // size < 4 shouldn't happen, patch system shouldn't allow these to be applied
         err = E_PATCH_TOO_SMALL;
     }
-    dcache_clean((uint32_t)phys_mem, p->size);
-    dcache_clean_multicore((uint32_t)phys_mem, p->size);
-    if (IS_ROM_PTR(_addr))
-        l2_invalidate_pa((uint32_t)phys_mem, p->size);
-    dcache_clean_invalidate_va(_addr, p->size);
-    icache_invalidate(_addr, p->size);
 
     // remove from our data structure (shift the other array items)
     for (i = i + 1; i < num_patches; i++)

@@ -81,6 +81,12 @@ uint32_t indexed2rgb(uint8_t color);
 void rgba_buffer_clear(void);
 
 #define RGB_LUT_SIZE 80
+
+/* Sidebar/Touch menu UI palette slots (menu_sidebar_r.c, ported from rizmarino/magiclantern-eosr). */
+#define MUI_COLOR_FIRST 0xA0
+#define MUI_NCOLORS     16
+void bmp_set_menu_ui_colors(const uint32_t *rgb);
+
 inline uint8_t *bmp_vram_raw() {
     struct MARV *marv = rgb_vram_info;
     return marv ? marv->bitmap_data : NULL;
@@ -286,6 +292,8 @@ extern struct font font_dynamic[MAX_DYN_FONTS+1];   /* the extra entry is Canon 
 
 /* this function is used to dynamically load a font identified by its filename without extension */
 extern uint32_t font_by_name(char *file, uint32_t fg_color, uint32_t bg_color);
+/* returns 0, without a message, if the font is not on the card */
+extern uint32_t font_by_name_optional(char *file);
 
 static inline struct font *
 fontspec_font(

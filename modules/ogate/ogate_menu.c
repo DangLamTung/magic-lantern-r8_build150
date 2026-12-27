@@ -37,8 +37,10 @@ static void ogate_apply_height(uint32_t th) {
     if (og_applied_th != (int)th ||
         og_applied_layout != ogate_layout_id()) {
       ogate_revert(0, 0);
-      if (og_defer_revert)
+      if (og_defer_revert) {
+        ogate_apply_after_revert((int)th, keep_hfr, keep_hfr10, keep_sblob);
         return;
+      }
     }
   }
   og_allow_hfr = keep_hfr;
@@ -170,11 +172,6 @@ static void ogate_apply_og50_tall(void *priv, int delta) {
   ogate_apply_height(2384u);
 }
 
-/* Pre-reserve all 64 kB ROM pages ogate_enable_all() will touch in ONE
- * mmu_reserve_pages_for_patches() call so patch_mmu allocates them in
- * 4-page blocks (~2.2 MB total) instead of ~20 separate 1-page calls
- * (~3.4 MB due to 64 kB alignment padding per call, which caused
- * System::Memory.c:278 [MEM] NG AllocateMemory on 4K 50p). */
 static struct menu_entry ogate_top_menu[] = {
     {
         .name = "Open Gate",

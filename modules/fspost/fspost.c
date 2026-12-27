@@ -600,6 +600,8 @@ static unsigned int fp_shoot_cbr(unsigned int ctx)
      * streaming LiveView (unless explicitly allowed). Baseline is adopted on
      * the first safe idle tick before checking shot_pending, keeping MODULE_INIT
      * zero-FIO while ensuring the first photo after boot is not skipped. */
+    struct card_info *card = get_shooting_card();
+    fp_poll.cur_file_number = card ? card->file_number : 0;
     enum fp_poll_action act = fp_poll_step(&fp_poll, now, RECORDING, lv, fp_lvrun,
                                            fp_find_latest_cb, NULL,
                                            latest, sizeof(latest));

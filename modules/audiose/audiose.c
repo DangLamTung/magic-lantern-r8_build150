@@ -104,14 +104,17 @@ static uint32_t audiose_slot_value(void)
     return audiose_slot_map[i];
 }
 static CONFIG_INT("audiose.gain", audiose_gain, 100);   /* percent */
-/* Per-category clip choice. Indices refer to the scanned ML/SOUNDS list (or the
- * built-in fallback table when the scan has not run); -1 means "category default":
- *   startup : ML/SOUNDS/STARTUP.WAV
- *   half    : whatever the shutter clip is
- * audiose.clip is the shutter clip (kept under its old name for cfg compat). */
-static CONFIG_INT("audiose.clip", audiose_clip, 2);
+/* Per-category clip choice: a position in the sorted list of ML/SOUNDS, for the menu.
+ *   startup : -1 = ML/SOUNDS/STARTUP.WAV
+ *   half    : -1 = same as the shutter clip
+ * A position means another file as soon as a file is added or removed, so what counts is
+ * the *_id: a hash of the file name. audiose_resolve_picks() turns it into the position. */
+static CONFIG_INT("audiose.clip", audiose_clip, -1);
 static CONFIG_INT("audiose.startup_clip", audiose_startup_clip, -1);
 static CONFIG_INT("audiose.half_clip",    audiose_half_clip, -1);
+static CONFIG_INT("audiose.clip_id", audiose_clip_id, 0);
+static CONFIG_INT("audiose.startup_id", audiose_startup_id, 0);
+static CONFIG_INT("audiose.half_id", audiose_half_id, 0);
 /* Half-shutter triggers. Incremented by the key handler (fast, no I/O) and
  * flushed to ML/LOGS/AUDIOSE.LOG by the clock CBR, so the AF path stays clean. */
 
@@ -128,43 +131,66 @@ static CONFIG_INT("audiose.halfshutter", audiose_halfshutter, 0);
  * the card. Lets QEMU check the whole path without a shutter press. */
 static CONFIG_INT("audiose.selftest", audiose_selftest, 0);
 
-/* Selectable clips, all of them 24 kHz / 16-bit / mono. */
-static const struct
-{
-    const char *file;
-    const char *label;
-} audiose_clips[] = {
-    { "ML/SOUNDS/SHUTTER.WAV",  "SHUTTER.WAV (custom)" },
-    { "ML/SOUNDS/BONK.WAV",     "Cartoon Bonk"         },
-    { "ML/SOUNDS/WINDOWS.WAV",  "Retro PC Ding"        },
-    { "ML/SOUNDS/LEICA_M.WAV",  "Leica M Shutter"      },
-    { "ML/SOUNDS/MEOW.WAV",     "Cat Meow"             },
-    { "ML/SOUNDS/MEW.WAV",      "Kitten Mew"           },
-    { "ML/SOUNDS/UIA.WAV",      "Cat UIA (OIIA)"       },
-    { "ML/SOUNDS/AIRHORN.WAV",  "MLG Airhorn"          },
-    { "ML/SOUNDS/PEW.WAV",      "Laser Pew"            },
-    { "ML/SOUNDS/STOCK_SE3.WAV","Canon R8 stock"       },
-    { "ML/SOUNDS/MAMBO.WAV",    "Mambo"               },
-};
-#define AUDIOSE_NCLIPS ((int)COUNT(audiose_clips))
-
-/* ---- dynamic clip list -------------------------------------------------
- * The built-in table above is only a fallback: at boot (or on the user's
- * explicit "Rescan") ML/SOUNDS/ is listed and every .WAV becomes selectable,
- * so dropping a new file on the card needs no rebuild and no cfg editing.
- * The scan itself is SD I/O, so it only runs while !lv, or on an explicit press.
+/* ---- clip list ---------------------------------------------------------
+ * Every .WAV in ML/SOUNDS/ (24 kHz / 16-bit / mono) can be chosen. Listing the folder is
+ * SD I/O, so it only runs while LiveView is off, or on an explicit "Rescan". Until then
+ * the menu shows no names: a list from anywhere else would have other positions.
  */
 #define AUDIOSE_MAX_SCAN 24
-static const char *snd_fallback[AUDIOSE_NCLIPS];   /* labels của bảng builtin */
 static char        snd_path[AUDIOSE_MAX_SCAN][48];
 static char        snd_label[AUDIOSE_MAX_SCAN][28];
 static const char *snd_choices[AUDIOSE_MAX_SCAN];
 /* Same list with a leading "Default" entry: value -1 must be reachable in the menu,
  * so entry->min = -1 maps to index 0 (pickbox_string uses choices[i - min]). */
 static const char *snd_choices_def[AUDIOSE_MAX_SCAN + 1];
-static const char *snd_fallback_def[AUDIOSE_NCLIPS + 1];
 static int         snd_count;
 static int         snd_scanned;   /* folder was listed once (it may be empty) */
+
+static struct { int *pos; int *id; int seen; } audiose_picks[] =
+{
+    { &audiose_clip,         &audiose_clip_id, 0    },
+    { &audiose_startup_clip, &audiose_startup_id, 0 },
+    { &audiose_half_clip,    &audiose_half_id, 0    },
+};
+
+/* FNV-1a of the name without extension, ignoring case; positive, never 0 */
+static int audiose_name_id(const char *name)
+{
+    uint32_t h = 2166136261u;
+    for (; *name; name++)
+    {
+        h ^= (uint32_t)((*name >= 'a' && *name <= 'z') ? *name - 32 : *name);
+        h *= 16777619u;
+    }
+    h &= 0x7FFFFFFFu;
+    return h ? (int)h : 1;
+}
+
+static int audiose_find_id(int id)
+{
+    for (int i = 0; i < snd_count; i++)
+        if (audiose_name_id(snd_label[i]) == id) return i;
+    return -1;
+}
+
+/* After every scan: find the chosen files again. A file that is gone keeps its id, so it
+ * is back as soon as the file is. */
+static void audiose_resolve_picks(void)
+{
+    for (int k = 0; k < (int)COUNT(audiose_picks); k++)
+    {
+        int *pos = audiose_picks[k].pos, *id = audiose_picks[k].id;
+
+        if (*id) *pos = audiose_find_id(*id);
+        else if (*pos >= 0 && *pos < snd_count)     /* config from before the ids */
+            *id = audiose_name_id(snd_label[*pos]);
+        else *pos = -1;
+
+        if (pos == &audiose_clip && *pos < 0)       /* the shutter has no "Default" */
+            *pos = MAX(audiose_find_id(audiose_name_id("SHUTTER")), 0);
+        audiose_picks[k].seen = *pos;
+    }
+}
 
 static int audiose_ends_wav(const char *n)
 {
@@ -197,12 +223,6 @@ static void audiose_scan_clips(void)
     struct fio_file *file;
     int count = 0;
     int i;
-
-    /* The built-in labels are always valid choices, so the picker can never be
-     * drawn with choices == NULL (menu.c:843/2307/2544 dereference it blindly,
-     * which is what froze the camera when the module loaded with LiveView up and
-     * the scan had therefore never run). */
-    for (i = 0; i < AUDIOSE_NCLIPS; i++) snd_fallback[i] = audiose_clips[i].label;
 
     file = alloc_fio_file();
     if (!file) return;
@@ -257,46 +277,18 @@ static void audiose_scan_clips(void)
     snd_count = count;
     snd_choices_def[0] = "Default";
     for (i = 0; i < count; i++) snd_choices_def[i + 1] = snd_choices[i];
+    audiose_resolve_picks();
 }
 
-/* Fill the fallback table without touching the SD card (safe at MODULE_INIT). */
-
-static void audiose_init_fallback_choices(void)
+/* Resolve one category's position to a path; `fallback` is used when there is none. */
+static const char *audiose_path_for(int pos, const char *fallback)
 {
-    int i;
-    for (i = 0; i < AUDIOSE_NCLIPS; i++) snd_fallback[i] = audiose_clips[i].label;
-    snd_fallback_def[0] = "Default";
-    for (i = 0; i < AUDIOSE_NCLIPS; i++) snd_fallback_def[i + 1] = audiose_clips[i].label;
+    return (pos >= 0 && pos < snd_count) ? snd_path[pos] : fallback;
 }
 
 static const char *audiose_clip_path(void)
 {
-    int i = audiose_clip;
-
-    if (snd_count > 0)
-    {
-        if (i < 0) i = 0;
-        if (i >= snd_count) i = snd_count - 1;
-        return snd_path[i];
-    }
-    if (i < 0) i = 0;
-    if (i >= AUDIOSE_NCLIPS) i = AUDIOSE_NCLIPS - 1;
-    return audiose_clips[i].file;
-}
-
-/* Resolve one category's index to a path; `fallback` is used when idx < 0. */
-static const char *audiose_path_for(int idx, const char *fallback)
-{
-    int i = idx;
-
-    if (i < 0) return fallback;
-    if (snd_count > 0)
-    {
-        if (i >= snd_count) i = snd_count - 1;
-        return snd_path[i];
-    }
-    if (i >= AUDIOSE_NCLIPS) i = AUDIOSE_NCLIPS - 1;
-    return audiose_clips[i].file;
+    return audiose_path_for(audiose_clip, "ML/SOUNDS/SHUTTER.WAV");
 }
 
 static const char *audiose_startup_path(void)
@@ -305,7 +297,6 @@ static const char *audiose_startup_path(void)
 }
 static const char *audiose_half_path(void)
 {
-    if (audiose_half_clip < 0) return audiose_clip_path();
     return audiose_path_for(audiose_half_clip, audiose_clip_path());
 }
 
@@ -924,6 +915,10 @@ static unsigned int audiose_tick_cbr(unsigned int ctx)
      * played from audiose_init() instead, where R8 boot has fps=0 (no LV yet). */
     audiose_log_flush();
 
+    /* One-shot scan on the first tick where LiveView is off. It comes before any clip
+     * is loaded, because only then the chosen clips have a position and a path. */
+    if (!snd_scanned && !lv) audiose_scan_clips();
+
     /* AU6: if the configured half clip changed, drop the cached PCM so the next
      * press/preview loads the new file (SD read only happens when !lv). */
     if (audiose_halfshutter && !lv)
@@ -940,11 +935,6 @@ static unsigned int audiose_tick_cbr(unsigned int ctx)
             else snprintf(bad, sizeof(bad), "%s", hp);
         }
     }
-
-    /* Lazy one-shot scan: if the module was loaded while LiveView was already
-     * streaming, init could not read the SD. Do it on the first tick where LV is
-     * off, so the Clip picker shows the real file list without a reboot. */
-    if (!snd_scanned && !lv) audiose_scan_clips();
 
     /* Arm the shutter clip as soon as it can be loaded, independently of the
      * chime: the chime may have to wait for LiveView to stop (its WAV cannot be
@@ -1051,6 +1041,8 @@ static unsigned int audiose_keypress_raw_cbr(unsigned int ctx)
         return 1;
     if (ev->param != 0x9F) /* BGMT_PRESS_HALFSHUTTER */
         return 1;
+    if (RECORDING) /* it would be heard in the clip */
+        return 1;
     if (!(pcm_buf && pcm_len) && !(half_loaded && half_buf && half_len))
         return 1;
 
@@ -1156,7 +1148,6 @@ static void audiose_rescan(void *priv, int delta)
         return;
     }
     audiose_scan_clips();
-    if (audiose_clip >= snd_count) audiose_clip = 0;
     NotifyBox(2000, "ML/SOUNDS: %d clip%s (truoc %d)",
               snd_count, snd_count == 1 ? "" : "s", was);
 }
@@ -1185,30 +1176,30 @@ static int fsg_str_has_ci(const char *hay, const char *needle)
  * configured value means "category default" and is mapped into the list here. */
 static MENU_UPDATE_FUNC(audiose_pick_update)
 {
+    /* Never NULL: menu.c reads choices[] without a check. */
+    static const char *none[1];
     int *val = (int *)entry->priv;
-    /* -1 means "category default" (startup chime / same clip as shutter). It has to
-     * be a real, selectable value: the old code rewrote it to 0 on every redraw,
-     * which both pinned the picker at 0 (so the value could only move forward) and
-     * silently replaced the startup chime with whatever sound sat at index 0. */
-    int has_default = (entry->priv != &audiose_clip);
+    int has_default = (val != &audiose_clip);       /* -1 = category default */
+
+    if (snd_count <= 0)
+    {
+        /* one choice, and the saved value stays as it is */
+        none[0] = snd_scanned ? "no .WAV in ML/SOUNDS" : "exit LiveView once";
+        entry->choices = none;
+        entry->min = entry->max = *val;
+        return;
+    }
 
     entry->min = has_default ? -1 : 0;
-    if (snd_count > 0)
-    {
-        entry->choices = has_default ? snd_choices_def : snd_choices;
-        entry->max = snd_count - 1;
-    }
-    else
-    {
-        /* Never NULL: menu.c indexes choices[value] without a NULL check. */
-        entry->choices = has_default ? snd_fallback_def : snd_fallback;
-        entry->max = AUDIOSE_NCLIPS - 1;
-    }
+    entry->max = snd_count - 1;
+    entry->choices = has_default ? snd_choices_def : snd_choices;
+    *val = COERCE(*val, entry->min, entry->max);
 
-    if (val)
+    for (int k = 0; k < (int)COUNT(audiose_picks); k++)
     {
-        if (*val > entry->max) *val = entry->max;
-        if (*val < entry->min) *val = entry->min;
+        if (audiose_picks[k].pos != val || audiose_picks[k].seen == *val) continue;
+        audiose_picks[k].seen = *val;               /* the user chose another one */
+        *audiose_picks[k].id = *val < 0 ? 0 : audiose_name_id(snd_label[*val]);
     }
 }
 
@@ -1362,10 +1353,9 @@ static unsigned int audiose_init(void)
      *               LiveView not streaming yet, so no INT-10h deadline to miss).
      *   tick 1..  : arm the shutter clip (SD I/O only while !lv).
      */
-    /* Lock first, then fallback labels only. ZERO SD I/O in MODULE_INIT;
+    /* Lock only. ZERO SD I/O in MODULE_INIT;
      * clip scanning & WAV preloading are deferred to CBR_SECONDS_CLOCK when !lv && !RECORDING. */
     audiose_lock_init();
-    audiose_init_fallback_choices();
     audiose_boot_phase = 0;
     audiose_have_startup = 0;
     audiose_startup_tries = 0;
@@ -1402,6 +1392,9 @@ MODULE_CONFIGS_START()
     MODULE_CONFIG(audiose_clip)
     MODULE_CONFIG(audiose_startup_clip)
     MODULE_CONFIG(audiose_half_clip)
+    MODULE_CONFIG(audiose_clip_id)
+    MODULE_CONFIG(audiose_startup_id)
+    MODULE_CONFIG(audiose_half_id)
     MODULE_CONFIG(audiose_startup)
     MODULE_CONFIG(audiose_startup_lv)
     MODULE_CONFIG(audiose_halfshutter)
