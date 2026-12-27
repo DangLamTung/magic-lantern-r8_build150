@@ -165,12 +165,6 @@ int handle_common_events_startup(struct event * event)
     
     if (handle_tricky_canon_calls(event) == 0) return 0;
 
-#ifdef CONFIG_R8
-    extern volatile int ml_start_delay;
-    if (ml_start_delay == 2 && event->param == BGMT_PRESS_SET) { _disable_ml_startup(); return 0; }
-    if (ml_start_delay) return 1;       /* ML waits for LiveView: the other keys go to Canon */
-#endif
-
     extern int ml_started;
     if (!ml_started)    {
 #if defined(BGMT_Q_SET) // combined Q/SET button?

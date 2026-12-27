@@ -476,27 +476,8 @@ static void r8_diag_flush(void);
 static void r8_diag_task(void *unused);
 #endif
 
-#if defined(CONFIG_R8)
-/* All five crashes at power-on with a time in the log (SensorDriverState.c:2841 and :2858, 2026-12-13..27)
- * came 0.45..0.62 s after ML read its config, while Canon was starting LiveView. Whether ML causes
- * them is not known. With the delay LiveView has settled before ML's core starts, and a crash before
- * that is not from ML's fonts, config or tasks. */
-#define ML_START_DELAY_MS   4000
-
-/* Keys belong to Canon during the delay, except SET in the first half (value 2): it skips ML, as
- * before. See handle_common_events_startup(). */
-volatile int ml_start_delay = 0;
-#endif
-
 static void my_big_init_task()
 {
-#if defined(CONFIG_R8)
-    ml_start_delay = 2;
-    msleep(ML_START_DELAY_MS / 2);
-    ml_start_delay = 1;
-    msleep(ML_START_DELAY_MS / 2);
-    ml_start_delay = 0;
-#endif
     _mem_init();
     _find_ml_card();
 #if defined(CONFIG_R8)
@@ -504,7 +485,8 @@ static void my_big_init_task()
      * delayed r8_diag_task flushes it (see r8_diag_flush). The boot marker used to be the
      * first card write of the whole session, right inside Canon's cold-boot window. */
     r8_diag_log("BOOT");
-    task_create("r8diag", 0x1c, 0x1000, r8_diag_task, 0);
+    static void *r8diag_stack;
+    task_create_own_stack("r8diag", 0x1c, 0x1000, r8_diag_task, 0, &r8diag_stack);
 #endif
 
     /* should we require SET for loading ML, or not? */
@@ -624,6 +606,15 @@ static void my_big_init_task()
         task->entry = PIC_RESOLVE(task->entry);
         task->arg = PIC_RESOLVE(task->arg);
 #endif
+#ifdef CONFIG_R8
+        /* These stacks need 124 KB. task_create() takes them from the 904 KB pool that holds the
+         * stacks of all Canon tasks, and Canon fills most of it: a RAM dump without ML has 103 KB
+         * left. If the pool is full, task_create() asserts, in ML's task or in one of Canon's. */
+        void *stack_mem;    /* never freed, the tasks run until power-off */
+        task_create_own_stack(task->name, task->priority, task->stack_size,
+                              task->entry, task->arg, &stack_mem);
+        msleep(40);
+#else
         task_create(
             task->name,
             task->priority,
@@ -631,10 +622,6 @@ static void my_big_init_task()
             task->entry,
             task->arg
         );
-#ifdef CONFIG_R8
-        /* Yield between task creations so Canon ImgSche / SensorDriverState
-         * are never starved during boot on real R8 1.5.0 hardware. */
-        msleep(40);
 #endif
         ml_tasks++;
     }
@@ -702,6 +689,13 @@ static void r8_diag_block(char *buf, size_t size)
         (unsigned)*(volatile uint32_t *)(uintptr_t)0xE138D090u,
         (unsigned)*(volatile uint32_t *)(uintptr_t)0xE138D518u,
         (unsigned)*(volatile uint32_t *)(uintptr_t)0xE138DE28u);
+
+    /* The DryOS pool for task stacks, in bytes (see the task loop in my_big_init_task). */
+    size_t used = strlen(buf);
+    uint32_t pool_size = *(volatile uint32_t *)(uintptr_t)0x000EB7A8u;
+    snprintf(buf + used, size - used, "r8diag: stack pool %d, free now %d, lowest %d\n", (int)pool_size,
+        (int)(pool_size - *(volatile uint32_t *)(uintptr_t)0x000EB7C4u),
+        (int)(pool_size - *(volatile uint32_t *)(uintptr_t)0x000EB7C0u));
 }
 
 /* Delayed marker: a tiny task writes the steady-state block a few seconds in,
@@ -723,8 +717,8 @@ static char r8_diag_buf[1024];
 
 static void r8_diag_log(const char *tag)
 {
-    char blk[256];
-    char line[320];
+    char blk[320];
+    char line[384];
     int n;
     size_t used = strlen(r8_diag_buf);
 
@@ -1071,6 +1065,12 @@ void boot_post_init_task(void)
         msleep(50);
     }
     msleep(50);
+#ifdef CONFIG_R8
+    /* Let Canon's sensor driver start first: its frame interrupt needs these two (1.5 s at most). */
+    for (int w = 0; w < 15 && !(*(volatile uint32_t *)0x16038 && *(volatile uint32_t *)0x1603C); w++)
+        msleep(100);
+    msleep(500);
+#endif
     task_create("ml_init", 0x1e, 0x4000, my_big_init_task, 0 );
 
     return;
