@@ -6,6 +6,8 @@
  *   - ml_ui_capture_inputs = 1 blocks Canon from acting on dials/buttons
  *     (0x00..0x9E) while half-shutter (0x9F) dismisses the bar and passes
  *     through to Canon AF/metering.
+ *   - In IDLE a cross key first runs its job from Canon's "Customize buttons", and
+ *     then no key code reaches ML. lv_cross_take() lends the four keys to the bar.
  *   - Disjoint palette range 0xEC..0xFE (19 slots) for translucent chrome and
  *     brand accents. While open, SHELF.DAT's 94-color shared palette temporarily
  *     borrows 0x50..0xAD (80..173) and is cleared to 0 on close.
@@ -82,6 +84,51 @@ static int          fsg_lv_changed;     /* another film since the bar was opened
 static volatile uint8_t fsg_lv_keys[40];
 static volatile int     fsg_lv_key_n;
 static volatile int     fsg_lv_odd_key = -1;
+
+/* Canon's camera data in RAM (*0x128CC) holds the "Customize buttons" job of each cross
+ * key, twice: the getters 0xE064D96A.. choose the set. With the job 0x89 the look-up
+ * (0xE064C2D6 -> 0xE0406D5A) always hands the key to the GUI, and so to ML. The Canon
+ * setting itself is a property and is not touched: this is only the copy in RAM. */
+#define LV_CAMDATA_PTR    0x128CC
+#define LV_JOB_TO_GUI     0x89
+#define LV_JOB_MAX        0xB3        /* the look-up's own limit, 0xE064C362 */
+
+static const uint16_t lv_cross_off[8] = {
+    0x1D4, 0x1CC, 0x1C4, 0x1BC,       /* LEFT, RIGHT, DOWN, UP */
+    0x384, 0x37C, 0x374, 0x36C,
+};
+static uint32_t lv_cross_job[8];      /* Canon's value */
+static uint8_t  lv_cross_lent[8];
+
+static volatile uint32_t *lv_cross_word(int i)
+{
+    uint32_t p = *(volatile uint32_t *)LV_CAMDATA_PTR;
+    if (p < 0x1000 || p >= 0x40000000 || (p & 3)) return NULL;
+    return (volatile uint32_t *)(p + lv_cross_off[i]);
+}
+
+/* Called on every pass while the bar is open: Canon may refresh its copy. */
+static void lv_cross_take(void)
+{
+    for (int i = 0; i < 8; i++)
+    {
+        volatile uint32_t *w = lv_cross_word(i);
+        if (!w || *w == LV_JOB_TO_GUI || *w >= LV_JOB_MAX) continue;
+        lv_cross_job[i] = *w;
+        lv_cross_lent[i] = 1;
+        *w = LV_JOB_TO_GUI;
+    }
+}
+
+static void lv_cross_give_back(void)
+{
+    for (int i = 0; i < 8; i++)
+    {
+        volatile uint32_t *w = lv_cross_word(i);
+        if (lv_cross_lent[i] && w && *w == LV_JOB_TO_GUI) *w = lv_cross_job[i];
+        lv_cross_lent[i] = 0;
+    }
+}
 
 typedef struct {
     int      film_idx;
@@ -1130,6 +1177,9 @@ static void lv_save_state(void)
         n += snprintf(b + n, sizeof(b) - (size_t)n, " %02X", fsg_lv_keys[i]);
     if (fsg_lv_changed) fsgui_cfg_save();
     fsgui_log_line("BAR: %s, keys%s\n", fsg_active_name[0] ? fsg_active_name : "no film", b);
+    fsgui_log_line("BAR: Canon jobs L/R/D/U %x %x %x %x, %x %x %x %x\n",
+                   lv_cross_job[0], lv_cross_job[1], lv_cross_job[2], lv_cross_job[3],
+                   lv_cross_job[4], lv_cross_job[5], lv_cross_job[6], lv_cross_job[7]);
     fsg_lv_changed = 0;
     fsg_lv_key_n = 0;
 }
@@ -1148,6 +1198,7 @@ static void lv_close_bar_cleanup(void)
     );
     ml_refresh_display_needed = 1;
     lv_unload_shelf_art();
+    lv_cross_give_back();
     if (fsg_lv_captured_inputs)
     {
         fsg_lv_captured_inputs = 0;
@@ -1216,6 +1267,8 @@ static void fsg_lv_task(void *unused)
                 lv_load_shelf_art();
                 fsg_lv_dirty = 1;
             }
+
+            lv_cross_take();
 
             int prev_x = fsg_lv_spring.x;
             if (!fsg_lv_drag_active && fsg_lv_drag_px)

@@ -93,7 +93,8 @@ static volatile int   fsg_key_log[32];      /* user button/dial params (< 0x9F) 
 static volatile int   fsg_key_log_n;
 
 /* Codes above half-shutter are Canon's own events. The buttons are below it: Canon's
- * switch table (0xE010C2B6) gives each button one code in every mode, LEFT is 0x3E.
+ * switch table (0xE010C2B6) gives each button one code, LEFT is 0x3E. In LiveView
+ * idle a cross key with a job in Canon's "Customize buttons" sends none at all.
  * Keep the ones that are not in the list below, so that FSGUI_KEYS.LOG and the status
  * line can tell which code a key that does nothing sends. */
 static volatile int   fsg_odd_key[8];
