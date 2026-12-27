@@ -596,7 +596,11 @@ static void setting(ctx_t *k, const char *full, const char *v)
     {
         /* "Daylight" and the like come with their Kelvin number too. */
         if (!strcmp(n, "WhiteBalance")) { k->custom_wb = strcmp(v, "As Shot") && strcmp(v, "Auto"); return; }
-        if (!strcmp(n, "AutoTone")) { if (is_true(v)) k->x->skipped |= LOOK_XMP_NO_AUTO; return; }
+        if (!strcmp(n, "AutoTone") || !strcmp(n, "AutoGrayscaleMix"))
+        {
+            if (is_true(v)) k->x->skipped |= LOOK_XMP_NO_AUTO;
+            return;
+        }
         if (!strcmp(n, "PresetType")) { k->is_look = !strcmp(v, "Look"); return; }
         if (!strcmp(n, "ProcessVersion")) { k->process = text_num(v); return; }
         for (i = 0; i < OLD_N; i++)
@@ -874,6 +878,8 @@ int look_xmp_read(look_src_t *src, look_xmp_t *x)
         if (k.look_mono == 1) a->mono = 0.0f;
         else if (k.look_mono) a->mono = 1.0f, a->used = 1;
         x->look_missing = x->look_name[0] && !b->used;
+        if (x->look_missing && !strncmp(x->look_name, "B&W ", 4))     /* at least be grey */
+            a->mono = 1.0f, a->used = 1;
         x->look_amount = !k.has_amount ? 1.0f : k.amount < 0.0f ? 0.0f : k.amount > 2.0f ? 2.0f : k.amount;
         if (k.is_look && !b->used)              /* the file is the look */
         {

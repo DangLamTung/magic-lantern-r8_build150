@@ -348,6 +348,8 @@ static void test_xmp(void)
     CHECK(preset("", "<crs:Look><rdf:Description crs:Name=\"Artistic 01\"/></crs:Look>") == LOOK_E_PROFILE);
     CHECK(preset("crs:Vibrance=\"+10\"", "<crs:Look><rdf:Description crs:Name=\"Artistic 01\"/></crs:Look>") == LOOK_OK);
     CHECK(xmp.look_missing == 1);
+    CHECK(preset("", "<crs:Look><rdf:Description crs:Name=\"B&amp;W 11\"/></crs:Look>") == LOOK_OK);
+    CHECK(xmp.look_missing == 1 && xmp.set[0].mono == 1.0f);     /* grey without its profile */
     CHECK(preset("crs:Vibrance=\"+10\"", "<crs:Look><rdf:Description crs:Name=\"Adobe Color\"/></crs:Look>") == LOOK_OK);
     CHECK(!xmp.look_missing);
     CHECK(preset("", "<crs:Look><rdf:Description crs:Name=\"Mine\"><crs:Parameters><rdf:Description "

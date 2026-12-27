@@ -31,7 +31,7 @@ extern WEAK_FUNC(ret_0) uint32_t task_create_own_stack(const char *name, uint32_
 #define LOOKS_DIR      "ML/LOOKS/"
 #define CACHE_NAME     "CACHE"
 #define CACHE_DIR      LOOKS_DIR CACHE_NAME "/"
-#define LOOKS_VERSION  2u           /* raise it when the conversion changes */
+#define LOOKS_VERSION  3u           /* raise it when the conversion changes */
 #define FILM_SIZE      83036u
 #define BOUNCE         (32 * 1024)
 #define MAX_LOOKS      80           /* in one folder */

@@ -65,7 +65,7 @@ enum
     LOOK_XMP_NO_LOCAL    = 8,    /* masks, brushes, gradients    */
     LOOK_XMP_NO_POINT    = 16,   /* Point Color                  */
     LOOK_XMP_NO_TINT     = 32,   /* white balance shift, shadows tint */
-    LOOK_XMP_NO_AUTO     = 64,   /* Auto Tone, which looks at the photo */
+    LOOK_XMP_NO_AUTO     = 64,   /* Auto Tone, auto B&W mix: they look at the photo */
     LOOK_XMP_NO_PROFILE  = 128,  /* set by the caller for look_missing */
 };
 
