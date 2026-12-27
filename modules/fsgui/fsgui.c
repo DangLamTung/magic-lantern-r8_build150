@@ -69,7 +69,7 @@ volatile int   fsg_lens_req;      /* 1 = inject a fake RF lens for testing */
 int            fsg_set_count;
 static int            fsg_last_rc = -999;
 uint32_t       fsg_last_len;
-static char           fsg_status[64];
+static char           fsg_status[96];
 
 /* ---- .REC recipe side-car support (ML/FILM/<NAME>.REC) ---- */
 
@@ -361,6 +361,7 @@ static void fsgui_draw_task(void *unused)
             int half = fsg_shelf.count * 32768;
             fsg_shelf.sel = fsg_sel_req;
             fsg_sel_req = -1;
+            if (fsg_screen == 0) fsg_status[0] = '\0';   /* it was about the last film */
             fsgui_update_stock_meta();
 
             /* The strip is a ring: go from the last film to the first over the
@@ -432,7 +433,8 @@ static void fsgui_draw_task(void *unused)
                 badge_buf[36] = '\0';
                 fsg_shelf.badge = badge_buf;
             }
-            fsg_shelf.hint_l = "INFO: Screen  L/R: Film  UP/DOWN: Group";
+            fsg_shelf.hint_l = fsg_status[0] ? fsg_status
+                             : "INFO: Screen  L/R: Film  UP/DOWN: Group";
             fsg_shelf.hint_r = "SET: Apply  MENU: Close";
             fsg_draw_shelf(&fsg_shelf);
             break;
@@ -450,7 +452,13 @@ static void fsgui_draw_task(void *unused)
                 int ba = fsg_recs[idx].valid ? fsg_recs[idx].wb_ba : 0;
                 int gm = fsg_recs[idx].valid ? fsg_recs[idx].wb_gm : 0;
 
-                if (ba || gm)
+                const char *why = fsgui_apply_error(fsg_last_rc);
+
+                if (why)
+                {
+                    snprintf(fsg_status, sizeof(fsg_status), "Not applied: %s", why);
+                }
+                else if (ba || gm)
                 {
                     snprintf(fsg_status, sizeof(fsg_status),
                              "APPLIED: %s (WB %s%d/%s%d) rc=%d",
@@ -609,8 +617,13 @@ static void fsgui_draw_task(void *unused)
                 msleep(150);
                 prop_request_change_unfiltered(FSGUI_STYLE_PROP, &s_ud1, 4);
             }
-            NotifyBox(1500, "Film: %s",
-                      fsg_active_name[0] ? fsg_active_name : "(none)");
+            {
+                char note[96];
+                int more = fsg_active_idx >= 0 && fsgui_import_note(fsg_active_idx, note, sizeof note);
+                NotifyBox(more ? 4000 : 1500, "Film: %s%s%s",
+                          fsg_active_name[0] ? fsg_active_name : "(none)",
+                          more ? "\n" : "", more ? note : "");
+            }
             break;
         }
 
@@ -618,7 +631,7 @@ static void fsgui_draw_task(void *unused)
         {
             bmp_printf(FONT_SMALL, 390, 452, "key %02X", fsg_odd_key_last);
         }
-        if (fsg_status[0])
+        if (fsg_status[0] && fsg_screen != 0)
         {
             bmp_printf(FONT_SMALL, 20, 452, "%s", fsg_status);
         }

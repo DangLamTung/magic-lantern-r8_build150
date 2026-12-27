@@ -1,0 +1,297 @@
+/* Host test for the .cube and Lightroom .xmp readers of the film shelf.
+ *
+ *   gcc -O1 -Wall -Wextra -fsanitize=address,undefined \
+ *       tools/host_tests/test_fsgui_import.c -o /tmp/t && /tmp/t
+ */
+#define FSG_HOST_TEST
+#include <stdio.h>
+#include "../../modules/fsgui/fsg_cube.c"
+#undef N
+#undef ONE
+#undef MICRO
+#include "../../modules/fsgui/fsg_xmp.c"
+
+static int fails;
+#define CHECK(c) do { if (!(c)) { printf("line %d: %s\n", __LINE__, #c); fails++; } } while (0)
+#define NEAR(a, b, d) CHECK((a) - (b) <= (d) && (b) - (a) <= (d))
+
+static uint8_t out[FSG_IMP_SIZE];
+static uint8_t *node(int r, int g, int b) { return out + ((b * 17 + g) * 17 + r) * 3; }
+
+typedef struct { const char *p; int n; } mem_t;
+static int mem_read(void *ctx, void *buf, int n)
+{
+    mem_t *m = ctx;
+    if (n > m->n) n = m->n;
+    memcpy(buf, m->p, (size_t)n);
+    m->p += n;
+    m->n -= n;
+    return n;
+}
+static fsg_src_t src;
+static mem_t mem;
+static fsg_src_t *open_mem(const char *t, int n)
+{
+    memset(&src, 0, sizeof src);
+    mem.p = t;
+    mem.n = n;
+    src.read = mem_read;
+    src.ctx = &mem;
+    return &src;
+}
+
+/* ---- .cube */
+
+static char text[1200000];
+static int cube_text(int size, const char *head)
+{
+    int r, g, b, n = sprintf(text, "%sLUT_3D_SIZE %d\n", head, size);
+    for (b = 0; b < size; b++)
+        for (g = 0; g < size; g++)
+            for (r = 0; r < size; r++)
+                n += sprintf(text + n, "%.6f %.6f %.6f\n", (double)b / (size - 1),
+                             (double)g / (size - 1), (double)r / (size - 1));
+    return n;
+}
+static int cube(int n, int log) { return fsg_cube_read(open_mem(text, n), log, out); }
+
+static void test_cube(void)
+{
+    static const int sizes[] = { 2, 17, 25, 33 };
+    unsigned k;
+    int i, n;
+    for (k = 0; k < sizeof sizes / sizeof sizes[0]; k++)       /* red and blue swapped */
+    {
+        CHECK(cube(cube_text(sizes[k], ""), 0) == FSG_IMP_OK);
+        for (i = 0; i < 17; i++)
+        {
+            NEAR(node(i, 3, 9)[2], i * 255 / 16, 1);
+            NEAR(node(i, 3, 9)[1], 3 * 255 / 16, 1);
+            NEAR(node(i, 3, 9)[0], 9 * 255 / 16, 1);
+        }
+    }
+    CHECK(cube(cube_text(17, "\xEF\xBB\xBFTITLE \"x\"\r\n# note\n\nDOMAIN_MAX 2 2 2\n"), 0) == FSG_IMP_OK);
+    NEAR(node(16, 16, 16)[0], 127, 1);
+    n = cube_text(17, "");
+    CHECK(cube(n - 40, 0) == FSG_IMP_E_SHORT);
+    CHECK(cube(n, fsg_import_log_name("CLog3 to 709")) == FSG_IMP_OK);  /* not black at 1/16 */
+    CHECK(!fsg_import_log_name("Catalog 7"));
+
+    n = sprintf(text, "LUT_1D_SIZE 3\n0 0 0\n6e-1 .5 0.4\n1 1 1\n");
+    CHECK(cube(n, 0) == FSG_IMP_OK);
+    NEAR(node(8, 8, 8)[0], 153, 1);
+    NEAR(node(8, 0, 16)[2], 255, 1);
+    n = sprintf(text, "LUT_1D_SIZE 3\n0 0 0\n0 0 0\n1 1 1\n");
+    CHECK(cube(n, 1) == FSG_IMP_E_LOG);
+    CHECK(cube(n, 0) == FSG_IMP_OK);
+    n = sprintf(text, "LUT_1D_SIZE 2\nLUT_3D_SIZE 2\n0 0 0\n");
+    CHECK(cube(n, 0) == FSG_IMP_E_1D3D);
+    n = sprintf(text, "hello\n1 2\n");
+    CHECK(cube(n, 0) == FSG_IMP_E_FORMAT);
+    CHECK(cube(0, 0) == FSG_IMP_E_FORMAT);
+}
+
+/* ---- .xmp */
+
+static fsg_xmp_t xmp;
+static float chart_pivot;       /* Contrast turns around a level that depends on the photo */
+static int preset(const char *attrs, const char *inside)
+{
+    int rc, n = snprintf(text, sizeof text,
+        "<?xpacket begin=''?><!-- a > b -->\n<x:xmpmeta xmlns:x=\"adobe:ns:meta/\"><rdf:RDF>"
+        "<rdf:Description rdf:about=\"\" xmlns:crs=\"http://ns.adobe.com/camera-raw-settings/1.0/\"\n"
+        " crs:PresetType=\"Normal\" %s>%s</rdf:Description></rdf:RDF></x:xmpmeta>\n", attrs, inside);
+    rc = fsg_xmp_read(open_mem(text, n), &xmp);
+    if (rc != FSG_IMP_OK) return rc;
+    if (chart_pivot > 0.0f) xmp.pivot = chart_pivot;
+    rc = fsg_xmp_bake(&xmp, out, 0);
+    fsg_xmp_free(&xmp);
+    return rc;
+}
+
+/* The unpacked record in one stored deflate block, in Adobe's base 85. */
+static int pack_table(const uint8_t *rec, int size, char *o)
+{
+    static const char abc[] = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
+                              ".-:+=^!/*?`'|()[]{}@%$#";
+    static uint8_t z[40000];
+    uint32_t a = 1, b = 0, v;
+    int i, k, n = 0, m = 0;
+    for (i = 0; i < 4; i++) z[n++] = (uint8_t)(size >> (8 * i));
+    z[n++] = 0x78; z[n++] = 0x01; z[n++] = 1;
+    z[n++] = (uint8_t)size; z[n++] = (uint8_t)(size >> 8);
+    z[n++] = (uint8_t)~size; z[n++] = (uint8_t)(~size >> 8);
+    for (i = 0; i < size; i++) { z[n++] = rec[i]; a = (a + rec[i]) % 65521; b = (b + a) % 65521; }
+    v = (b << 16) | a;
+    for (i = 3; i >= 0; i--) z[n++] = (uint8_t)(v >> (8 * i));
+    for (i = 0; i < n; i += 4)
+    {
+        int left = n - i < 4 ? n - i : 4;
+        for (v = 0, k = 0; k < left; k++) v |= (uint32_t)z[i + k] << (8 * k);
+        for (k = 0; k < left + 1; k++, v /= 85)
+        {
+            if (abc[v % 85] == '\'') m += sprintf(o + m, "&apos;");
+            else o[m++] = abc[v % 85];
+        }
+    }
+    o[m] = 0;
+    return m;
+}
+
+static void put32(uint8_t **p, uint32_t v)
+{
+    int i;
+    for (i = 0; i < 4; i++) *(*p)++ = (uint8_t)(v >> (8 * i));
+}
+
+/* A 3D table of `d` steps that turns red into blue and back, sRGB in and out. */
+static int swap_table(uint8_t *rec, int d)
+{
+    uint8_t *p = rec;
+    int r, g, b, c;
+    put32(&p, 1); put32(&p, 1); put32(&p, 3); put32(&p, (uint32_t)d);
+    for (r = 0; r < d; r++)
+        for (g = 0; g < d; g++)
+            for (b = 0; b < d; b++)
+            {
+                int in[3] = { r, g, b }, to[3] = { b, g, r };
+                for (c = 0; c < 3; c++)
+                {
+                    int v = (to[c] * 65535 + (d >> 1)) / (d - 1) - (in[c] * 65535 + (d >> 1)) / (d - 1);
+                    *p++ = (uint8_t)v;
+                    *p++ = (uint8_t)(v >> 8);
+                }
+            }
+    put32(&p, 0); put32(&p, 1); put32(&p, 0);
+    for (r = 0; r < 4; r++) put32(&p, r == 1 ? 0 : r == 3 ? 0x40000000u : 0);
+    return (int)(p - rec);
+}
+
+static char attrs[60000];
+static void test_xmp(void)
+{
+    static uint8_t rec[20000];
+    int i, n;
+
+    CHECK(preset("", "") == FSG_IMP_E_EMPTY);
+    CHECK(preset("crs:Sharpness=\"40\"", "") == FSG_IMP_E_EMPTY);
+    CHECK(fsg_xmp_read(open_mem("404: Not Found", 14), &xmp) == FSG_IMP_E_FORMAT);
+
+    /* Camera Raw 18.7 takes neutral 64, 128 and 191 to 103, 181 and 227 with
+     * Exposure +1, and to 35, 117 and 211 with Contrast +100. */
+    CHECK(preset("crs:Exposure2012=\"+1.00\"", "") == FSG_IMP_OK);
+    NEAR(node(4, 4, 4)[0], 103, 2);
+    NEAR(node(8, 8, 8)[0], 181, 2);
+    NEAR(node(12, 12, 12)[0], 227, 2);
+    CHECK(node(8, 8, 8)[0] == node(8, 8, 8)[1]);
+    CHECK(node(0, 0, 0)[0] == 0);
+    CHECK(node(16, 16, 16)[0] == 255);
+    CHECK(preset("", "<crs:Exposure2012>+1.00</crs:Exposure2012>") == FSG_IMP_OK);
+    NEAR(node(8, 8, 8)[0], 181, 2);
+    chart_pivot = 0.54f;
+    CHECK(preset("crs:Contrast2012=\"+100\"", "") == FSG_IMP_OK);
+    chart_pivot = 0.0f;
+    NEAR(node(4, 4, 4)[0], 35, 3);
+    NEAR(node(8, 8, 8)[0], 117, 3);
+    NEAR(node(12, 12, 12)[0], 211, 3);
+
+    CHECK(preset("crs:Saturation=\"-100\"", "") == FSG_IMP_OK);
+    for (i = 0; i < 17; i++) NEAR(node(i, 5, 16 - i)[0], node(i, 5, 16 - i)[2], 1);
+    CHECK(preset("crs:ConvertToGrayscale=\"True\" crs:GrayMixerRed=\"-60\"", "") == FSG_IMP_OK);
+    NEAR(node(16, 0, 0)[0], node(16, 0, 0)[1], 1);
+
+    /* A point curve, the old one ignored beside it; a mask and grain left out. */
+    CHECK(preset("crs:GrainAmount=\"20\" crs:Clarity2012=\"0\"",
+        "<crs:ToneCurvePV2012><rdf:Seq><rdf:li>0, 30</rdf:li><rdf:li>255, 220</rdf:li></rdf:Seq>"
+        "</crs:ToneCurvePV2012><crs:ToneCurve><rdf:Seq><rdf:li>0, 0</rdf:li><rdf:li>255, 9</rdf:li>"
+        "</rdf:Seq></crs:ToneCurve><crs:MaskGroupBasedCorrections><rdf:Seq><rdf:li>"
+        "<rdf:Description crs:LocalExposure2012=\"1\" crs:Exposure2012=\"4\"/></rdf:li></rdf:Seq>"
+        "</crs:MaskGroupBasedCorrections>") == FSG_IMP_OK);
+    NEAR(node(0, 0, 0)[0], 30, 1);
+    NEAR(node(16, 16, 16)[1], 220, 1);
+    CHECK(xmp.skipped == (FSG_XMP_NO_GRAIN | FSG_XMP_NO_LOCAL));
+
+    CHECK(preset("crs:WhiteBalance=\"Custom\" crs:Temperature=\"5200\" crs:Vibrance=\"+10\"", "") == FSG_IMP_OK);
+    CHECK((int)xmp.temperature == 5200);
+
+    /* A look inside a preset: by name only, then Adobe's own, then with its settings. */
+    CHECK(preset("", "<crs:Look><rdf:Description crs:Name=\"Artistic 01\"/></crs:Look>") == FSG_IMP_E_PROFILE);
+    CHECK(preset("crs:Vibrance=\"+10\"", "<crs:Look><rdf:Description crs:Name=\"Artistic 01\"/></crs:Look>") == FSG_IMP_OK);
+    CHECK(xmp.look_missing == 1);
+    CHECK(preset("crs:Vibrance=\"+10\"", "<crs:Look><rdf:Description crs:Name=\"Adobe Color\"/></crs:Look>") == FSG_IMP_OK);
+    CHECK(!xmp.look_missing);
+    CHECK(preset("", "<crs:Look><rdf:Description crs:Name=\"Mine\"><crs:Parameters><rdf:Description "
+                 "crs:Exposure2012=\"+1.00\"/></crs:Parameters></rdf:Description></crs:Look>") == FSG_IMP_OK);
+    NEAR(node(8, 8, 8)[0], 181, 2);
+
+    /* A profile with a table, written as an attribute and as an element. */
+    n = swap_table(rec, 9);
+    i = sprintf(attrs, "crs:RGBTable=\"AB\" crs:Table_AB=\"");
+    i += pack_table(rec, n, attrs + i);
+    strcpy(attrs + i, "\" crs:HasSettings=\"True\"");
+    CHECK(preset(attrs, "") == FSG_IMP_OK);
+    NEAR(node(16, 8, 2)[0], 32, 2);
+    NEAR(node(16, 8, 2)[2], 255, 2);
+    i = sprintf(attrs, "<crs:Table_AB>");
+    i += pack_table(rec, n, attrs + i);
+    strcpy(attrs + i, "</crs:Table_AB>");
+    CHECK(preset("", attrs) == FSG_IMP_OK);
+    NEAR(node(16, 8, 2)[2], 255, 2);
+    rec[0] = 0;                                     /* a hue table */
+    i = sprintf(attrs, "crs:Table_AB=\"");
+    i += pack_table(rec, n, attrs + i);
+    strcpy(attrs + i, "\"");
+    CHECK(preset(attrs, "") == FSG_IMP_E_HUETABLE);
+    attrs[200] ^= 1;
+    CHECK(preset(attrs, "") == FSG_IMP_E_TABLE);
+}
+
+/* Broken files must end in an answer, not in a crash. */
+static void test_garbage(void)
+{
+    static char good[60000];
+    uint32_t seed = 1;
+    int len, i, k, p = 0;
+    static uint8_t rec[20000];
+
+    i = sprintf(attrs, "crs:Contrast2012=\"+20\" crs:RGBTable=\"AB\" crs:Table_AB=\"");
+    i += pack_table(rec, swap_table(rec, 5), attrs + i);
+    strcpy(attrs + i, "\"");
+    CHECK(preset(attrs, "<crs:ToneCurvePV2012><rdf:Seq><rdf:li>0, 3</rdf:li><rdf:li>255, 250</rdf:li>"
+                 "</rdf:Seq></crs:ToneCurvePV2012>") == FSG_IMP_OK);
+    len = (int)strlen(text);
+    memcpy(good, text, (size_t)len);
+    for (i = 0; i < 3000; i++)
+    {
+        memcpy(text, good, (size_t)len);
+        for (k = 0; k < 1 + i % 4; k++)
+        {
+            seed = seed * 1103515245u + 12345u;
+            p = (int)((seed >> 8) % (uint32_t)len);
+            text[p] = (char)(seed >> 24);
+        }
+        if (fsg_xmp_read(open_mem(text, i % 5 ? len : p), &xmp) == FSG_IMP_OK)
+        {
+            if (i % 50 == 0) CHECK(fsg_xmp_bake(&xmp, out, 0) == FSG_IMP_OK);
+            fsg_xmp_free(&xmp);
+        }
+    }
+    len = cube_text(5, "TITLE \"a\"\nDOMAIN_MIN 0 0 0\n");
+    memcpy(good, text, (size_t)len);
+    for (i = 0; i < 3000; i++)
+    {
+        memcpy(text, good, (size_t)len);
+        seed = seed * 1103515245u + 12345u;
+        text[(seed >> 8) % (uint32_t)(i % 2 ? 60 : len)] = (char)(seed >> 24);
+        cube(len, i & 1);
+    }
+}
+
+int main(void)
+{
+    test_cube();
+    test_xmp();
+    test_garbage();
+    printf(fails ? "FAILED: %d\n" : "OK\n", fails);
+    return fails != 0;
+}

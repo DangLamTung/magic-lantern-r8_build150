@@ -1,15 +1,27 @@
 /* Film shelf SD storage, config, aspect persistence, and PropMgr apply/dump. */
 #include "fsgui_internal.h"
 
-static int ends_with_bin(const char *s)
+/* The .REC of a film. Returns 0 if the film has a name that can't have one. */
+static int fsgui_rec_path(int idx, char *path, int cap)
 {
-    size_t n = strlen(s);
+    const char *base = strrchr(fsg_paths[idx], '/');
+    char stem[64];
+    size_t n;
+
+    if (fsgui_is_import(fsg_paths[idx]))
+    {
+        fsgui_import_path(fsg_paths[idx], "REC", path, cap);
+        return 1;
+    }
+    base = base ? base + 1 : fsg_paths[idx];
+    n = strlen(base);
     if (n < 5) return 0;
-    const char *e = s + n - 4;
-    return (e[0] == '.' &&
-            (e[1] == 'b' || e[1] == 'B') &&
-            (e[2] == 'i' || e[2] == 'I') &&
-            (e[3] == 'n' || e[3] == 'N'));
+    n -= 4;                                     /* ".BIN" */
+    if (n >= sizeof(stem)) n = sizeof(stem) - 1;
+    memcpy(stem, base, n);
+    stem[n] = '\0';
+    snprintf(path, (size_t)cap, "%s%s.REC", FSGUI_FILM_DIR, stem);
+    return 1;
 }
 
 /* --- tiny INI reader for ML/FILM/<NAME>.REC (no sscanf, bounded) --- */
@@ -108,11 +120,10 @@ static void fsg_rec_trim(char *s)
         s[--n] = '\0';
 }
 
-static void fsgui_load_rec(int idx, const char *bin_name)
+static void fsgui_load_rec(int idx)
 {
     char path[96];
     char buf[FSGUI_REC_MAX + 1];
-    size_t n = strlen(bin_name);
     uint32_t fsz = 0;
     FILE *f;
     int rd;
@@ -124,19 +135,13 @@ static void fsgui_load_rec(int idx, const char *bin_name)
     fsg_recs[idx].wb_k = 0;
     fsg_recs[idx].aspect = -1;
     fsg_recs[idx].group = -1;
+    fsg_recs[idx].skip = 0;
+    fsg_recs[idx].src = 0;
+    fsg_recs[idx].src_now = 0;
     fsg_recs[idx].name[0] = '\0';
     fsg_recs[idx].brand[0] = '\0';
 
-/* Replace .BIN with .REC without using Canon-unsupported %.*s. */
-    if (n < 5 || n > sizeof(path) - 8) return;
-    {
-        char stem[64];
-        size_t sl = n - 4;
-        if (sl >= sizeof(stem)) sl = sizeof(stem) - 1;
-        memcpy(stem, bin_name, sl);
-        stem[sl] = '\0';
-        snprintf(path, sizeof(path), "%s%s.REC", FSGUI_FILM_DIR, stem);
-    }
+    if (!fsgui_rec_path(idx, path, sizeof(path))) return;
 
     if (FIO_GetFileSize(path, &fsz) != 0 || fsz == 0 || fsz > FSGUI_REC_MAX)
     {
@@ -183,6 +188,10 @@ static void fsgui_load_rec(int idx, const char *bin_name)
                 if (g >= 0 && g < FSG_GRP_COUNT)
                     fsg_recs[idx].group = g;
             }
+            else if (fsg_starts_ci(k, "SKIP="))
+                fsg_recs[idx].skip = fsg_rec_atoi(v);
+            else if (fsg_starts_ci(k, "SRC="))
+                fsg_recs[idx].src = (uint32_t)fsg_rec_atoi(v);
             fsg_rec_trim(fsg_recs[idx].name);
             fsg_rec_trim(fsg_recs[idx].brand);
         }
@@ -231,6 +240,76 @@ static void fsgui_sort_films(int count)
     }
 }
 
+/* A .cube or .xmp: the recipe counts only if it was made of this very file. */
+static void fsgui_load_import_rec(int idx, const struct file_info *fi)
+{
+    fsg_rec_t *r = &fsg_recs[idx];
+
+    fsgui_load_rec(idx);
+    if (!r->valid || r->src != fsgui_import_id(fi))
+    {
+        r->skip = r->wb_ba = r->wb_gm = r->wb_k = 0;
+        r->wb_mode = FSG_WB_MODE_KEEP;
+        r->aspect = -1;
+        r->src = 0;
+    }
+    r->src_now = fsgui_import_id(fi);
+    r->valid = 1;
+    r->name[0] = '\0';                          /* always the file's name */
+    r->group = FSG_GRP_LOOK;
+    snprintf(r->brand, sizeof(r->brand), "%s", fsgui_is_import(fi->name) == 1 ? "CUBE LUT" : "LIGHTROOM");
+}
+
+/* Add the films (imports = 0) or the .cube and .xmp files (1) of ML/FILM/. */
+static int fsgui_scan_dir(struct fio_file *file, int count, int imports)
+{
+    struct fio_dirent *dirent = FIO_FindFirstEx(FSGUI_FILM_DIR, file);
+    if (!IS_ERROR(dirent))
+    {
+        do
+        {
+            struct file_info fi = convert_fio_file_info(file);
+            if (fi.name[0] == 0 || fi.name[0] == '.')
+                continue;
+            if (fi.mode & ATTR_DIRECTORY)
+                continue;
+            if (imports ? !fsgui_is_import(fi.name) : !r8_has_ext_ci(fi.name, ".BIN"))
+                continue;
+            if (strlen(fi.name) + sizeof(FSGUI_FILM_DIR) > sizeof(fsg_paths[0]))
+                continue;
+            if (count >= FSG_MAX_LABELS)
+                break;
+
+            snprintf(fsg_paths[count], sizeof(fsg_paths[count]),
+                     "%s%s", FSGUI_FILM_DIR, fi.name);
+
+            /* Display name: prefer .REC NAME=, else strip .BIN extension */
+            if (imports) fsgui_load_import_rec(count, &fi);
+            else fsgui_load_rec(count);
+            if (fsg_recs[count].valid && fsg_recs[count].name[0])
+            {
+                snprintf(fsg_names[count], sizeof(fsg_names[count]),
+                         "%s", fsg_recs[count].name);
+            }
+            else
+            {
+                size_t len = (size_t)(strrchr(fi.name, '.') - fi.name);
+                if (len >= sizeof(fsg_names[count]))
+                    len = sizeof(fsg_names[count]) - 1;
+                memcpy(fsg_names[count], fi.name, len);
+                fsg_names[count][len] = '\0';
+            }
+
+            fsg_shelf.labels[count] = fsg_names[count];
+            fsg_shelf.art[count] = -1;
+            count++;
+        }
+        while (FIO_FindNextEx(dirent, file) == 0);
+        FIO_FindClose(dirent);
+    }
+    return count;
+}
+
 void fsgui_scan_films(void)
 {
     int count = 0;
@@ -239,48 +318,8 @@ void fsgui_scan_films(void)
     fsg_real_files = 0;
     if (file)
     {
-        struct fio_dirent *dirent = FIO_FindFirstEx(FSGUI_FILM_DIR, file);
-        if (!IS_ERROR(dirent))
-        {
-            do
-            {
-                struct file_info fi = convert_fio_file_info(file);
-                if (fi.name[0] == 0 || fi.name[0] == '.')
-                    continue;
-                if (fi.mode & ATTR_DIRECTORY)
-                    continue;
-                if (!ends_with_bin(fi.name))
-                    continue;
-                if (count >= FSG_MAX_LABELS)
-                    break;
-
-                snprintf(fsg_paths[count], sizeof(fsg_paths[count]),
-                         "%s%s", FSGUI_FILM_DIR, fi.name);
-
-                /* Display name: prefer .REC NAME=, else strip .BIN extension */
-                fsgui_load_rec(count, fi.name);
-                if (fsg_recs[count].valid && fsg_recs[count].name[0])
-                {
-                    snprintf(fsg_names[count], sizeof(fsg_names[count]),
-                             "%s", fsg_recs[count].name);
-                }
-                else
-                {
-                    size_t len = strlen(fi.name);
-                    if (len > 4) len -= 4;
-                    if (len >= sizeof(fsg_names[count]))
-                        len = sizeof(fsg_names[count]) - 1;
-                    memcpy(fsg_names[count], fi.name, len);
-                    fsg_names[count][len] = '\0';
-                }
-
-                fsg_shelf.labels[count] = fsg_names[count];
-                fsg_shelf.art[count] = -1;
-                count++;
-            }
-            while (FIO_FindNextEx(dirent, file) == 0);
-            FIO_FindClose(dirent);
-        }
+        count = fsgui_scan_dir(file, 0, 0);
+        count = fsgui_scan_dir(file, count, 1);
         free(file);
     }
 
@@ -430,13 +469,26 @@ void fsgui_update_stock_meta(void)
     fsg_shelf.stock.code   = nm;
     fsg_shelf.stock.iso    = iso;
     fsg_shelf.stock.kelvin = kelvin;
+    fsg_shelf.stock.wb = 0;
 
     if (fsg_recs[idx].valid)
     {
         if (fsg_recs[idx].wb_k >= FSG_WB_K_MIN)
             fsg_shelf.stock.kelvin = fsg_recs[idx].wb_k;
-        else if (fsg_recs[idx].wb_ba || fsg_recs[idx].wb_gm)
-            fsg_shelf.stock.kelvin = 5400 + fsg_recs[idx].wb_ba * 150;
+        else if (fsg_recs[idx].wb_mode == FSG_WB_MODE_KEEP)
+            fsg_shelf.stock.wb = "as set";
+        else
+            fsg_shelf.stock.wb = fsg_wb_mode_name(fsg_recs[idx].wb_mode);
+    }
+
+    fsg_shelf.stock.desc = 0;
+    if (fsgui_is_import(fsg_paths[idx]))
+    {
+        static char note[96];
+        if (!fsg_recs[idx].src)
+            fsg_shelf.stock.desc = "SET makes a film of this file. It takes a few seconds, once.";
+        else if (fsgui_import_note(idx, note, sizeof(note)))
+            fsg_shelf.stock.desc = note;
     }
 
     fsg_film_t fm = { pal_brand, iso, kelvin, 0, 0, mono };
@@ -451,8 +503,8 @@ void fsgui_update_stock_meta(void)
         size_t n;
         base = base ? base + 1 : path;
         n = strlen(base);
-        if (n > 4) n -= 4;                  /* ".BIN" */
-        else n = 0;
+        if (n > 4 && !fsgui_is_import(base)) n -= 4;    /* ".BIN" */
+        else n = 0;                         /* a preset has no label */
         if (n >= sizeof stem) n = sizeof stem - 1;
         memcpy(stem, base, n);
         stem[n] = '\0';
@@ -586,80 +638,93 @@ void fsgui_apply_wb(void)
     fsg_wb.apply_ms = 1500;
 }
 
-int fsgui_save_wb_rec(int idx)
+/* Write the recipe of a film from fsg_recs[idx]. */
+int fsgui_write_rec(int idx)
 {
+    const fsg_rec_t *r = &fsg_recs[idx];
     char path[96];
     char buf[FSGUI_REC_MAX + 1];
-    const char *base;
-    char stem[64];
-    size_t n;
-    int len;
-    int ba, gm, k;
-    const char *name;
-    const char *brand;
-    int aspect;
+    int len, wrote;
     FILE *f;
+
+    if (!fsgui_rec_path(idx, path, sizeof(path))) return -2;
+    len = snprintf(buf, sizeof(buf), "NAME=%s\nBRAND=%s\nWB_MODE=%s\n",
+                   r->name[0] ? r->name : fsg_names[idx],
+                   r->brand[0] ? r->brand : "CUSTOM", fsg_wb_mode_name(r->wb_mode));
+    if (r->wb_mode == FSG_WB_MODE_KELVIN)
+        len += snprintf(buf + len, sizeof(buf) - (size_t)len, "WB_K=%d\n", r->wb_k);
+    len += snprintf(buf + len, sizeof(buf) - (size_t)len, "WB_BA=%d\nWB_GM=%d\nASPECT=%d\n",
+                    r->wb_ba, r->wb_gm, r->aspect);
+    if (r->group >= 0)
+        len += snprintf(buf + len, sizeof(buf) - (size_t)len, "GROUP=%d\n", r->group);
+    if (r->src)
+        len += snprintf(buf + len, sizeof(buf) - (size_t)len, "SKIP=%d\nSRC=%d\n",
+                        r->skip, (int)r->src);
+
+    f = FIO_CreateFile(path);
+    if (!f) return -4;
+    wrote = FIO_WriteFile(f, buf, (uint32_t)len);
+    FIO_CloseFile(f);
+    return (wrote == len) ? 0 : -5;
+}
+
+int fsgui_save_wb_rec(int idx)
+{
+    fsg_rec_t old, *r;
+    int rc;
 
     if (idx < 0 || idx >= fsg_shelf.count)
         idx = (fsg_active_idx >= 0 && fsg_active_idx < fsg_shelf.count)
               ? fsg_active_idx : fsg_shelf.sel;
     if (idx < 0 || idx >= fsg_shelf.count || fsg_paths[idx][0] == '\0')
         return -1;
+    r = &fsg_recs[idx];
+    if (fsgui_is_import(fsg_paths[idx]) && !r->src)
+        return -6;                              /* no film of it yet */
 
-    base = strrchr(fsg_paths[idx], '/');
-    base = base ? base + 1 : fsg_paths[idx];
-    n = strlen(base);
-    if (n < 5) return -2;
-    n -= 4;
-    if (n >= sizeof(stem)) n = sizeof(stem) - 1;
-    memcpy(stem, base, n);
-    stem[n] = '\0';
-    snprintf(path, sizeof(path), "%s%s.REC", FSGUI_FILM_DIR, stem);
-
-    name = (fsg_recs[idx].valid && fsg_recs[idx].name[0])
-           ? fsg_recs[idx].name : fsg_names[idx];
-    brand = (fsg_recs[idx].valid && fsg_recs[idx].brand[0])
-            ? fsg_recs[idx].brand : "CUSTOM";
-    aspect = fsg_recs[idx].valid ? fsg_recs[idx].aspect : -1;
-    ba = -fsg_clamp_i(fsg_wb.b, -9, 9);
-    gm = -fsg_clamp_i(fsg_wb.r, -9, 9);
-    k = (fsg_wb.kelvin >= FSG_WB_K_MIN && fsg_wb.kelvin <= FSG_WB_K_MAX)
+    old = *r;
+    if (!r->valid)
+    {
+        r->name[0] = r->brand[0] = '\0';
+        r->aspect = r->group = -1;
+    }
+    r->valid = 1;
+    r->wb_mode = fsg_wb.wb_mode;
+    r->wb_k = (fsg_wb.wb_mode != FSG_WB_MODE_KELVIN) ? 0
+        : (fsg_wb.kelvin >= FSG_WB_K_MIN && fsg_wb.kelvin <= FSG_WB_K_MAX)
         ? fsg_round_k(fsg_wb.kelvin) : 5500;
+    r->wb_ba = -fsg_clamp_i(fsg_wb.b, -9, 9);
+    r->wb_gm = -fsg_clamp_i(fsg_wb.r, -9, 9);
+    rc = fsgui_write_rec(idx);
+    if (rc != 0) { *r = old; return rc; }
 
-    if (fsg_wb.wb_mode == FSG_WB_MODE_KELVIN)
-    {
-        len = snprintf(buf, sizeof(buf),
-                       "NAME=%s\nBRAND=%s\nWB_MODE=%s\nWB_K=%d\nWB_BA=%d\nWB_GM=%d\nASPECT=%d\n",
-                       name, brand, fsg_wb_mode_name(fsg_wb.wb_mode), k, ba, gm, aspect);
-    }
-    else
-    {
-        len = snprintf(buf, sizeof(buf),
-                       "NAME=%s\nBRAND=%s\nWB_MODE=%s\nWB_BA=%d\nWB_GM=%d\nASPECT=%d\n",
-                       name, brand, fsg_wb_mode_name(fsg_wb.wb_mode), ba, gm, aspect);
-    }
-    if (len > 0 && len < (int)sizeof(buf) && fsg_recs[idx].valid && fsg_recs[idx].group >= 0)
-        len += snprintf(buf + len, sizeof(buf) - (size_t)len, "GROUP=%d\n", fsg_recs[idx].group);
-    if (len <= 0 || len >= (int)sizeof(buf)) return -3;
-
-    f = FIO_CreateFile(path);
-    if (!f) return -4;
-    int wrote = FIO_WriteFile(f, buf, (uint32_t)len);
-    FIO_CloseFile(f);
-    if (wrote != len) return -5;
-
-    fsg_recs[idx].valid = 1;
-    fsg_recs[idx].wb_mode = fsg_wb.wb_mode;
-    fsg_recs[idx].wb_k = (fsg_wb.wb_mode == FSG_WB_MODE_KELVIN) ? k : 0;
-    fsg_recs[idx].wb_ba = ba;
-    fsg_recs[idx].wb_gm = gm;
-    fsg_wb.stock_ba = ba;
-    fsg_wb.stock_gm = gm;
-    fsg_wb.stock_mode = fsg_recs[idx].wb_mode;
-    fsg_wb.stock_k = fsg_recs[idx].wb_k;
+    fsg_wb.stock_ba = r->wb_ba;
+    fsg_wb.stock_gm = r->wb_gm;
+    fsg_wb.stock_mode = r->wb_mode;
+    fsg_wb.stock_k = r->wb_k;
     fsg_wb.saved_rec = 1;
     fsgui_update_stock_meta();
     return 0;
+}
+
+/* Any film blob: r8_blob_build() keeps the 252-byte tone block of it, which can't
+ * be worked out here. The user may have deleted the first ones, so the last resort
+ * is the snapshot of Canon's own slot. Returns 1 when tpl has one. */
+int fsgui_load_template(uint8_t *tpl)
+{
+    static const char *const paths[] = {
+        "ML/FILM/KCHROME64.BIN", "ML/FILM/ACROS100.BIN", "ML/FILM/E100.BIN"
+    };
+    for (int i = 0; i < (int)(sizeof paths / sizeof paths[0]); i++)
+    {
+        FILE *f = FIO_OpenFile(paths[i], O_RDONLY);
+        int got = f ? FIO_ReadFile(f, tpl, (int)FSGUI_FULL_MAX) : -1;
+        if (f) FIO_CloseFile(f);
+        if (got == (int)FSGUI_FULL_MAX) return 1;
+    }
+    if (fsg_flavor1_len < FSGUI_FULL_MAX) return 0;
+    memcpy(tpl, fsg_flavor1_full, FSGUI_FULL_MAX);
+    return 1;
 }
 
 static void fsgui_log(const char *stage, const char *path, int size, int rc)
@@ -755,6 +820,8 @@ int fsgui_apply_film(int idx)
     struct ibus_buf ibuf;
     uint8_t *buf;
     FILE *f;
+    const char *path;
+    char made[64];
 
     if (idx < 0 || idx >= fsg_shelf.count || fsg_paths[idx][0] == '\0')
     {
@@ -762,10 +829,19 @@ int fsgui_apply_film(int idx)
         return -5;
     }
 
-    if (FIO_GetFileSize(fsg_paths[idx], &size) != 0 || size < 8 ||
+    path = fsg_paths[idx];
+    if (fsgui_is_import(path))
+    {
+        int irc = fsgui_import_film(idx);
+        if (irc != 0) return irc;
+        fsgui_import_path(path, "BIN", made, sizeof(made));
+        path = made;
+    }
+
+    if (FIO_GetFileSize(path, &size) != 0 || size < 8 ||
         size > FSGUI_FILM_MAX)
     {
-        fsgui_log("bad_size", fsg_paths[idx], (int)size, -1);
+        fsgui_log("bad_size", path, (int)size, -1);
         return -1;
     }
 
@@ -774,16 +850,16 @@ int fsgui_apply_film(int idx)
      * allocates from the 3.7 MB C heap (malloc), uncached & 256B-aligned! */
     if (exmem_ibus_alloc(&ibuf, size, 0x100, -1, IBUS_BUF_LONG_LIVED) != 0 || !ibuf.cpu)
     {
-        fsgui_log("oom", fsg_paths[idx], (int)size, -2);
+        fsgui_log("oom", path, (int)size, -2);
         return -2;
     }
     buf = (uint8_t *)ibuf.cpu;
 
-    f = FIO_OpenFile(fsg_paths[idx], O_RDONLY);
+    f = FIO_OpenFile(path, O_RDONLY);
     if (!f)
     {
         exmem_ibus_free(&ibuf);
-        fsgui_log("open_fail", fsg_paths[idx], (int)size, -3);
+        fsgui_log("open_fail", path, (int)size, -3);
         return -3;
     }
 
@@ -791,7 +867,7 @@ int fsgui_apply_film(int idx)
     {
         FIO_CloseFile(f);
         exmem_ibus_free(&ibuf);
-        fsgui_log("read_fail", fsg_paths[idx], (int)size, -4);
+        fsgui_log("read_fail", path, (int)size, -4);
         return -4;
     }
     FIO_CloseFile(f);
@@ -808,7 +884,7 @@ int fsgui_apply_film(int idx)
     if (size == FSGUI_FULL_MAX)
     {
         int urc = r8_install_ud1(buf, 0, 0, 0);
-        fsgui_log("prop_install", fsg_paths[idx], (int)size, urc);
+        fsgui_log("prop_install", path, (int)size, urc);
         if (urc != 0)
         {
             exmem_ibus_free(&ibuf);
@@ -817,7 +893,7 @@ int fsgui_apply_film(int idx)
     }
     else
     {
-        fsgui_log("bad_len_83036", fsg_paths[idx], (int)size, -6);
+        fsgui_log("bad_len_83036", path, (int)size, -6);
         exmem_ibus_free(&ibuf);
         return -6;
     }

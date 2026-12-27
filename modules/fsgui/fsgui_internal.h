@@ -64,6 +64,9 @@ typedef struct {
     int  wb_k;
     int  aspect;
     int  group;      /* GROUP= line, -1 = from the name and brand */
+    int  skip;       /* SKIP= line, FSG_XMP_NO_*: what an import left out */
+    uint32_t src;    /* SRC= line: the .cube/.xmp the film was made of, 0 = not made yet */
+    uint32_t src_now;/* the .cube/.xmp that is on the card */
     int  valid;
 } fsg_rec_t;
 
@@ -120,9 +123,25 @@ void fsgui_log_line(const char *fmt, ...);
 void fsgui_cfg_save(void);
 void fsgui_cfg_load(void);
 int  fsgui_apply_film(int idx);
+int  fsgui_write_rec(int idx);
+int  fsgui_load_template(uint8_t *tpl);
 int  fsgui_save_aspect(int sel);
 unsigned int fsgui_probe_cbr(unsigned int ctx);
 int  fsgui_dump_flavor1(void);
+
+/* fsgui_import.c: .cube and .xmp files. Errors of fsgui_apply_film() from these: */
+#define FSGUI_IMP_ERR         (-100)    /* minus an FSG_IMP_E_* */
+#define FSGUI_IMP_NO_TEMPLATE (-90)
+#define FSGUI_IMP_BLOB        (-91)
+#define FSGUI_IMP_WRITE       (-92)
+#define FSGUI_IMP_READ        (-93)
+#define FSGUI_IMP_RECORDING   (-94)
+int  fsgui_is_import(const char *path);         /* 1 .cube, 2 .xmp, 0 neither */
+uint32_t fsgui_import_id(const struct file_info *fi);
+void fsgui_import_path(const char *path, const char *ext, char *out, int cap);
+int  fsgui_import_film(int idx);
+int  fsgui_import_note(int idx, char *out, int cap);
+const char *fsgui_apply_error(int rc);
 
 /* fsgui_creator.c */
 void fsgui_creator_ensure(void);

@@ -378,7 +378,7 @@ The QEMU companion's `scripts/build_r8_ml.sh` builds the core + modules in one s
     ├── CROPMKS/                     ← data/cropmks/* (e.g. XPAN271.BMP)
     ├── SETTINGS/                    ← module .cfg files and <module>.en enable files
     ├── LOGS/                        ← logs written by modules
-    ├── FILM/                        ← your film recipes: <NAME>.BIN + <NAME>.REC (not bundled)
+    ├── FILM/                        ← your film recipes: <NAME>.BIN + <NAME>.REC (not bundled), .cube LUTs, Lightroom .xmp
     ├── FILMSIM/                     ← SHELF.DAT (Film Shelf art; optional)
     ├── LUT/                         ← look.lut / clog2.lut / cube.lut / *.cube (your LUTs)
     ├── SOUNDS/                      ← audiose WAV files (optional)
