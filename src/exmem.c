@@ -1093,6 +1093,10 @@ int _shoot_get_free_space()
 
     if (shoot_full_suite)
     {
+#ifdef CONFIG_RSCMGR_POOLS
+        /* RAW video holds the other pools; _shoot_malloc has its own, still free */
+        if (shoot_full_suite != rscmgr_joined)
+#endif
         return 0;
     }
 

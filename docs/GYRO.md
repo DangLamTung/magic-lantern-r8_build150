@@ -34,7 +34,8 @@ Not verified: an aligned Open Gate file written by the camera itself.
 ## How to record
 
 Switch **Auto log on REC** to ON first (it is OFF by default; the setting is saved). It takes about
-3.9 MB of memory while the camera is in Movie LiveView, which RAW recording then can't use for buffers.
+3.9 MB of memory while the camera is in Movie LiveView. While RAW video is on, the auto log is off: RAW
+clips have no gyro file.
 
 1. Set *Movie Digital IS* to OFF. Use M (or Tv) and a fixed shutter; 25p if you want the aligned file.
 2. Stay in Movie LiveView for ~1 s so the RAM ring buffers arm (zero SD card writes in standby or REC).
@@ -47,7 +48,8 @@ Switch **Auto log on REC** to ON first (it is OFF by default; the setting is sav
 `ML/SETTINGS/gyroprb.cfg` (mirrored to `ML/LOGS/GYRO_CAL.CFG`). *Calibrate: accel pose (2s)* saves
 data for a fit on the computer.
 
-*Gyro log: start (GCSV)* / *stop (save GCSV)* still work as a manual override for one clip.
+*Gyro log: start (GCSV)* / *stop (save GCSV)* still work as a manual override for one clip. They and the
+calibration are refused while the camera records.
 
 Do not load `eislog.mo` together with `gyroprb.mo`: both hook the same Canon timers.
 

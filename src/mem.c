@@ -967,7 +967,8 @@ void* __mem_malloc(size_t size, unsigned int flags, const char *file, unsigned i
         
         void* ptr = memcheck_malloc(size, file, line, allocator_index, flags);
         
-        if (!ptr && allocators[allocator_index].try_next_allocator)
+        if (!ptr && allocators[allocator_index].try_next_allocator &&
+            allocator_index + 1 < COUNT(allocators))
         {
             ptr = memcheck_malloc(size, file, line, allocator_index + 1, flags);
         }

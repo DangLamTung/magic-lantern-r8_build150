@@ -83,8 +83,15 @@ Open Gate has not been measured. 10-bit clips stay RAW too. See [GYRO.md](GYRO.m
 Earlier attempts: 7 buffers with M2-M4 in Heap 11 stopped in under 40 ms; 5 buffers with M2-M4 in Heap 5
 encoded 3 frames and stopped.
 
+## Good to know
+
+- If the 50p sensor timing patch fails, Open Gate is refused and everything is undone. The reason is in
+  `ML/LOGS/OGATE.LOG`.
+- Open Gate and RAW video exclude each other: turn one off before the other.
+- If the video mode is changed in LiveView (Q menu) while Open Gate is on, press Canon MENU once before
+  REC, so that the patches can be taken out.
+
 ## Still open
 
 - Widescreen presets 1.90, 2.00, 2.39 and 2.70 are not all verified on the camera.
-- If the 50p sensor timing patch fails it is only logged. Check `ML/LOGS/OGATE.LOG`.
 - Repeated REC/stop and mode changes in one session have had little testing.

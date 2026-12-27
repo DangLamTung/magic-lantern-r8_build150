@@ -66,7 +66,6 @@
 #include "r8_audio.h"
 #include "crx_size.h"
 #include "crx_status.h"
-#include "r8_addrs.h"
 #include "../../r8_common/r8_mem.h"
 #include "../../r8_common/r8_strbuf.h"
 #include "../../r8_common/r8_fio.h"
@@ -1213,10 +1212,29 @@ static MENU_UPDATE_FUNC(crx_size_check)
     }
 }
 
+/* from the ogate module, if it is loaded: Open Gate is on, or about to be */
+extern WEAK_FUNC(ret_0) int ogate_is_active(void);
+
+/* for gyroprb and ogate: they stay away while RAW video is on */
+int raw_video_is_on(void)
+{
+    return raw_video_enabled;
+}
+
+/* Why RAW video can't be on now, or NULL. */
+static const char *raw_not_now(void)
+{
+    if (video_mode_fps > 30) return "RAW video needs 24/25/30p, not 50p/60p.";
+    if (ogate_is_active()) return "RAW video: turn Open Gate off first.";
+    return NULL;
+}
+
 static MENU_UPDATE_FUNC(raw_main_update)
 {
     // reset_movie_cropmarks if raw_rec is disabled
     refresh_cropmarks();
+
+    const char *why = raw_video_enabled ? raw_not_now() : NULL;
 
     /* 50p/60p is not supported by this port's raw tap.
      *
@@ -1226,12 +1244,11 @@ static MENU_UPDATE_FUNC(raw_main_update)
      * 0xE1393C9C row->slot map). CRASH00.LOG was the same story at :2858.
      * Turn it back off here so the camera cannot crash by toggling the menu
      * item in a mode we know we cannot handle. */
-    if (raw_video_enabled && video_mode_fps > 30)
+    if (why && RAW_IS_IDLE)
     {
         raw_video_enabled = 0;
-        MENU_SET_WARNING(MENU_WARN_NOT_WORKING,
-            "50p/60p chua ho tro - doi sang 24/25/30p");
-        MENU_SET_VALUE("OFF (need 24/25/30p)");
+        MENU_SET_WARNING(MENU_WARN_NOT_WORKING, "%s", why);
+        MENU_SET_VALUE("OFF");
         return;
     }
 
@@ -2581,6 +2598,18 @@ unsigned int raw_rec_polling_cbr(unsigned int unused)
 
     if (!compress_mq) return 0;
 
+    /* The movie mode may have changed with RAW video on: Canon asserts when the RAW stream starts
+     * at 50p/60p (see raw_main_update). Before raw_lv_request_update() asks for it. */
+    if (raw_video_enabled && lv && is_movie_mode() && RAW_IS_IDLE)
+    {
+        const char *why = raw_not_now();
+        if (why)
+        {
+            raw_video_enabled = 0;
+            NotifyBox(6000, "RAW video is off now\n%s", why);
+        }
+    }
+
     if (raw_video_enabled && lv && is_movie_mode()) f4k_prepare();
 
     raw_lv_request_update();
@@ -3859,6 +3888,9 @@ int write_buffer(FILE *f, void *ptr, int dram_ch, int size)
     return FIO_WriteFile(f, ptr, size);
 }
 
+/* a write of this clip failed: its last block may be incomplete, see mlv_r8_tail_repair() */
+static GUARDED_BY(RawRecTask) int write_was_short;
+
 REQUIRES(RawRecTask)
 int write_frames(FILE **pf, void *ptr, int dram_ch, int group_size, int num_frames, int card_index)
 {
@@ -3900,6 +3932,7 @@ int write_frames(FILE **pf, void *ptr, int dram_ch, int group_size, int num_fram
 
     if (r != group_size) /* 4GB limit or card full? */
     {
+        write_was_short = 1;
         printf("Write error.\n");
         
         /* failed, but not at 4GB limit, card must be full */
@@ -4030,6 +4063,7 @@ void raw_video_rec_task(uint32_t card_index)
         dbg_frames_queued = 0;
         dbg_frames_written = 0;
         dbg_writes = 0;
+        write_was_short = 0;
         memset(&write_log, 0, sizeof(write_log));
         write_log.start_ms = get_ms_clock();
         crx_status.write_kb = 0;
@@ -4059,14 +4093,14 @@ void raw_video_rec_task(uint32_t card_index)
         pre_record_triggered = !pre_record && !rec_trigger;
         pre_record_first_frame = 0;
 
-        if (video_mode_fps > 30)
+        /* 50p/60p: Canon's image schedule asserts as soon as the raw path is live
+         * (CRASH01.LOG, SensorDriverState.c:2841 ImgSche, row 6). */
+        const char *why_not = raw_not_now();
+        if (why_not)
         {
-            /* Raw/CRX recording on this port requires <=30p: at 50p Canon's
-             * image schedule asserts as soon as the raw path is live
-             * (CRASH01.LOG, SensorDriverState.c:2841 ImgSche, row 6). */
-            DBG_REASON("refused: video_mode_fps > 30");
-            NotifyBox(5000, "RAW: 50p/60p chua ho tro\nDoi sang 24/25/30p");
-            printf("raw: refused, video_mode_fps=%d (>30)\n", video_mode_fps);
+            DBG_REASON(why_not);
+            NotifyBox(5000, "%s", why_not);
+            printf("raw: refused, %s (%d fps)\n", why_not, video_mode_fps);
             goto cleanup;
         }
         if (res_x <= 0 || res_y <= 0)
@@ -4144,7 +4178,7 @@ void raw_video_rec_task(uint32_t card_index)
         raw_movie_filename = get_next_raw_movie_file_name();
         if (raw_movie_filename && !crm_clip)
         {
-            /* remember the name for the tail repair on the next module load */
+            /* for mlv_r8_tail_repair(), if this clip does not end properly */
             FILE *lf = FIO_CreateFile("ML/LOGS/LAST_MLV.TXT");
             if (lf) { FIO_WriteFile(lf, raw_movie_filename, strlen(raw_movie_filename)); FIO_CloseFile(lf); }
         }
@@ -4720,7 +4754,11 @@ cleanup:
     if (f && crm_clip)
         crm_close_file(&f);
     else if (f)
+    {
         finish_chunk(f, card_index);
+        /* complete: the next REC start need not check it, which takes one read per frame */
+        if (card_index == 0 && !write_was_short) FIO_RemoveFile("ML/LOGS/LAST_MLV.TXT");
+    }
     if (crm_clip && !crm_rec_frames(0) && raw_movie_filename != NULL)
         raw_movie_filename[0] = '\0';       /* already removed */
     if (!written_total[card_index]
@@ -5082,7 +5120,7 @@ static struct menu_entry raw_recording_menu[] =
         .priv    = &mlv_audio,
         .max     = 1,
         .update  = mlv_audio_update,
-        .help    = "Record 48 kHz 16-bit stereo into the MLV. EXPERIMENTAL, not tested yet.",
+        .help    = "Record 48 kHz 16-bit stereo into the MLV or CRM. EXPERIMENTAL.",
         .help2   = "Levels and microphone: Canon menu, Sound recording.",
     },
     {
@@ -5659,10 +5697,11 @@ static unsigned int raw_rec_init()
 
 static unsigned int raw_rec_deinit()
 {
-    if (RAW_IS_RECORDING)
+    if (!RAW_IS_IDLE)
     {
-        raw_recording_state = RAW_FINISHING;
-        for (int i = 0; i < 60 && RAW_IS_RECORDING; i++) msleep(50);
+        if (RAW_IS_RECORDING) raw_recording_state = RAW_FINISHING;
+        /* until raw_video_rec_task has written its buffers and closed the file */
+        for (int i = 0; i < 60 && !RAW_IS_IDLE; i++) msleep(50);
     }
     crx_sync_stop();
     f4k_stop();
