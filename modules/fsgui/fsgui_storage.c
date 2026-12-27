@@ -1,5 +1,6 @@
 /* Film shelf SD storage, config, aspect persistence, and PropMgr apply/dump. */
 #include "fsgui_internal.h"
+#include "r8_blob.h"
 
 /* The .REC of a film. Returns 0 if the film has a name that can't have one. */
 static int fsgui_rec_path(int idx, char *path, int cap)
@@ -631,6 +632,9 @@ void fsgui_ensure_films(void)
         if (!fsg_active_blob[0]) fsgui_blob_name(i, fsg_active_blob);
         break;
     }
+    /* not on the shelf: a look, whose film carries its own name */
+    if (fsg_active_name[0] && fsg_active_idx < 0 && !fsg_active_blob[0])
+        snprintf(fsg_active_blob, sizeof(fsg_active_blob), "%s", fsg_active_name);
     for (i = 0; i < fsg_shelf.count && !fsg_active_name[0] && r8_flavor1_len > 64 &&
                 lens_info.raw_picstyle == FSGUI_FILM_STYLE; i++)
     {
@@ -653,6 +657,9 @@ const char *fsgui_apply_error(int rc)
     case -1: case -6: return "not a film file";
     case -2:          return "not enough memory";
     case -3: case -4: return "can't read the card";
+    case -7:          return "needs one normal film in ML/FILM";
+    case -8:          return "colours outside what a film can hold";
+    case -9:          return "can't write to the card";
     case -20: case -21: return "camera not ready";
     case -30:         return "stop recording first";
     default:          return "error";
@@ -980,21 +987,14 @@ void fsgui_cfg_load(void)
 static int r8_install_ud1(const void *blob_83036, uint32_t *out_ptr,
                           uint32_t *out_len, const char **out_name);
 
-int fsgui_apply_film(int idx)
+/* Put a film file into User Def 1 and switch to it. r is its recipe, NULL = none. */
+static int fsgui_install(const char *path, const fsg_rec_t *r)
 {
     uint32_t size = 0;
     struct ibus_buf ibuf;
     uint8_t *buf;
     FILE *f;
-    const char *path;
 
-    if (idx < 0 || idx >= fsg_shelf.count || fsg_paths[idx][0] == '\0')
-    {
-        fsgui_log("bad_idx", "", idx, -5);
-        return -5;
-    }
-
-    path = fsg_paths[idx];
     if (FIO_GetFileSize(path, &size) != 0 || size < 8 ||
         size > FSGUI_FILM_MAX)
     {
@@ -1083,7 +1083,6 @@ int fsgui_apply_film(int idx)
     /* Recipe side-car. What it leaves open goes back to the user's own white balance,
      * not to what the film before this one had set. */
     {
-        const fsg_rec_t *r = fsg_recs[idx].valid ? &fsg_recs[idx] : NULL;
         int wmode = r ? r->wb_mode : FSG_WB_MODE_KEEP;
         int wk = r ? r->wb_k : 0;
         fsg_cam_wb_t w;
@@ -1110,11 +1109,90 @@ int fsgui_apply_film(int idx)
         fsg_wb.saved_rec = 0;
     }
 
-    fsg_active_idx = idx;
-    snprintf(fsg_active_name, sizeof(fsg_active_name), "%s", fsg_names[idx]);
-
     if (used_fio) fio_free(buf); else exmem_ibus_free(&ibuf);
     return 0;
+}
+
+int fsgui_apply_film(int idx)
+{
+    int rc;
+
+    if (idx < 0 || idx >= fsg_shelf.count || fsg_paths[idx][0] == '\0')
+    {
+        fsgui_log("bad_idx", "", idx, -5);
+        return -5;
+    }
+    rc = fsgui_install(fsg_paths[idx], fsg_recs[idx].valid ? &fsg_recs[idx] : NULL);
+    if (rc != 0) return rc;
+    fsg_active_idx = idx;
+    snprintf(fsg_active_name, sizeof(fsg_active_name), "%s", fsg_names[idx]);
+    return 0;
+}
+
+/* ---- for the module "looks", which calls these weakly ----
+ * There is one way into User Def 1 and one memory of the user's own white balance and
+ * Picture Style, so a look that is not on the shelf goes through here too. */
+
+int fsgui_present(void) { return 1; }
+
+/* Make a film file of a 17^3 RGB cube. */
+int fsgui_film_from_cube(const char *path, const char *name, const uint8_t *cube)
+{
+    uint8_t *tpl = fio_malloc(FSGUI_FULL_MAX);
+    int rc = 0;
+    FILE *f;
+
+    if (!tpl) return -2;
+    if (!fsgui_load_template(tpl)) rc = -7;
+    else
+    {
+        r8_blob_keys_from_rom();
+        if (r8_blob_build(tpl, tpl, name, cube) != 0) rc = -8;
+    }
+    if (rc == 0)
+    {
+        f = FIO_CreateFile(path);
+        if (!f) rc = -9;
+        else
+        {
+            if (FIO_WriteFile(f, tpl, FSGUI_FULL_MAX) != (int)FSGUI_FULL_MAX) rc = -9;
+            FIO_CloseFile(f);
+            if (rc != 0) FIO_RemoveFile(path);
+        }
+    }
+    fio_free(tpl);
+    return rc;
+}
+
+/* Show a film file that is not on the shelf. kelvin 0 = it has no white balance. */
+int fsgui_apply_file(const char *path, const char *name, int kelvin)
+{
+    fsg_rec_t r;
+    int rc;
+
+    if (fsg_apply_busy) return -20;
+    fsg_apply_busy = 1;
+    if (!fsg_active_name[0]) fsgui_cfg_load();
+    memset(&r, 0, sizeof(r));
+    r.valid = 1;
+    r.wb_mode = FSG_WB_MODE_KELVIN;
+    r.wb_k = kelvin;
+    rc = fsgui_install(path, kelvin >= FSG_WB_K_MIN ? &r : NULL);
+    if (rc == 0)
+    {
+        fsg_active_idx = -1;
+        snprintf(fsg_active_name, sizeof(fsg_active_name), "%s", name);
+        fsgui_cfg_save();
+        fsgui_log_line("LOOK: %s (%s)\n", name, path);
+    }
+    fsg_apply_busy = 0;
+    return rc;
+}
+
+/* The name of the film or look the camera shows, "" = none. */
+const char *fsgui_live_name(void)
+{
+    return fsgui_film_live() > 0 ? fsg_active_name : "";
 }
 
 /* Persist the chosen aspect preset. The numeric PropMgr property for Canon's

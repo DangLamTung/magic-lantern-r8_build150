@@ -38,7 +38,7 @@ const char *look_read_error(int code)
     case LOOK_E_FORMAT:  return "not a file I can read";
     case LOOK_E_SHORT:   return "the file is cut short";
     case LOOK_E_1D3D:    return "1D + 3D .cube is not supported";
-    case LOOK_E_LOG:     return "made for Log video, not for this shelf";
+    case LOOK_E_LOG:     return "made for Log video";
     case LOOK_E_BIG:     return "profile table is larger than 64";
     case LOOK_E_TABLE:   return "profile table can't be read";
     case LOOK_E_PROFILE: return "needs a profile that is not in the file";

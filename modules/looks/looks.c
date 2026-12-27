@@ -1,17 +1,65 @@
-/* fsgui_import.c - .cube and Lightroom .xmp files on the film shelf.
+/* looks.c - .cube LUTs and Lightroom .xmp presets as Picture Styles.
  *
- * They lie in ML/FILM/ next to the .BIN films. The first time one is applied it is
- * turned into a film, ML/FILM/IMPORT/<number>.BIN with a .REC beside it; after that
- * the film is used until the source file changes. The number is a hash of the
- * file name, because preset names are long and only 8.3 names are sure to work.
+ * The files lie in ML/LOOKS/ or in one folder below it. "Preset Looks" in the Film menu
+ * lists them; SET turns one into a film file, ML/LOOKS/CACHE/<number>.BIN, and applies it.
+ * After that the film file is used until the source changes. The number is a hash of the
+ * path, because preset names are long and only 8.3 names are sure to work.
+ *
+ * Only the module fsgui writes to User Def 1 and keeps the user's own white balance; this
+ * one calls it. Without fsgui the list says so and does nothing.
  */
-#include "fsgui_internal.h"
+#include <module.h>
+#include <dryos.h>
+#include <menu.h>
+#include <bmp.h>
+#include <fio-ml.h>
+#include <property.h>
+#include <string.h>
+#include "../r8_common/r8_mem.h"
+#include "../r8_common/r8_fio.h"
 #include "look_read.h"
-#include "r8_blob.h"
 
-#define IMPORT_DIR     "ML/FILM/IMPORT/"
-#define IMPORT_VERSION 2u           /* raise it when the conversion changes */
+/* modules/fsgui/fsgui_storage.c */
+extern WEAK_FUNC(ret_0) int fsgui_present(void);
+extern WEAK_FUNC(ret_0) int fsgui_film_from_cube(const char *path, const char *name, const uint8_t *cube);
+extern WEAK_FUNC(ret_0) int fsgui_apply_file(const char *path, const char *name, int kelvin);
+extern WEAK_FUNC(ret_0) const char *fsgui_apply_error(int rc);
+extern WEAK_FUNC(ret_0) const char *fsgui_live_name(void);
+extern WEAK_FUNC(ret_0) uint32_t task_create_own_stack(const char *name, uint32_t prio, uint32_t stack_size,
+                                                       void *entry, void *arg, void **stack_mem);
+
+#define LOOKS_DIR      "ML/LOOKS/"
+#define CACHE_NAME     "CACHE"
+#define CACHE_DIR      LOOKS_DIR CACHE_NAME "/"
+#define LOOKS_VERSION  2u           /* raise it when the conversion changes */
+#define FILM_SIZE      83036u
 #define BOUNCE         (32 * 1024)
+#define MAX_LOOKS      80           /* in one folder */
+#define MAX_FOLDERS    24
+#define NAME_CAP       36
+#define E_RECORDING    (-30)        /* as in fsgui */
+#define E_READ         (-3)
+#define E_LOOK         (-100)       /* minus a LOOK_E_* */
+
+typedef struct
+{
+    char     file[72];
+    char     name[NAME_CAP];
+    uint32_t id;                    /* changes with the file's size and date */
+} look_t;
+
+static look_t *looks;
+static int     looks_n;
+static int     looks_more;          /* files that did not fit */
+static char    folders[MAX_FOLDERS][40];    /* [0] = ML/LOOKS itself */
+static int     folders_n = 1;
+static int     folder;
+static volatile int busy;           /* 1 = reading the folder, 2 = making or applying a look */
+static volatile int scanned;
+static volatile int working = -1;   /* its row */
+static volatile int failed = -1;
+static char    fail_text[64];
+static void   *task_stack;
 
 static uint32_t hash(uint32_t h, const void *data, unsigned n)
 {
@@ -20,70 +68,158 @@ static uint32_t hash(uint32_t h, const void *data, unsigned n)
     return h;
 }
 
-static const char *file_name(const char *path)
+static int look_kind(const char *file)      /* 1 .cube, 2 .xmp, 0 neither */
 {
-    const char *b = strrchr(path, '/');
-    return b ? b + 1 : path;
+    return r8_has_ext_ci(file, ".CUBE") ? 1 : r8_has_ext_ci(file, ".XMP") ? 2 : 0;
 }
 
-int fsgui_is_import(const char *path)
+static uint32_t look_id(const struct file_info *fi)
 {
-    return r8_has_ext_ci(path, ".CUBE") ? 1 : r8_has_ext_ci(path, ".XMP") ? 2 : 0;
+    uint32_t h = hash(2166136261u + LOOKS_VERSION, &fi->size, sizeof fi->size);
+    return hash(h, &fi->timestamp, sizeof fi->timestamp);
 }
 
-uint32_t fsgui_import_id(const struct file_info *fi)
+static void look_path(const look_t *l, char *out, int cap)
 {
-    uint32_t h = hash(2166136261u + IMPORT_VERSION, &fi->size, sizeof fi->size);
-    h = hash(h, &fi->timestamp, sizeof fi->timestamp);
-    h &= 0x7FFFFFFFu;               /* it is read back as an int */
-    return h ? h : 1u;              /* 0 means "not made yet" */
+    if (folder) snprintf(out, (size_t)cap, LOOKS_DIR "%s/%s", folders[folder], l->file);
+    else        snprintf(out, (size_t)cap, LOOKS_DIR "%s", l->file);
 }
 
-/* The converted film (ext "BIN") or its recipe (ext "REC"). */
-void fsgui_import_path(const char *path, const char *ext, char *out, int cap)
+/* The film file (ext "BIN") or its note (ext "TXT"). */
+static void cache_path(const look_t *l, const char *ext, char *out, int cap)
 {
-    const char *n = file_name(path);
+    char path[128];
     uint32_t h = 2166136261u;
-    for (; *n; n++)
+    look_path(l, path, sizeof path);
+    for (const char *n = path; *n; n++)
     {
         char c = (*n >= 'a' && *n <= 'z') ? (char)(*n - 32) : *n;   /* FAT ignores case */
         h = hash(h, &c, 1);
     }
-    snprintf(out, (size_t)cap, IMPORT_DIR "%08x.%s", (unsigned)h, ext);
+    snprintf(out, (size_t)cap, CACHE_DIR "%08x.%s", (unsigned)h, ext);
 }
 
-/* What the file asked for and the film does not have, for the screen. */
-int fsgui_import_note(int idx, char *out, int cap)
-{
-    static const struct { int bit; const char *text; } parts[] = {
-        { LOOK_XMP_NO_DETAIL, "clarity/dehaze" }, { LOOK_XMP_NO_GRAIN, "grain" },
-        { LOOK_XMP_NO_VIGNETTE, "vignette" },     { LOOK_XMP_NO_LOCAL, "masks" },
-        { LOOK_XMP_NO_POINT, "point color" },     { LOOK_XMP_NO_TINT, "WB shift" },
-        { LOOK_XMP_NO_AUTO, "auto tone" },        { LOOK_XMP_NO_PROFILE, "its profile" },
-    };
-    int i, n = 0, skip = fsg_recs[idx].valid ? fsg_recs[idx].skip : 0;
+/* ---- the list */
 
-    out[0] = '\0';
-    for (i = 0; i < (int)(sizeof parts / sizeof parts[0]); i++)
+static int name_less(const char *a, const char *b)
+{
+    for (;; a++, b++)
     {
-        if (!(skip & parts[i].bit)) continue;
-        n += snprintf(out + n, (size_t)(cap - n), "%s%s", n ? ", " : "Left out: ", parts[i].text);
-        if (n >= cap - 1) break;
+        int x = (*a >= 'a' && *a <= 'z') ? *a - 32 : (unsigned char)*a;
+        int y = (*b >= 'a' && *b <= 'z') ? *b - 32 : (unsigned char)*b;
+        if (x != y) return x < y;
+        if (!x) return 0;
     }
-    return out[0] != '\0';
 }
 
-const char *fsgui_apply_error(int rc)
+/* The file name without its ending. A long one keeps both ends, where presets differ. */
+static void look_name(char *out, const char *file)
 {
-    switch (rc)
+    int len = (int)(strrchr(file, '.') - file), i;
+    const int cap = NAME_CAP - 1;
+
+    if (len <= cap)
+        memcpy(out, file, (size_t)len);
+    else
     {
-    case FSGUI_IMP_NO_TEMPLATE: return "needs one normal film in ML/FILM";
-    case FSGUI_IMP_BLOB:        return "colours outside what a film can hold";
-    case FSGUI_IMP_WRITE:       return "can't write to the card";
-    case FSGUI_IMP_READ:        return "can't read the file";
-    case FSGUI_IMP_RECORDING:   return "stop recording first";
-    default:                    return rc <= FSGUI_IMP_ERR ? look_read_error(FSGUI_IMP_ERR - rc) : 0;
+        int tail = cap / 2 - 1, head = cap - tail - 2;
+        memcpy(out, file, (size_t)head);
+        memcpy(out + head, "..", 2);
+        memcpy(out + head + 2, file + len - tail, (size_t)tail);
+        len = cap;
     }
+    out[len] = '\0';
+    for (i = 0; i < len; i++)
+        if (out[i] < 32 || out[i] > 126) out[i] = '_';
+}
+
+static void scan_folders(struct fio_file *file)
+{
+    struct fio_dirent *d = FIO_FindFirstEx(LOOKS_DIR, file);
+
+    folders[0][0] = '\0';
+    folders_n = 1;
+    if (IS_ERROR(d)) return;
+    do
+    {
+        struct file_info fi = convert_fio_file_info(file);
+        if (!(fi.mode & ATTR_DIRECTORY) || !fi.name[0] || fi.name[0] == '.') continue;
+        if (!strcmp(fi.name, CACHE_NAME) || strlen(fi.name) >= sizeof folders[0]) continue;
+        if (folders_n < MAX_FOLDERS)
+            snprintf(folders[folders_n++], sizeof folders[0], "%s", fi.name);
+    }
+    while (FIO_FindNextEx(d, file) == 0);
+    FIO_FindClose(d);
+
+    for (int i = 1; i < folders_n; i++)
+        for (int j = i; j > 1 && name_less(folders[j], folders[j - 1]); j--)
+        {
+            char t[sizeof folders[0]];
+            memcpy(t, folders[j], sizeof t);
+            memcpy(folders[j], folders[j - 1], sizeof t);
+            memcpy(folders[j - 1], t, sizeof t);
+        }
+}
+
+static void scan_looks(struct fio_file *file)
+{
+    char dir[64];
+    struct fio_dirent *d;
+
+    looks_n = looks_more = 0;
+    snprintf(dir, sizeof dir, folder ? LOOKS_DIR "%s/" : LOOKS_DIR, folders[folder]);
+    d = FIO_FindFirstEx(dir, file);
+    if (IS_ERROR(d)) return;
+    do
+    {
+        struct file_info fi = convert_fio_file_info(file);
+        look_t l;
+        int at;
+
+        if ((fi.mode & ATTR_DIRECTORY) || !fi.name[0] || fi.name[0] == '.') continue;
+        if (!look_kind(fi.name)) continue;
+        if (looks_n >= MAX_LOOKS || strlen(fi.name) >= sizeof l.file) { looks_more++; continue; }
+        snprintf(l.file, sizeof l.file, "%s", fi.name);
+        look_name(l.name, fi.name);
+        l.id = look_id(&fi);
+        for (at = looks_n; at > 0 && name_less(l.file, looks[at - 1].file); at--)
+            looks[at] = looks[at - 1];
+        looks[at] = l;
+        looks_n++;
+    }
+    while (FIO_FindNextEx(d, file) == 0);
+    FIO_FindClose(d);
+}
+
+static void scan_task(void *unused)
+{
+    struct fio_file *file = alloc_fio_file();
+    (void)unused;
+
+    if (file)
+    {
+        if (!scanned) scan_folders(file);
+        scan_looks(file);
+        if (!scanned && !looks_n && folders_n > 1)  /* everything is in folders */
+        {
+            folder = 1;
+            scan_looks(file);
+        }
+        free(file);
+    }
+    failed = -1;
+    scanned = 1;
+    busy = 0;
+}
+
+static int run(void *entry, int what, void *arg)
+{
+    if (busy || RECORDING) return 0;
+    busy = what;
+    if (task_stack) { free(task_stack); task_stack = NULL; }
+    if (task_create_own_stack("looks", 0x1e, 0x2000, entry, arg, &task_stack)) return 1;
+    busy = 0;
+    return 0;
 }
 
 /* ---- reading: the card fills a DMA-safe buffer, the reader gets copies */
@@ -114,24 +250,14 @@ static int card_read(void *ctx, void *out, int n)
 
 static void breathe(void) { msleep(10); }
 
-static int write_file(const char *path, const void *data, int n)
-{
-    FILE *f = FIO_CreateFile(path);
-    int wrote;
-    if (!f) return 0;
-    wrote = FIO_WriteFile(f, data, (size_t)n);
-    FIO_CloseFile(f);
-    if (wrote == n) return 1;
-    FIO_RemoveFile(path);
-    return 0;
-}
+typedef struct { int kelvin; int skipped; } extra_t;    /* what a film file can't hold */
 
-static int read_look(const char *path, int kind, uint8_t *cube, fsg_rec_t *rec)
+static int read_look(const char *path, const char *file, uint8_t *cube, extra_t *ex)
 {
     card_t card;
     look_src_t *src = malloc(sizeof *src);
     look_xmp_t *x = malloc(sizeof *x);
-    int rc = FSGUI_IMP_ERR - LOOK_E_MEM;
+    int rc = E_LOOK - LOOK_E_MEM, kind = look_kind(file);
 
     memset(&card, 0, sizeof card);
     card.buf = fio_malloc(BOUNCE);
@@ -141,26 +267,25 @@ static int read_look(const char *path, int kind, uint8_t *cube, fsg_rec_t *rec)
     src->ctx = &card;
 
     card.f = FIO_OpenFile(path, O_RDONLY);
-    if (!card.f) { rc = FSGUI_IMP_READ; goto done; }
-    if (kind == 1)
-        rc = look_cube_read(src, look_log_name(file_name(path)), cube);
-    else
-        rc = look_xmp_read(src, x);
+    if (!card.f) { rc = E_READ; goto done; }
+    rc = (kind == 1) ? look_cube_read(src, look_log_name(file), cube) : look_xmp_read(src, x);
     FIO_CloseFile(card.f);
+
+    /* the reader is done: give its buffers back before the work begins */
+    fio_free(card.buf);
+    card.buf = NULL;
+    free(src);
+    src = NULL;
 
     if (rc == LOOK_OK && kind == 2)
     {
         rc = look_xmp_bake(x, cube, breathe);
-        rec->skip = x->skipped | (x->look_missing ? LOOK_XMP_NO_PROFILE : 0);
+        ex->skipped = x->skipped | (x->look_missing ? LOOK_XMP_NO_PROFILE : 0);
         if (x->temperature > 0.0f)
-        {
-            int k = ((int)x->temperature + FSG_WB_K_STEP / 2) / FSG_WB_K_STEP * FSG_WB_K_STEP;
-            rec->wb_mode = FSG_WB_MODE_KELVIN;
-            rec->wb_k = k < FSG_WB_K_MIN ? FSG_WB_K_MIN : k > FSG_WB_K_MAX ? FSG_WB_K_MAX : k;
-        }
+            ex->kelvin = COERCE(((int)x->temperature + 50) / 100 * 100, 2500, 10000);
         look_xmp_free(x);
     }
-    rc = (rc == LOOK_OK) ? 0 : FSGUI_IMP_ERR - rc;
+    rc = (rc == LOOK_OK) ? 0 : E_LOOK - rc;
 done:
     if (card.buf) fio_free(card.buf);
     free(src);
@@ -168,48 +293,240 @@ done:
     return rc;
 }
 
-/* Make the film of shelf entry idx if it is not there yet. 0 = ready. */
-int fsgui_import_film(int idx)
+/* ---- the note beside a film file. It is written last, so it also says "ready". */
+
+static int note_value(const char *text, const char *key)
 {
-    char path[64];
-    const char *src = fsg_paths[idx];
-    fsg_rec_t *rec = &fsg_recs[idx];
-    uint8_t *cube, *tpl;
+    const char *p = strstr(text, key);
+    int v = 0;
+    if (!p) return 0;
+    for (p += strlen(key); *p >= '0' && *p <= '9'; p++) v = v * 10 + (*p - '0');
+    return v;
+}
+
+static int cache_ready(const look_t *l, extra_t *ex)
+{
+    char path[48], text[96], id[24];
     uint32_t size = 0;
+    FILE *f;
+    int n;
+
+    cache_path(l, "BIN", path, sizeof path);
+    if (FIO_GetFileSize(path, &size) != 0 || size != FILM_SIZE) return 0;
+    cache_path(l, "TXT", path, sizeof path);
+    f = FIO_OpenFile(path, O_RDONLY);
+    if (!f) return 0;
+    n = FIO_ReadFile(f, text, sizeof text - 1);
+    FIO_CloseFile(f);
+    if (n <= 0) return 0;
+    text[n] = '\0';
+    snprintf(id, sizeof id, "ID=%08x\n", (unsigned)l->id);
+    if (strncmp(text, id, strlen(id))) return 0;
+    ex->kelvin = note_value(text, "WB_K=");
+    ex->skipped = note_value(text, "SKIP=");
+    return 1;
+}
+
+static int cache_note(const look_t *l, const extra_t *ex)
+{
+    char path[48], text[96];
+    int n, ok;
+    FILE *f;
+
+    n = snprintf(text, sizeof text, "ID=%08x\nWB_K=%d\nSKIP=%d\n", (unsigned)l->id, ex->kelvin, ex->skipped);
+    cache_path(l, "TXT", path, sizeof path);
+    f = FIO_CreateFile(path);
+    if (!f) return -9;
+    ok = FIO_WriteFile(f, text, (size_t)n) == n;
+    FIO_CloseFile(f);
+    if (!ok) FIO_RemoveFile(path);
+    return ok ? 0 : -9;
+}
+
+static int make_film(const look_t *l, extra_t *ex)
+{
+    char src[128], path[48];
+    uint8_t *cube = malloc(LOOK_SIZE);
     int rc;
 
-    fsgui_import_path(src, "BIN", path, sizeof path);
-    if (rec->src && FIO_GetFileSize(path, &size) == 0 && size == FSGUI_FULL_MAX) return 0;
-    if (RECORDING) return FSGUI_IMP_RECORDING;
-
-    bmp_fill(COLOR_BLACK, 0, 440, 720, 40);
-    bmp_printf(FONT_MED, 20, 446, "Converting %s ...", fsg_names[idx]);
-
-    cube = malloc(LOOK_SIZE);
-    tpl = fio_malloc(FSGUI_FULL_MAX);
-    if (!cube || !tpl) rc = FSGUI_IMP_ERR - LOOK_E_MEM;
-    else if (!fsgui_load_template(tpl)) rc = FSGUI_IMP_NO_TEMPLATE;
-    else rc = read_look(src, fsgui_is_import(src), cube, rec);
-
+    if (!cube) return E_LOOK - LOOK_E_MEM;
+    look_path(l, src, sizeof src);
+    rc = read_look(src, l->file, cube, ex);
     if (rc == 0)
     {
-        r8_blob_keys_from_rom();
-        if (r8_blob_build(tpl, tpl, fsg_names[idx], cube) != 0) rc = FSGUI_IMP_BLOB;
+        cache_path(l, "TXT", path, sizeof path);
+        FIO_RemoveFile(path);               /* the old film is not ready any more */
+        FIO_CreateDirectory(LOOKS_DIR CACHE_NAME);
+        cache_path(l, "BIN", path, sizeof path);
+        rc = fsgui_film_from_cube(path, l->name, cube);
     }
-    if (rc == 0)
-    {
-        FIO_CreateDirectory("ML/FILM/IMPORT");
-        if (!write_file(path, tpl, (int)FSGUI_FULL_MAX)) rc = FSGUI_IMP_WRITE;
-    }
-    if (rc == 0)
-    {
-        /* The recipe marks the film as made, so it is written last. */
-        rec->src = rec->src_now;
-        if (fsgui_write_rec(idx) != 0) { rec->src = 0; rc = FSGUI_IMP_WRITE; }
-        fsgui_update_stock_meta();
-    }
-    fsgui_log_line("import %s -> %s rc=%d left_out=%x\n", src, path, rc, rec->skip);
-    if (cube) free(cube);
-    if (tpl) fio_free(tpl);
-    return rc;
+    free(cube);
+    return rc ? rc : cache_note(l, ex);
 }
+
+/* What the file asked for and a colour table does not have. */
+static int left_out(int skipped, char *out, int cap)
+{
+    static const struct { int bit; const char *text; } parts[] = {
+        { LOOK_XMP_NO_DETAIL, "clarity/dehaze" }, { LOOK_XMP_NO_GRAIN, "grain" },
+        { LOOK_XMP_NO_VIGNETTE, "vignette" },     { LOOK_XMP_NO_LOCAL, "masks" },
+        { LOOK_XMP_NO_POINT, "point color" },     { LOOK_XMP_NO_TINT, "WB shift" },
+        { LOOK_XMP_NO_AUTO, "auto tone" },        { LOOK_XMP_NO_PROFILE, "its profile" },
+    };
+    int n = 0;
+
+    out[0] = '\0';
+    for (int i = 0; i < COUNT(parts) && n < cap - 1; i++)
+        if (skipped & parts[i].bit)
+            n += snprintf(out + n, (size_t)(cap - n), "%s%s", n ? ", " : "Left out: ", parts[i].text);
+    return n > 0;
+}
+
+static void apply_task(void *arg)
+{
+    const look_t *l = &looks[(int)arg];
+    extra_t ex = { 0, 0 };
+    char path[48], note[96];
+    int rc = 0;
+
+    failed = -1;
+    working = (int)arg;
+    if (!cache_ready(l, &ex))
+    {
+        ex.kelvin = ex.skipped = 0;
+        rc = make_film(l, &ex);
+    }
+    if (rc == 0 && RECORDING) rc = E_RECORDING;
+    if (rc == 0)
+    {
+        cache_path(l, "BIN", path, sizeof path);
+        rc = fsgui_apply_file(path, l->name, ex.kelvin);
+    }
+    working = -1;
+    if (rc == 0)
+    {
+        int more = left_out(ex.skipped, note, sizeof note);
+        gui_stop_menu();
+        NotifyBox(more ? 4000 : 1500, "Look: %s%s%s", l->name, more ? "\n" : "", more ? note : "");
+    }
+    else
+    {
+        snprintf(fail_text, sizeof fail_text, "%s",
+                 rc <= E_LOOK ? look_read_error(E_LOOK - rc) : fsgui_apply_error(rc));
+        failed = (int)arg;
+    }
+    busy = 0;
+}
+
+/* ---- menu. The rows are ordinary menu entries; those past the last look are hidden. */
+
+static struct menu_entry looks_rows[MAX_LOOKS + 2];
+static char row_names[MAX_LOOKS][8];
+
+static void show_rows(void)
+{
+    for (int i = 0; i < MAX_LOOKS; i++)
+        looks_rows[i + 1].shidden = !(scanned && busy != 1 && i < looks_n);
+}
+
+static MENU_UPDATE_FUNC(folder_update)
+{
+    if (!scanned && !busy) run(scan_task, 1, 0);
+    show_rows();
+    MENU_SET_VALUE("%s", folder ? folders[folder] : "ML/LOOKS");
+    MENU_SET_RINFO("%d", looks_n);
+    if (!fsgui_present())
+        MENU_SET_WARNING(MENU_WARN_NOT_WORKING, "Turn on the module fsgui (Film Sim) first.");
+    else if (RECORDING)
+        MENU_SET_WARNING(MENU_WARN_NOT_WORKING, "Not while recording.");
+    else if (busy == 1)
+        MENU_SET_WARNING(MENU_WARN_INFO, "Reading the folder ...");
+    else if (!looks_n)
+        MENU_SET_WARNING(MENU_WARN_ADVICE, "Copy .cube or Lightroom .xmp files to ML/LOOKS.");
+    else if (looks_more)
+        MENU_SET_WARNING(MENU_WARN_ADVICE, "%d more files: use folders of up to %d.", looks_more, MAX_LOOKS);
+}
+
+static MENU_SELECT_FUNC(folder_select)
+{
+    if (busy || !scanned) return;
+    folder = MOD(folder + (delta < 0 ? -1 : 1), folders_n);
+    run(scan_task, 1, 0);
+}
+
+static MENU_UPDATE_FUNC(look_update)
+{
+    int i = (int)entry->priv;
+    const char *live;
+
+    if (busy == 1 || i >= looks_n) return;
+    live = fsgui_present() ? fsgui_live_name() : "";
+    MENU_SET_NAME("%s", looks[i].name);
+    MENU_SET_VALUE("%s", i == working ? "WAIT..." : i == failed ? "FAILED"
+                       : !strcmp(live, looks[i].name) ? "ON" : "");
+    MENU_SET_RINFO("%s", look_kind(looks[i].file) == 1 ? "cube" : "xmp");
+    MENU_SET_ENABLED(!strcmp(live, looks[i].name));
+    if (!fsgui_present())
+        MENU_SET_WARNING(MENU_WARN_NOT_WORKING, "Turn on the module fsgui (Film Sim) first.");
+    else if (i == working)
+        MENU_SET_WARNING(MENU_WARN_INFO, "The first time takes a few seconds.");
+    else if (i == failed)
+        MENU_SET_WARNING(MENU_WARN_ADVICE, "Not applied: %s.", fail_text);
+}
+
+static MENU_SELECT_FUNC(look_select)
+{
+    int i = (int)priv;
+    if (delta < 0 || i >= looks_n || !fsgui_present()) return;
+    run(apply_task, 2, (void *)i);
+}
+
+static struct menu_entry looks_menu[] =
+{
+    {
+        .name     = "Preset Looks",
+        .select   = menu_open_submenu,
+        .children = looks_rows,
+        .submenu_width = 710,
+        .help     = "Lightroom presets (.xmp) and .cube LUTs from ML/LOOKS as a Picture Style.",
+        .help2    = "\"No Film\" in this menu brings your own look back.",
+    },
+};
+
+static unsigned int looks_init(void)
+{
+    looks = malloc(MAX_LOOKS * sizeof *looks);
+    if (!looks) return 1;
+
+    looks_rows[0].name = "Folder";
+    looks_rows[0].select = folder_select;
+    looks_rows[0].update = folder_update;
+    looks_rows[0].icon_type = IT_DICE;
+    looks_rows[0].help = "Folders inside ML/LOOKS, one level.";
+    for (int i = 0; i < MAX_LOOKS; i++)
+    {
+        struct menu_entry *e = &looks_rows[i + 1];
+        snprintf(row_names[i], sizeof row_names[i], "Look %d", i + 1);
+        e->name = row_names[i];             /* shown is the look's own name */
+        e->priv = (void *)i;
+        e->select = look_select;
+        e->update = look_update;
+        e->icon_type = IT_ACTION;
+        e->shidden = 1;
+        e->help = "SET: make this look the picture's colour (LiveView, JPEG, video).";
+    }
+    looks_rows[MAX_LOOKS + 1].priv = MENU_EOL_PRIV;
+    menu_add("Film", looks_menu, COUNT(looks_menu));
+    return 0;
+}
+
+static unsigned int looks_deinit(void)
+{
+    for (int i = 0; i < 100 && busy; i++) msleep(50);
+    return 0;
+}
+
+MODULE_INFO_START()
+    MODULE_INIT(looks_init)
+    MODULE_DEINIT(looks_deinit)
+MODULE_INFO_END()
