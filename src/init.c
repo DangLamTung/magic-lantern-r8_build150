@@ -476,8 +476,24 @@ static void r8_diag_flush(void);
 static void r8_diag_task(void *unused);
 #endif
 
+#if defined(CONFIG_R8)
+/* All five crashes at power-on with a time in the log (SensorDriverState.c:2841 and :2858, 2026-12-13..27)
+ * came 0.45..0.62 s after ML read its config, while Canon was starting LiveView. Whether ML causes
+ * them is not known. With the delay LiveView has settled before ML's core starts, and a crash before
+ * that is not from ML's fonts, config or tasks. */
+#define ML_START_DELAY_MS   4000
+
+/* Keys belong to Canon during the delay, see handle_common_events_startup() */
+volatile int ml_start_delay = 0;
+#endif
+
 static void my_big_init_task()
 {
+#if defined(CONFIG_R8)
+    ml_start_delay = 1;
+    msleep(ML_START_DELAY_MS);
+    ml_start_delay = 0;
+#endif
     _mem_init();
     _find_ml_card();
 #if defined(CONFIG_R8)
@@ -751,6 +767,38 @@ static void r8_evflag_read(uint32_t st_addr, uint32_t exp_arr,
 static char assert_msg[896] = "";
 const char* get_assert_msg() { return assert_msg; }
 
+/* The first assert is the cause. Canon goes on after it, and more follow within one frame, so they
+ * are only counted until the first one is on the card. The same one again is not saved again: the
+ * frame interrupt repeats it until the camera is switched off. */
+static volatile uint32_t assert_key, assert_saved_key;     /* place in the code; key 0 = nothing waits */
+static volatile int assert_more, assert_last_line;
+
+const char* get_assert_more()
+{
+    static char txt[64];
+    snprintf(txt, sizeof(txt), "after it: %d more asserts, last in line %d\n", assert_more, assert_last_line);
+    return txt;
+}
+
+void assert_saved()
+{
+    assert_saved_key = assert_key;
+    assert_key = 0;
+    assert_more = 0;
+}
+
+/* returns 1 if this one shall be saved */
+static int assert_is_first(const char *file, int line)
+{
+    uint32_t key = (uint32_t)(uintptr_t)file + (uint32_t)line;
+    uint32_t old = cli();
+    int first = !assert_key && key != assert_saved_key;
+    if (first) assert_key = key;
+    else { assert_more++; assert_last_line = line; }
+    sei(old);
+    return first;
+}
+
 static void assert_save_crash_log(char* msg, char* file, int line, uint32_t lr)
 {
     if (msg == NULL)
@@ -762,6 +810,7 @@ static void assert_save_crash_log(char* msg, char* file, int line, uint32_t lr)
     uint32_t dm_obj = *(volatile uint32_t *)0x00004D80u;
     if (dm_obj >= 0x1000u && dm_obj < 0x40000000u && (dm_obj & 3u) == 0u)
         *(volatile uint32_t *)(dm_obj + 12u) = 0u;
+    if (!assert_is_first(file, line)) return;
     uint32_t isp_comp = *(volatile uint32_t *)0x00017960u;
     uint32_t isp_wait = *(volatile uint32_t *)0x00017968u;
     uint32_t isp_miss = isp_wait & ~isp_comp;
@@ -888,6 +937,7 @@ static int my_assert_handler(char* msg, char* file, int line, int arg4)
 
 void ml_assert_handler(char* msg, char* file, int line, const char* func)
 {
+    if (!assert_is_first(file, line)) return;
     int len = snprintf(assert_msg, sizeof(assert_msg), 
         "ML ASSERT:\n%s\n"
         "at %s:%d (%s), task %s\n"
@@ -907,6 +957,7 @@ void ml_assert_handler(char* msg, char* file, int line, const char* func)
 
 void ml_crash_message(char* msg)
 {
+    if (!assert_is_first(msg, 0)) return;
     snprintf(assert_msg, sizeof(assert_msg), "%s", msg);
     request_crash_log(1);
 }
@@ -1017,35 +1068,6 @@ void boot_post_init_task(void)
         msleep(50);
     }
     msleep(50);
-#ifdef CONFIG_R8
-    /* Wait until Canon ImgSche / Prima::SensorDriverState finishes setting
-     * the two pointers checked by INT-10h (0x16038 & 0x1603C) before starting
-     * ml_init, capped at 1.5s so QEMU boots promptly as well. */
-    for (int w = 0; w < 15; w++)
-    {
-        if (*(volatile uint32_t *)0x16038 && *(volatile uint32_t *)0x1603C)
-        {
-            break;
-        }
-        msleep(100);
-    }
-    /* CRASH73/75 (2.40 s / 2.48 s) and CRASH60 (2.86 s) all explode BEFORE the module
-     * loader even starts (module_load_task sleeps 2 s, so .mo files are not touched until
-     * ~3.9 s). They are therefore caused by the ML *core* starting too early: at boot Canon
-     * is still in the cold-boot standby readout (row=9) when my_big_init_task begins doing
-     * SD I/O (R8DIAG.LOG, fonts, MAGIC.CFG) and spawning ~15 tasks.
-     * Wait for ImageSequence to leave row 9 (0x16D1C is GetCurrentRow's index) before the
-     * heavy init, with a hard cap so a body that never leaves row 9 still boots ML. */
-    for (int w = 0; w < 60; w++)
-    {
-        uint32_t row = *(volatile uint32_t *)(uintptr_t)0x00016D1Cu;
-        if (row != 9u)
-            break;
-        msleep(100);
-    }
-    msleep(500);
-#endif
-
     task_create("ml_init", 0x1e, 0x4000, my_big_init_task, 0 );
 
     return;
