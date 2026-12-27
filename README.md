@@ -1,6 +1,6 @@
 <div align="center">
 
-# Magic Lantern for Canon EOS R8
+# Magic Lantern for Canon EOS R8 (Unofficial)
 
 **Firmware `1.5.0` · DIGIC X / Prima · native multi-aspect & XPan · film simulation · 4K Open Gate · 6K / 4K RAW video · gyro log · realtime LUT & CLog2 research**
 
