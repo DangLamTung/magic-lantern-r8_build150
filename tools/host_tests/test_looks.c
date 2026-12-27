@@ -1,4 +1,4 @@
-/* Host test for the .cube and Lightroom .xmp readers of the film shelf.
+/* Host test for the .cube and Lightroom .xmp readers of the module looks.
  *
  *   gcc -O1 -Wall -Wextra -fsanitize=address,undefined \
  *       tools/host_tests/test_looks.c -o /tmp/t && /tmp/t

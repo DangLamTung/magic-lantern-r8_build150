@@ -110,13 +110,18 @@ Screenshots (QEMU emulator, 720×480):
 - **`tools/shelf_art/`** (companion tree): label art, `film_data.json`, `make_shelf_dat.py`
   and the QEMU shelf screenshots used above.
 
-## 5. `.cube` LUTs and Lightroom presets on the shelf
+## 5. `.cube` LUTs and Lightroom presets (module `looks`)
 
-Copy a `.cube` or a Lightroom / Camera Raw `.xmp` to `ML/FILM/`. It shows up in the group
-CUSTOM LOOKS under its file name. The first SET turns it into a film
-(`ML/FILM/IMPORT/<number>.BIN` + `.REC`, a few seconds) and applies it; later the film is
+Copy `.cube` or Lightroom / Camera Raw `.xmp` files to `ML/LOOKS/` or to a folder in it (one
+level, 80 files each), turn on the module `looks` next to `fsgui`, and choose one in
+`Film ▸ Preset Looks`. The first SET turns the file into a film
+(`ML/LOOKS/CACHE/<number>.BIN` + `.TXT`, a few seconds) and applies it; later the film is
 used straight away, until the source file changes. At least one normal film must be in
 `ML/FILM/`, because the conversion copies Canon's tone block from it.
+
+Presets are not on the film shelf and not in the film bar. `Film ▸ No Film` brings back your own
+Picture Style and white balance after a preset too: `looks` gives its result to `fsgui`, the only
+module that writes User Def 1.
 
 | File | What is used |
 |---|---|
@@ -128,7 +133,7 @@ used straight away, until the source file changes. At least one normal film must
 Everything is applied in Camera Raw's order: calibration, tone, saturation, older look table,
 curves, colour mixer, RGB table, colour grading.
 
-The shelf names what it had to leave out: Clarity, Texture, Dehaze, grain, vignette, masks,
+A message names what had to be left out: Clarity, Texture, Dehaze, grain, vignette, masks,
 Point Color, Auto Tone, the WB tint, and a profile that the preset only refers to by name.
 A preset with nothing but such settings is refused.
 
@@ -155,15 +160,15 @@ Canon's Standard picture is a little different, so expect the look, not a pixel 
 The conversion of the Lightroom 3 and older sliders follows RAWmakase's rules and was not
 compared with Lightroom. Checked in QEMU, not yet on a camera.
 
-Test: `tools/host_tests/test_fsgui_import.c`.
+Test: `tools/host_tests/test_looks.c`.
 
 ## 6. SD layout for film simulation
 
 ```
 ML/FILM/<NAME>.BIN          83,036-byte film recipe (required)
 ML/FILM/<NAME>.REC          optional sidecar: NAME, BRAND, WB_MODE, WB_K, WB_BA, WB_GM, ASPECT, GROUP
-ML/FILM/<name>.cube, .xmp    LUTs and Lightroom presets (section 5)
-ML/FILM/IMPORT/             the films made of them, safe to delete
+ML/LOOKS/                   .cube LUTs and Lightroom .xmp presets, also in folders (section 5)
+ML/LOOKS/CACHE/             the films made of them, safe to delete
 ML/FILM/<NAME>.fs           Colour Creator recipe (12-wedge look)
 ML/FILM/BAKED.BIN / .REC    output of "Bake wheel -> BAKED.BIN"
 ML/FILMSIM/SHELF.DAT        shelf art (ColorChecker output, scope, labels) — optional art

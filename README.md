@@ -357,7 +357,7 @@ export PATH="/path/to/arm-gnu-toolchain-13.3.../bin:$PATH"
 make -C platform/R8.150 CROSS_COMPILE=arm-none-eabi- build/autoexec.bin build/R8_150.sym
 
 # modules (each links against R8_150.sym; build the ones you need)
-for m in fsgui fspost fshook lvlut ogate ogqpmax xpan_mmu ogprobe audiose gyro_probe batt_v raw_video/mlv_lite; do
+for m in fsgui looks fspost fshook lvlut ogate ogqpmax xpan_mmu ogprobe audiose gyro_probe batt_v raw_video/mlv_lite; do
   make -C modules/$m CROSS_COMPILE=arm-none-eabi- || break
 done
 
@@ -378,7 +378,8 @@ The QEMU companion's `scripts/build_r8_ml.sh` builds the core + modules in one s
     ├── CROPMKS/                     ← data/cropmks/* (e.g. XPAN271.BMP)
     ├── SETTINGS/                    ← module .cfg files and <module>.en enable files
     ├── LOGS/                        ← logs written by modules
-    ├── FILM/                        ← your film recipes: <NAME>.BIN + <NAME>.REC (not bundled), .cube LUTs, Lightroom .xmp
+    ├── FILM/                        ← your film recipes: <NAME>.BIN + <NAME>.REC (not bundled)
+    ├── LOOKS/                       ← .cube LUTs and Lightroom .xmp presets, for the module looks
     ├── FILMSIM/                     ← SHELF.DAT (Film Shelf art; optional)
     ├── LUT/                         ← look.lut / clog2.lut / cube.lut / *.cube (your LUTs)
     ├── SOUNDS/                      ← audiose WAV files (optional)

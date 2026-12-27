@@ -36,7 +36,7 @@ extern WEAK_FUNC(ret_0) uint32_t task_create_own_stack(const char *name, uint32_
 #define BOUNCE         (32 * 1024)
 #define MAX_LOOKS      80           /* in one folder */
 #define MAX_FOLDERS    24
-#define NAME_CAP       36
+#define NAME_CAP       35           /* what the menu shows */
 #define E_RECORDING    (-30)        /* as in fsgui */
 #define E_READ         (-3)
 #define E_LOOK         (-100)       /* minus a LOOK_E_* */
@@ -189,6 +189,15 @@ static void scan_looks(struct fio_file *file)
     }
     while (FIO_FindNextEx(d, file) == 0);
     FIO_FindClose(d);
+
+    /* "Gold.cube" beside "Gold.xmp": the name also tells which one is on */
+    for (int i = 1; i < looks_n; i++)
+    {
+        char *n = looks[i].name;
+        if (strcmp(n, looks[i - 1].name)) continue;
+        n[MIN((int)strlen(n), NAME_CAP - 7)] = '\0';
+        snprintf(n + strlen(n), 7, "%s", look_kind(looks[i].file) == 1 ? " cube" : " xmp");
+    }
 }
 
 static void scan_task(void *unused)
@@ -200,11 +209,12 @@ static void scan_task(void *unused)
     {
         if (!scanned) scan_folders(file);
         scan_looks(file);
-        if (!scanned && !looks_n && folders_n > 1)  /* everything is in folders */
-        {
-            folder = 1;
-            scan_looks(file);
-        }
+        if (!scanned)                       /* begin where there is something */
+            while (!looks_n && folder < folders_n - 1)
+            {
+                folder++;
+                scan_looks(file);
+            }
         free(file);
     }
     failed = -1;
