@@ -885,6 +885,10 @@ void ogate_revert(void *priv, int delta) {
   ogate_revert_impl(0);
 }
 
+/* Asks for the RAM of the ROM pages ogate_enable_all() will patch before it
+ * patches the first one, so that a full heap refuses Open Gate as a whole. One
+ * address for each group: the few pages more that a group needs, it reserves
+ * itself. */
 static int ogate_pre_reserve_mmu(int want_og, int want_sblob) {
   static const uint32_t base_pages[8] = {
       0xE0B195DCu, /* pbidx */
@@ -1029,7 +1033,7 @@ void ogate_enable_all(void *priv, int delta) {
   ogate_log("enable-all: start\n");
   if (ogate_pre_reserve_mmu(og_th > 2160, ogate_want_sblob()) != 0) {
     ogate_log("enable-all: refused - MMU pages/heap exhausted\n");
-    NotifyBox(8000, "Open Gate: not enough memory\nFree %d KB, needs about 2900 KB\n"
+    NotifyBox(8000, "Open Gate: not enough memory\nFree %d KB, needs about 900 KB\n"
               "Switch gyroprb or others off, restart",
               GetFreeMemForAllocateMemory() / 1024);
     return;

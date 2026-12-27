@@ -1,7 +1,7 @@
 /** Phase-1 verification for the dynamic multi-page MMU pool on R8 1.5.0.
  *
  * Exercises mmu_reserve_pages_for_patches() + mmu_remap_rom_page() across
- * THREE distinct 1 MB ROM sections (three 64 kB pages) with old == new, i.e.
+ * THREE distinct 1 MB ROM sections (three pages) with old == new, i.e.
  * the page is remapped to a RAM copy holding identical bytes, so no Canon
  * data changes. Then verifies each address still reads its stock value, then
  * unpatch_memory() puts the stock bytes back and verifies again.
@@ -26,7 +26,7 @@
 extern int mmu_reserve_pages_for_patches(const struct patch *patches, uint32_t count);
 extern uint32_t mmu_patch_max_irqoff_us;
 
-/* three different 1 MB sections, three different 64 kB pages.
+/* three different 1 MB sections, three different pages.
  * All are plain data tables of the still-image pipeline, unread while the ML
  * menu is open (LiveView suspended). old == new, so content never changes. */
 #define MMUTEST_ADDRS 3
@@ -65,7 +65,7 @@ static void mmutest_log(const char *s)
 }
 
 /* ------------------------------------------------------------------ *
- * Capacity sweep: how many distinct 64 kB ROM pages can the runtime pool
+ * Capacity sweep: how many distinct ROM pages can the runtime pool
  * remap before it refuses? Open Gate needs several pages at once, so a
  * graceful refusal matters more than a large number: a hang or a corrupt
  * page would be fatal on the camera.
@@ -220,7 +220,7 @@ static MENU_UPDATE_FUNC(mmutest_upd)
  * cleanly. A hang here would be fatal on the camera, so this is the property
  * that actually matters for Open Gate.
  * Addresses are spread over a quiet ROM bank; old == new so nothing changes. */
-#define MMUOVER_MAX 64
+#define MMUOVER_MAX 160
 
 static void mmu_overload_test(void)
 {
@@ -278,9 +278,9 @@ static void mmu_capacity_run(void *priv, int delta)
 
 static struct menu_entry mmutest_menu[] = {
     {
-        .name   = "MMU pool overload (64 pages)",
+        .name   = "MMU pool overload (160 pages)",
         .select = mmu_overload_run,
-        .help   = "Ask for 64 pages; the pool must refuse cleanly, not hang.",
+        .help   = "Ask for 160 pages; the pool must refuse cleanly, not hang.",
     },
     {
         .name   = "MMU pool capacity (20 pages)",

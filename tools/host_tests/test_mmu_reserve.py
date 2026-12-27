@@ -34,11 +34,12 @@ C = r"""
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
-struct patch { uint8_t *addr; };
+struct patch { uint8_t *addr; uint32_t size; };
 #define MMU_PAGE_SIZE 0x10000
 #define MMU_L2_TABLE_SIZE 0x400
 #define ROUND_UP(x, s) ((((x) + (s) - 1) / (s)) * (s))
 #define MIN(a, b) ((a) < (b) ? (a) : (b))
+#define MAX(a, b) ((a) > (b) ? (a) : (b))
 #define CACHEABLE(x) ((uintptr_t)(x))
 #define IS_ROM_PTR(v) ((uint32_t)(v) >= 0xE0000000u)
 #define qprintf(...)
@@ -73,6 +74,8 @@ static void _FreeMemory(void *p)
 """
 MAIN = r"""
 static struct mmu_L2_page_info L2[64];
+#define BOOT MMU_BACKING_PER_64K       /* pages in the boot space */
+#define PG MMU_BACKING_SIZE
 static int fails;
 #define CHECK(c, ...) do { int ok_ = (c); printf(ok_ ? "[ ok ] " : "[FAIL] "); printf(__VA_ARGS__); puts(""); fails += !ok_; } while (0)
 static void reset(int kb, int region_kb)
@@ -88,58 +91,89 @@ static int pages_ok(int n)   /* aligned, distinct, inside a live block */
 {
     for (int i = 0; i < n; i++) {
         uint32_t a = (uint32_t)(uintptr_t)runtime_pages[i]; int in = 0;
-        for (int k = 0; k < n_live; k++) in |= a >= live[k].addr && a + 0x10000 <= live[k].addr + live[k].size;
-        if (!in || (a & 0xffff)) return 0;
+        for (int k = 0; k < n_live; k++) in |= a >= live[k].addr && a + PG <= live[k].addr + live[k].size;
+        if (!in || (a & (PG - 1))) return 0;
         for (int k = 0; k < i; k++) if (runtime_pages[k] == runtime_pages[i]) return 0;
     }
     for (int i = 1; i < 1 + MMU_RUNTIME_L2_TABLES; i++) {
         uint32_t a = (uint32_t)(uintptr_t)L2[i].L2_table; int in = 0;
         if (!a) continue;
         for (int k = 0; k < n_live; k++) in |= a >= live[k].addr && a + 0x400 <= live[k].addr + live[k].size;
-        for (int k = 0; k < n; k++) { uint32_t p = (uint32_t)(uintptr_t)runtime_pages[k]; if (a + 0x400 > p && a < p + 0x10000) return 0; }
+        for (int k = 0; k < n; k++) { uint32_t p = (uint32_t)(uintptr_t)runtime_pages[k]; if (a + 0x400 > p && a < p + PG) return 0; }
         if (!in || (a & 0x3ff)) return 0;
     }
     return 1;
 }
 int main(void)
 {
-    struct patch p[64]; int r;
-    for (int i = 0; i < 64; i++) p[i].addr = (uint8_t *)(uintptr_t)(0xE0100000u + i * 0x60000u);
+    static struct patch p[MMU_RUNTIME_PAGES_MAX + BOOT + 2]; int r, n;
+    const int all = MMU_RUNTIME_PAGES_MAX + BOOT;
+    /* a page each, many of them in one 1 MB section */
+    for (int i = 0; i < all + 2; i++) { p[i].addr = (uint8_t *)(uintptr_t)(0xE0100000u + i * (0x20000u + PG)); p[i].size = 4; }
 
-    reset(8192, 8192); r = mmu_reserve_pages_for_patches(p, 30);
-    CHECK(r == 0 && global_mmu_conf.runtime_64k_pages == 29 && pages_ok(29), "30 pages, plenty of heap: rc=%d runtime=%d tables=%d", r, (int)global_mmu_conf.runtime_64k_pages, tables());
-    int n = n_live; r = mmu_reserve_pages_for_patches(p, 30);
+    reset(8192, 8192); r = mmu_reserve_pages_for_patches(p, BOOT + 20);
+    CHECK(r == 0 && global_mmu_conf.runtime_page_count == 20 && pages_ok(20), "20 pages more than at boot, plenty of heap: rc=%d runtime=%d tables=%d", r, (int)global_mmu_conf.runtime_page_count, tables());
+    n = n_live; r = mmu_reserve_pages_for_patches(p, BOOT + 20);
     CHECK(r == 0 && n_live == n, "same request again takes no more heap");
 
-    reset(8192, 8192); r = mmu_reserve_pages_for_patches(p, MMU_RUNTIME_PAGES_MAX + 1);
+    reset(8192, 8192); r = mmu_reserve_pages_for_patches(p, all);
     CHECK(r == 0 && pages_ok(MMU_RUNTIME_PAGES_MAX), "exactly at the cap: rc=%d", r);
-    reset(8192, 8192); r = mmu_reserve_pages_for_patches(p, MMU_RUNTIME_PAGES_MAX + 2);
+    reset(8192, 8192); r = mmu_reserve_pages_for_patches(p, all + 1);
     CHECK(r == -5 && n_live == 0, "one over the cap: rc=%d, blocks held=%d", r, n_live);
 
-    reset(1500, 1500); r = mmu_reserve_pages_for_patches(p, 26);
-    CHECK(r == -4 && n_live == 0 && heap_free == 1500 * 1024, "heap runs out half way: rc=%d, heap %dK of 1500K back", r, heap_free / 1024);
-    CHECK(global_mmu_conf.runtime_64k_pages == 0 && tables() == 0, "  and nothing stays registered (pages=%d tables=%d)", (int)global_mmu_conf.runtime_64k_pages, tables());
-    CHECK(low_water >= HEAP_RESERVE, "  Canon's margin was never touched (lowest %dK)", low_water / 1024);
-    heap_free = max_region = 8192 * 1024; r = mmu_reserve_pages_for_patches(p, 26);
-    CHECK(r == 0 && pages_ok(25), "  the same request works once there is heap: rc=%d", r);
+    int blk = MMU_RUNTIME_PAGES_PER_BLOCK, short_kb = HEAP_RESERVE / 1024 + (blk + 1) * PG / 1024 + 20;
+    reset(short_kb, short_kb); r = mmu_reserve_pages_for_patches(p, BOOT + 2 * blk);
+    CHECK(r == -4 && n_live == 0 && heap_free == short_kb * 1024, "heap runs out half way: rc=%d, heap %dK of %dK back", r, heap_free / 1024, short_kb);
+    CHECK(global_mmu_conf.runtime_page_count == 0 && tables() == 0, "  and nothing stays registered (pages=%d tables=%d)", (int)global_mmu_conf.runtime_page_count, tables());
+    CHECK(low_water >= HEAP_RESERVE && low_water < short_kb * 1024, "  Canon's margin was never touched (lowest %dK)", low_water / 1024);
+    heap_free = max_region = 8192 * 1024; r = mmu_reserve_pages_for_patches(p, BOOT + 2 * blk);
+    CHECK(r == 0 && pages_ok(2 * blk), "  the same request works once there is heap: rc=%d", r);
 
-    reset(4096, 200); r = mmu_reserve_pages_for_patches(p, 26);
-    CHECK(r == -4 && asserts == 0 && n_live == 0, "fragmented heap (200K regions): rc=%d, Canon asserts=%d", r, asserts);
+    reset(4096, PG * blk / 1024 / 2); r = mmu_reserve_pages_for_patches(p, BOOT + blk);
+    CHECK(r == -4 && asserts == 0 && n_live == 0, "fragmented heap: rc=%d, Canon asserts=%d", r, asserts);
+
+    /* the patches Open Gate reserves first (26 ROM places), with what the camera's log
+     * showed free on 2026-12-26 when this was refused */
+    static const uint32_t og[] = { OG_PAGES };
+    n = sizeof og / sizeof og[0];
+    for (int i = 0; i < n; i++) p[i].addr = (uint8_t *)(uintptr_t)og[i];
+    reset(2831, 2831); r = mmu_reserve_pages_for_patches(p, n);
+    CHECK(r == 0, "Open Gate's %d places with 2831K free: rc=%d, takes %dK", n, r, 2831 - heap_free / 1024);
+
+    /* one patch over several pages, and one inside a page that is already counted */
+    reset(8192, 8192);
+    p[0].addr = (uint8_t *)(uintptr_t)(0xE01FF000u - 4); p[0].size = 0x2000 + 8;   /* E01FE..E0201 */
+    p[1].addr = (uint8_t *)(uintptr_t)0xE0200100u; p[1].size = 4;
+    backing_page_index = BOOT;      /* boot space all used */
+    r = mmu_reserve_pages_for_patches(p, 2);
+    n = 0; for (uint32_t a = 0xE01FE000u; a <= 0xE0201000u; a += 0x1000) n += a == 0xE01FE000u || (a & ~(PG - 1)) != ((a - 0x1000) & ~(PG - 1));
+    CHECK(r == 0 && global_mmu_conf.runtime_page_count == n && tables() == 1, "patch across pages and sections: rc=%d pages=%d tables=%d", r, (int)global_mmu_conf.runtime_page_count, tables());
     printf(fails ? "RESULT FAIL (%d)\n" : "RESULT PASS\n", fails);
     return fails != 0;
 }
 """
-defs = "".join(f"#define {k} ({v})\n" for k, v in {
+og = open(f"{ROOT}/modules/ogate/ogate_revert.c", encoding="latin-1").read()
+og = re.search(r"^static int ogate_pre_reserve_mmu\(.*?^\}\n", og, re.S | re.M).group(0)
+og = [x for a in re.findall(r"_pages\[\d+\] = \{(.*?)\};", og, re.S) for x in re.findall(r"0xE[0-9A-F]{7}u", a)]
+og.append("0xE021370Cu")  # scaler literals, with og_th >= 2160
+small = re.search(r"^#define CONFIG_MMU_SMALL_PAGES", CFG, re.M)
+defs = "#define CONFIG_MMU_SMALL_PAGES\n" if small else ""
+defs += "".join(f"#define {k} ({v})\n" for k, v in {
     "MMU_RUNTIME_PAGES_MAX": cfg("CONFIG_MMU_RUNTIME_PAGES_MAX"),
     "MMU_RUNTIME_L2_TABLES": cfg("CONFIG_MMU_RUNTIME_L2_TABLES"),
     "MMU_RUNTIME_PAGES_PER_BLOCK": cfg("CONFIG_MMU_RUNTIME_PAGES_PER_BLOCK"),
+    "MMU_BACKING_SIZE": "0x1000u" if small else "0x10000u",
+    "MMU_BACKING_PER_64K": "(0x10000 / MMU_BACKING_SIZE)",
     "HEAP_RESERVE": cfg("CONFIG_MMU_RUNTIME_HEAP_RESERVE", 512 * 1024),
     "MMU_RUNTIME_HEAP_RESERVE": "HEAP_RESERVE",
     "MMU_RUNTIME_BLOCKS_MAX": "((MMU_RUNTIME_PAGES_MAX + MMU_RUNTIME_PAGES_PER_BLOCK - 1) / MMU_RUNTIME_PAGES_PER_BLOCK)",
 }.items())
+defs += f"#define OG_PAGES {', '.join(og)}\n"
 code = defs + C.replace("static uint8_t *runtime_pages", struct("mmu_L2_page_info") + struct("mmu_config") + "static uint8_t *runtime_pages")
 code += func("free_runtime_L2_tables") + func("alloc_runtime_block", optional=True) + func("mmu_add_runtime_pages")
-code += func("L2_for_section") + func("mmu_reserve_pages_for_patches") + MAIN
+utils = open(f"{ROOT}/src/mmu_utils.c", encoding="latin-1").read()
+code += re.search(r"^uint32_t small_page_target\(.*?^\}\n", utils, re.S | re.M).group(0)
+code += func("backing_of") + func("L2_for_section") + func("patches_touch") + func("mmu_reserve_pages_for_patches") + MAIN
 with tempfile.TemporaryDirectory() as d:
     open(f"{d}/t.c", "w").write(code)
     subprocess.run(["cc", "-std=gnu99", "-w", "-g", "-fsanitize=undefined,address", "-o", f"{d}/t", f"{d}/t.c"], check=True)
