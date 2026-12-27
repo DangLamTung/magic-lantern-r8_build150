@@ -47,7 +47,7 @@ static void fs_pad_num(char *out, size_t cap, int value, int width)
 
   if (neg && i < cap - 1)
     out[i++] = '-';
-  while ((int)i < width && i < cap - 1)
+  while ((int)i + n < width && i < cap - 1)
     out[i++] = '0';
   while (n > 0 && i < cap - 1)
     out[i++] = rev[--n];

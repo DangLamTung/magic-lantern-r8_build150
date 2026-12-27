@@ -20,6 +20,7 @@
 #include "gui/fsg_creator.h"
 #include "gui/fsg_wb.h"
 #include "gui/fs_spring.h"
+#include "fsg_order.h"
 
 static inline const char *fsg_sgn(int v) { return (v > 0) ? "+" : ""; }
 
@@ -29,7 +30,9 @@ static inline const char *fsg_sgn(int v) { return (v > 0) ? "+" : ""; }
 #define FSGUI_AUTO_WB     "ML/SETTINGS/fsgui.auto.wb"
 #define FSGUI_AUTO_LENS   "ML/SETTINGS/fsgui.auto.lens"
 #define FSGUI_DUMP_PATH   "ML/LOGS/FLAVOR1.BIN"
-#define FSGUI_CFG_PATH    "ML/SETTINGS/FSGUI.CFG"
+/* Not FSGUI.CFG: that is the module's own config file (fsgui.cfg, FAT ignores case),
+ * which ML rewrites or removes at every config save. */
+#define FSGUI_CFG_PATH    "ML/SETTINGS/FILMSEL.CFG"
 #define FSGUI_LOG_PATH    "ML/LOGS/FSGUI.LOG"
 #define FSGUI_FILM_PROP   0x04010001u
 #define FSGUI_STYLE_PROP  0x80000028u
@@ -60,6 +63,7 @@ typedef struct {
     int  wb_mode;
     int  wb_k;
     int  aspect;
+    int  group;      /* GROUP= line, -1 = from the name and brand */
     int  valid;
 } fsg_rec_t;
 
@@ -94,6 +98,7 @@ extern volatile int   fsg_lens_req;
 extern int            fsg_set_count;
 extern uint32_t       fsg_last_len;
 extern fsg_rec_t      fsg_recs[FSG_MAX_LABELS];
+extern unsigned char  fsg_group[FSG_MAX_LABELS];
 extern int            fsg_active_idx;
 extern char           fsg_active_name[40];
 #define FSGUI_ASPECT_N 5

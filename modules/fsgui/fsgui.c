@@ -74,15 +74,38 @@ static char           fsg_status[64];
 /* ---- .REC recipe side-car support (ML/FILM/<NAME>.REC) ---- */
 
 fsg_rec_t      fsg_recs[FSG_MAX_LABELS];
+unsigned char  fsg_group[FSG_MAX_LABELS];   /* FSG_GRP_* of each film, in shelf order */
 int            fsg_active_idx = -1;
 char           fsg_active_name[40];
 
-/* Persistent UI state (ML/SETTINGS/FSGUI.CFG) */
 static int            fsg_last_key;         /* diagnostics: last module key code */
 static volatile int   fsg_last_raw_key = -1; /* diagnostics: last raw event->param (never wiped) */
 static volatile int   fsg_key_hist[4] = { -1, -1, -1, -1 }; /* last 4 raw params (< 0x9F) */
 static volatile int   fsg_key_log[32];      /* user button/dial params (< 0x9F) for FSGUI_KEYS.LOG */
 static volatile int   fsg_key_log_n;
+
+/* Codes above half-shutter are Canon's own events, except that a button Canon has
+ * given another job (LEFT and UP in LiveView can have one) seems to arrive as such a
+ * code too. Keep the ones that are not in the list below, so that FSGUI_KEYS.LOG and
+ * the status line can tell which code a key that does nothing sends. */
+static volatile int   fsg_odd_key[8];
+static volatile int   fsg_odd_key_n;
+static volatile int   fsg_odd_key_last = -1;
+
+static int fsg_is_background_event(int p)
+{
+    return p == 0xAA || p == 0xAB || p == 0xBB || p == 0xC5 || p == 0xC7 || p == 0xF9;
+}
+
+static void fsg_note_odd_key(int p)
+{
+    int i;
+    if (p <= 0x9F || p > 0xFF || fsg_is_background_event(p)) return;
+    fsg_odd_key_last = p;
+    for (i = 0; i < fsg_odd_key_n; i++)
+        if (fsg_odd_key[i] == p) return;
+    if (fsg_odd_key_n < 8) fsg_odd_key[fsg_odd_key_n++] = p;
+}
 static volatile int   fsg_close_req;        /* 1 = SET applied, return to LiveView */
 
 /* ---- Aspect Ratio picker (screen 1). The numeric PropMgr id for the
@@ -295,7 +318,12 @@ static void fsgui_draw_task(void *unused)
      * ML Menu. Wait 120 ms so close_canon_menu() from gui_stop_menu() finishes
      * first. */
     msleep(120);
-    SetGUIRequestMode(lv ? FSGUI_CANON_GUIMODE_LV : FSGUI_CANON_GUIMODE_MENU);
+    int gui_mode = lv ? FSGUI_CANON_GUIMODE_LV : FSGUI_CANON_GUIMODE_MENU;
+    int gui_mode_lost = 0;
+    int gui_mode_check = get_ms_clock();
+    SetGUIRequestMode(gui_mode);
+    fsg_odd_key_n = 0;
+    fsg_odd_key_last = -1;
 
     while (fsg_run)
     {
@@ -309,6 +337,19 @@ static void fsgui_draw_task(void *unused)
             break;
         }
 
+        /* Canon can leave this mode by itself after about a second (the ML menu had
+         * the same problem, see menu_ensure_canon_dialog). LEFT and UP then get their
+         * Canon jobs back, so ask again, but only a few times. */
+        if (get_ms_clock() - gui_mode_check > 1000)
+        {
+            gui_mode_check = get_ms_clock();
+            if (get_gui_mode() != gui_mode && gui_mode_lost < 5 && !gui_menu_shown())
+            {
+                gui_mode_lost++;
+                SetGUIRequestMode(gui_mode);
+            }
+        }
+
         /* Pause drawing while ML menu is on top */
         if (gui_menu_shown())
         {
@@ -317,9 +358,19 @@ static void fsgui_draw_task(void *unused)
 
         if (fsg_sel_req >= 0 && fsg_sel_req < fsg_shelf.count)
         {
+            int half = fsg_shelf.count * 32768;
             fsg_shelf.sel = fsg_sel_req;
             fsg_sel_req = -1;
             fsgui_update_stock_meta();
+
+            /* The strip is a ring: go from the last film to the first over the
+             * edge, not back through all the others. */
+            if (fsg_shelf.count >= FSG_RING_MIN)
+            {
+                int d = fsg_shelf.sel * 65536 - fsg_spring.x;
+                if (d > half)       fsg_spring.x += 2 * half;
+                else if (d < -half) fsg_spring.x -= 2 * half;
+            }
         }
 
         fsg_chrome_init();
@@ -381,8 +432,8 @@ static void fsgui_draw_task(void *unused)
                 badge_buf[36] = '\0';
                 fsg_shelf.badge = badge_buf;
             }
-            fsg_shelf.hint_l = "Swipe/Tap: Film   Q: Screen";
-            fsg_shelf.hint_r = "SET/Tap: Apply   TRASH/MENU: Close";
+            fsg_shelf.hint_l = "INFO: Screen  L/R: Film  UP/DOWN: Group";
+            fsg_shelf.hint_r = "SET: Apply  MENU: Close";
             fsg_draw_shelf(&fsg_shelf);
             break;
         }
@@ -563,6 +614,10 @@ static void fsgui_draw_task(void *unused)
             break;
         }
 
+        if (fsg_odd_key_last >= 0)
+        {
+            bmp_printf(FONT_SMALL, 390, 452, "key %02X", fsg_odd_key_last);
+        }
         if (fsg_status[0])
         {
             bmp_printf(FONT_SMALL, 20, 452, "%s", fsg_status);
@@ -579,7 +634,7 @@ static void fsgui_draw_task(void *unused)
     fsgui_touch_mark_close();
 
     /* Save captured raw keycodes to ML/LOGS/FSGUI_KEYS.LOG for diagnosis. */
-    if (fsg_key_log_n > 0)
+    if (fsg_key_log_n > 0 || fsg_odd_key_n > 0)
     {
         char kb[256];
         int pos = snprintf(kb, sizeof(kb), "n=%d sel=%d cnt=%d keys:",
@@ -590,6 +645,10 @@ static void fsgui_draw_task(void *unused)
             pos += snprintf(kb + pos, sizeof(kb) - (size_t)pos, " %02X",
                             fsg_key_log[i] & 0xFF);
         }
+        pos += snprintf(kb + pos, sizeof(kb) - (size_t)pos, " | mode lost %d, other:",
+                        gui_mode_lost);
+        for (i = 0; i < fsg_odd_key_n && pos < (int)sizeof(kb) - 8; i++)
+            pos += snprintf(kb + pos, sizeof(kb) - (size_t)pos, " %02X", fsg_odd_key[i]);
         if (pos < (int)sizeof(kb) - 2)
         {
             kb[pos++] = '\n';
@@ -723,6 +782,12 @@ static void fsgui_sel_dump(void *p, int s)
     fsg_dump_req = 1;
 }
 
+static void fsg_group_jump(int dir)
+{
+    int cur = (fsg_sel_req >= 0) ? fsg_sel_req : fsg_shelf.sel;
+    fsg_sel_req = fsg_group_step(fsg_group, fsg_shelf.count, cur, dir);
+}
+
 static unsigned int fsgui_keypress(unsigned int key)
 {
     if (!fsg_run || gui_menu_shown())
@@ -818,8 +883,7 @@ static unsigned int fsgui_keypress(unsigned int key)
     case MODULE_KEY_PRESS_UP:
         if (fsg_screen == 0 && fsg_shelf.count > 0)
         {
-            int cur = (fsg_sel_req >= 0) ? fsg_sel_req : fsg_shelf.sel;
-            fsg_sel_req = (cur + fsg_shelf.count - 1) % fsg_shelf.count;
+            fsg_group_jump(-1);
             return FSGUI_KEY_EATEN;
         }
         if (fsg_screen == 2)
@@ -838,8 +902,7 @@ static unsigned int fsgui_keypress(unsigned int key)
     case MODULE_KEY_PRESS_DOWN:
         if (fsg_screen == 0 && fsg_shelf.count > 0)
         {
-            int cur = (fsg_sel_req >= 0) ? fsg_sel_req : fsg_shelf.sel;
-            fsg_sel_req = (cur + 1) % fsg_shelf.count;
+            fsg_group_jump(1);
             return FSGUI_KEY_EATEN;
         }
         if (fsg_screen == 2)
@@ -1025,6 +1088,7 @@ static unsigned int fsgui_keypress_raw(unsigned int ctx)
     }
 
     fsg_last_key = p;
+    fsg_note_odd_key(p);
 
     /* Record ONLY user button/dial events (< 0x9F): Canon LiveView spams
      * >= 0x9F events (0xAA, 0xAB, 0xC7, 0xF9, 0xBB) continuously. */
@@ -1057,8 +1121,13 @@ static unsigned int fsgui_keypress_raw(unsigned int ctx)
         int cnt = fsg_shelf.count;
         int cur = (fsg_sel_req >= 0) ? fsg_sel_req : fsg_shelf.sel;
 
-        /* LEFT / UP / WHEEL_LEFT / WHEEL_UP */
-        if (p == 0x3E || p == 0x40 || p == 0x79 || p == 0x7D || p == 0x7B ||
+        if (p == 0x40 || p == 0x42)   /* UP / DOWN: previous / next group */
+        {
+            fsg_group_jump(p == 0x42 ? 1 : -1);
+            return FSGUI_KEY_EATEN;
+        }
+        /* LEFT / WHEEL_LEFT / WHEEL_UP */
+        if (p == 0x3E || p == 0x79 || p == 0x7D || p == 0x7B ||
             p == 0x08 || p == 0x01 || p == 0x02 || p == 0x05)
         {
             cur--;
@@ -1066,8 +1135,8 @@ static unsigned int fsgui_keypress_raw(unsigned int ctx)
             fsg_sel_req = cur;
             return FSGUI_KEY_EATEN;
         }
-        /* RIGHT / DOWN / WHEEL_RIGHT / WHEEL_DOWN */
-        if (p == 0x3C || p == 0x42 || p == 0x78 || p == 0x7C || p == 0x77 ||
+        /* RIGHT / WHEEL_RIGHT / WHEEL_DOWN */
+        if (p == 0x3C || p == 0x78 || p == 0x7C || p == 0x77 ||
             p == 0x09 || p == 0x00 || p == 0x03 || p == 0x04)
         {
             cur++;

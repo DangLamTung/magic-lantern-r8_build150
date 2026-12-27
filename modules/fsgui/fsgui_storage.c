@@ -123,6 +123,7 @@ static void fsgui_load_rec(int idx, const char *bin_name)
     fsg_recs[idx].wb_mode = FSG_WB_MODE_KEEP;
     fsg_recs[idx].wb_k = 0;
     fsg_recs[idx].aspect = -1;
+    fsg_recs[idx].group = -1;
     fsg_recs[idx].name[0] = '\0';
     fsg_recs[idx].brand[0] = '\0';
 
@@ -176,6 +177,12 @@ static void fsgui_load_rec(int idx, const char *bin_name)
                 fsg_recs[idx].wb_gm = fsg_clamp_i(fsg_rec_atoi(v), -9, 9);
             else if (fsg_starts_ci(k, "ASPECT="))
                 fsg_recs[idx].aspect = fsg_rec_atoi(v);
+            else if (fsg_starts_ci(k, "GROUP="))
+            {
+                int g = fsg_rec_atoi(v);
+                if (g >= 0 && g < FSG_GRP_COUNT)
+                    fsg_recs[idx].group = g;
+            }
             fsg_rec_trim(fsg_recs[idx].name);
             fsg_rec_trim(fsg_recs[idx].brand);
         }
@@ -184,6 +191,44 @@ static void fsgui_load_rec(int idx, const char *bin_name)
     if (fsg_recs[idx].wb_k >= FSG_WB_K_MIN && fsg_recs[idx].wb_mode == FSG_WB_MODE_KEEP)
         fsg_recs[idx].wb_mode = FSG_WB_MODE_KELVIN;
     fsg_recs[idx].valid = 1;
+}
+
+static void fsg_swap(void *a, void *b, unsigned n)
+{
+    char *p = a, *q = b;
+    while (n--)
+    {
+        char t = *p;
+        *p++ = *q;
+        *q++ = t;
+    }
+}
+
+/* Put the films in shelf order: by group, then by name. labels[] points at
+ * fsg_names[] and art[] is -1 for every film, so neither has to move. */
+static void fsgui_sort_films(int count)
+{
+    for (int i = 0; i < count; i++)
+    {
+        int g = fsg_recs[i].valid ? fsg_recs[i].group : -1;
+        fsg_group[i] = (unsigned char)((g >= 0) ? g
+            : fsg_film_group(fsg_names[i], fsg_recs[i].valid ? fsg_recs[i].brand : ""));
+    }
+    for (int i = 0; i < count - 1; i++)
+    {
+        int m = i;
+        for (int j = i + 1; j < count; j++)
+        {
+            int d = (int)fsg_group[j] - (int)fsg_group[m];
+            if (d < 0 || (d == 0 && fsg_name_cmp(fsg_names[j], fsg_names[m]) < 0))
+                m = j;
+        }
+        if (m == i) continue;
+        fsg_swap(fsg_paths[i], fsg_paths[m], sizeof(fsg_paths[0]));
+        fsg_swap(fsg_names[i], fsg_names[m], sizeof(fsg_names[0]));
+        fsg_swap(&fsg_recs[i], &fsg_recs[m], sizeof(fsg_recs[0]));
+        fsg_swap(&fsg_group[i], &fsg_group[m], 1);
+    }
 }
 
 void fsgui_scan_films(void)
@@ -256,9 +301,11 @@ void fsgui_scan_films(void)
             snprintf(fsg_names[i], sizeof(fsg_names[i]), "%s", demo[i]);
             fsg_shelf.labels[i] = fsg_names[i];
             fsg_shelf.art[i] = -1;
+            fsg_recs[i].valid = 0;
         }
         fsg_shelf.count = 4;
     }
+    fsgui_sort_films(fsg_shelf.count);
 
     if (fsg_active_name[0])
     {
@@ -306,7 +353,7 @@ void fsgui_update_stock_meta(void)
     const char *nm;
     const char *brand = "CUSTOM";
     const char *pal_brand = "Kodak";
-    int iso = 400;
+    int iso;
     int mono = 0;
     int kelvin = 5500;
 
@@ -346,6 +393,8 @@ void fsgui_update_stock_meta(void)
         pal_brand = "Kodak";
     }
 
+    /* Fuji's digital looks and custom looks have no speed: 0 hides the ISO box. */
+    iso = (fsg_group[idx] == FSG_GRP_FUJI_SIM || fsg_group[idx] == FSG_GRP_LOOK) ? 0 : 400;
     if (fsg_str_has(nm, "800"))      iso = 800;
     else if (fsg_str_has(nm, "400")) iso = 400;
     else if (fsg_str_has(nm, "200")) iso = 200;
@@ -354,9 +403,30 @@ void fsgui_update_stock_meta(void)
     else if (fsg_str_has(nm, "64"))  iso = 64;
     else if (fsg_str_has(nm, "50"))  iso = 50;
 
+    /* The group knows more films than the words above, e.g. Double-X and Plus-X. */
+    if (fsg_group[idx] == FSG_GRP_BW) mono = 1;
+    if (fsg_recs[idx].valid && fsg_recs[idx].brand[0]) brand = fsg_recs[idx].brand;
+    {
+        static char where[32];
+        int first = idx, last = idx;
+        while (first > 0 && fsg_group[first - 1] == fsg_group[idx]) first--;
+        while (last < fsg_shelf.count - 1 && fsg_group[last + 1] == fsg_group[idx]) last++;
+        snprintf(where, sizeof(where), "%s  %d/%d", fsg_group_names[fsg_group[idx]],
+                 idx - first + 1, last - first + 1);
+        fsg_shelf.counter = where;
+    }
+
     fsg_shelf.stock.name   = nm;
     fsg_shelf.stock.brand  = brand;
-    fsg_shelf.stock.kind   = mono ? "B&W Negative" : "Color Film";
+    {
+        int g = fsg_group[idx];
+        int slide = (g == FSG_GRP_KODAK_SLIDE || g == FSG_GRP_FUJI_SLIDE || fsg_str_has(nm, "64t"));
+        fsg_shelf.stock.kind = (g == FSG_GRP_BW) ? "B&W" : slide ? "SLIDE"
+            : (g == FSG_GRP_FUJI_SIM || g == FSG_GRP_LOOK) ? "COLOUR LOOK" : "COLOUR NEG";
+        fsg_shelf.stock.soup = (g == FSG_GRP_FUJI_SIM || g == FSG_GRP_LOOK) ? "none"
+            : fsg_str_has(nm, "kodachrome") ? "K-14" : slide ? "E-6"
+            : (g == FSG_GRP_BW && !fsg_str_has(nm, "xp2")) ? "B&W" : "C-41";
+    }
     fsg_shelf.stock.code   = nm;
     fsg_shelf.stock.iso    = iso;
     fsg_shelf.stock.kelvin = kelvin;
@@ -568,6 +638,8 @@ int fsgui_save_wb_rec(int idx)
                        "NAME=%s\nBRAND=%s\nWB_MODE=%s\nWB_BA=%d\nWB_GM=%d\nASPECT=%d\n",
                        name, brand, fsg_wb_mode_name(fsg_wb.wb_mode), ba, gm, aspect);
     }
+    if (len > 0 && len < (int)sizeof(buf) && fsg_recs[idx].valid && fsg_recs[idx].group >= 0)
+        len += snprintf(buf + len, sizeof(buf) - (size_t)len, "GROUP=%d\n", fsg_recs[idx].group);
     if (len <= 0 || len >= (int)sizeof(buf)) return -3;
 
     f = FIO_CreateFile(path);
@@ -618,7 +690,7 @@ void fsgui_log_line(const char *fmt, ...)
     if (lf) { FIO_WriteFile(lf, lb, ln); FIO_CloseFile(lf); }
 }
 
-/* ---- ML/SETTINGS/FSGUI.CFG : active film + UI options ---- */
+/* ---- ML/SETTINGS/FILMSEL.CFG : active film ---- */
 void fsgui_cfg_save(void)
 {
     char b[256];

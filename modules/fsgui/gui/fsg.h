@@ -226,6 +226,7 @@ void fsg_file_close(void *h);
 
 /* ---- model ------------------------------------------------------------ */
 #define FSG_MAX_LABELS 48
+#define FSG_RING_MIN   10   /* from this many films on, the strip is drawn as a ring */
 
 /* What the drawer needs to know about a stock to give it a look of its own. */
 typedef struct {
@@ -261,7 +262,7 @@ typedef struct {
   const char *hint_l;  /* footer, left */
   const char *hint_r;  /* footer, right */
   const char *badge;   /* "LEVEL 2 - STYLE + GRADE" */
-  const char *counter; /* "12 / 33" */
+  const char *counter; /* "KODAK SLIDE  1/2": group and place in it */
   fsg_stock_t stock;
   const char *labels[FSG_MAX_LABELS];
   /* Which FILMCAN.DAT record belongs to labels[i], or -1 when the artwork has
