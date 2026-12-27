@@ -167,6 +167,12 @@ static int save_must_stop(void)
     return save_aborted;
 }
 
+static int canon_is_recording(void)
+{
+    int v33 = 0;
+    return prop_read_int(PROP_MVR_REC_START, &v33) && v33 != 0;
+}
+
 /* Log time of the first REC start, 0 if none was seen. */
 static uint32_t rec_start_us(void)
 {
@@ -1217,15 +1223,24 @@ static void gyro_save_clip(int is_auto)
 static volatile int auto_stop;
 static volatile int auto_running;
 static volatile int auto_saving;
+static volatile int auto_in_rec;    /* the auto log has a clip that is not saved yet */
+
+/* For the menu actions that take the log over: not while Canon records (the clip would lose its
+ * log, and saving writes to the card), and not before the auto log has saved the last clip. */
+static int gyro_busy(void)
+{
+    if (canon_is_recording()) { NotifyBox(2500, "Stop REC first"); return 1; }
+    for (int w = 0; w < 100 && (auto_in_rec || auto_saving); w++) msleep(50);
+    if (auto_in_rec || auto_saving) { NotifyBox(2500, "Busy saving previous clip"); return 1; }
+    return 0;
+}
 
 static void gyro_sync_start(void *priv, int delta)
 {
     (void)priv; (void)delta;
     if (!lv) { NotifyBox(2500, "Go to LiveView first"); return; }
     if (sync_manual && gp_sync_active) { NotifyBox(2500, "Sync already active"); return; }
-    /* Wait for any in-progress auto-save to finish before resetting rings. */
-    for (int w = 0; w < 100 && auto_saving; w++) msleep(50);
-    if (auto_saving) { NotifyBox(2500, "Busy saving previous clip"); return; }
+    if (gyro_busy()) return;
     /* Claim manual ownership BEFORE disarming so auto_rec_task cannot re-arm in between. */
     take_semaphore(sync_lock, 0);
     sync_manual = 1;
@@ -1253,6 +1268,7 @@ static void gyro_sync_stop(void *priv, int delta)
 {
     (void)priv; (void)delta;
     if (!sync_manual || !gp_sync_active) { NotifyBox(2500, "Sync not active"); return; }
+    if (canon_is_recording()) { NotifyBox(2500, "Stop REC first"); return; }
     gyro_disarm();
     sync_stop = 1;
     for (int i = 0; i < 300 && !sync_done; i++) msleep(10);
@@ -1274,12 +1290,17 @@ static void auto_release(void)
     give_semaphore(sync_lock);
 }
 
-static void auto_arm(void)
+static int auto_arm(void)
 {
+    int ok = 1;
     take_semaphore(sync_lock, 0);
-    if (!sync_manual) (void)gyro_arm(1);
+    if (!sync_manual) ok = gyro_arm(1);
     give_semaphore(sync_lock);
+    return ok;
 }
+
+/* from mlv_lite, if that module is loaded: RAW video is on (no MP4, and it needs the memory) */
+extern WEAK_FUNC(ret_0) int raw_video_is_on(void);
 
 /* Always-armed Auto-REC task: arms RAM ring buffers in Movie LiveView BEFORE REC
  * (zero FIO during standby and active REC), tracks REC start/stop via PROP_MVR_REC_START,
@@ -1292,8 +1313,8 @@ static void auto_rec_task(void *arg)
 {
     (void)arg;
     int lv_stable = 0;
-    int auto_in_rec = 0;
     int rec_idle_ticks = 0;
+    int retry_at = 0;           /* after a failed start: not again before this time */
     int last_state = -1;
     uint32_t last_rec_t = 0;
 
@@ -1318,7 +1339,7 @@ static void auto_rec_task(void *arg)
 
         if (!auto_in_rec)
         {
-            if (!gp_auto_rec || !lv || !is_movie_mode())
+            if (!gp_auto_rec || !lv || !is_movie_mode() || raw_video_is_on())
             {
                 if (sync_manual) continue;
                 if (gp_sync_active) gyro_disarm();
@@ -1330,7 +1351,7 @@ static void auto_rec_task(void *arg)
 
             if (!gp_sync_active)
             {
-                if (get_ms_clock() < 10000)
+                if (get_ms_clock() < 10000 || get_ms_clock() < retry_at)
                 {
                     lv_stable = 0;
                     msleep(200);
@@ -1352,7 +1373,7 @@ static void auto_rec_task(void *arg)
                     (void)gcs_find_latest_mp4(gcs_mp4_before, sizeof(gcs_mp4_before));
                 last_state = -1;
                 last_rec_t = 0;
-                auto_arm();
+                if (!auto_arm()) retry_at = get_ms_clock() + 5000;
                 msleep(50);
                 continue;
             }
@@ -1486,8 +1507,7 @@ static void gyro_cal_bias(void *priv, int delta)
 {
     (void)priv; (void)delta;
     if (sync_manual && gp_sync_active) { NotifyBox(2500, "Stop Gyro log first"); return; }
-    for (int w = 0; w < 100 && auto_saving; w++) msleep(50);
-    if (auto_saving) { NotifyBox(2500, "Busy saving previous clip"); return; }
+    if (gyro_busy()) return;
     cal_busy = 1;
     if (gp_sync_active) gyro_disarm();
     NotifyBox(3000, "Keep camera still 10 s...");
@@ -1521,8 +1541,7 @@ static void gyro_cal_accel_pose(void *priv, int delta)
 {
     (void)priv; (void)delta;
     if (sync_manual && gp_sync_active) { NotifyBox(2500, "Stop Gyro log first"); return; }
-    for (int w = 0; w < 100 && auto_saving; w++) msleep(50);
-    if (auto_saving) { NotifyBox(2500, "Busy saving previous clip"); return; }
+    if (gyro_busy()) return;
     cal_busy = 1;
     if (gp_sync_active) gyro_disarm();
     const int n = 400;          /* 2 s at 5 ms */
@@ -1594,7 +1613,7 @@ static unsigned int gyro_init(void)
     sync_lock = create_named_semaphore("gyro_lock", SEM_CREATE_UNLOCKED);
     menu_add("Gyro", gyro_menu, COUNT(gyro_menu) - 1);
     /* No FIO and no ROM/MMU patching in MODULE_INIT: on R8, LiveView is
-     * already running (lv == 1) at module load time, so the 10 EIS/MP4TC
+     * already running (lv == 1) at module load time, so the 5 EIS/MP4TC
      * patches are installed lazily inside gyro_arm() (once Movie LV has
      * settled past 10 s or when the user explicitly starts Sync). */
     return 0;
