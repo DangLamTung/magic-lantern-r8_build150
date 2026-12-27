@@ -56,6 +56,7 @@ ML_MODULES = \
     raw_video/raw_vidx \
     yolo \
     fsgui \
+    looks \
     fspost \
     lvlut \
     audiose \

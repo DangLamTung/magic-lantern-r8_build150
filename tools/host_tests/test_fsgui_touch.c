@@ -11,6 +11,8 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "../../modules/fsgui/fsg_order.h"
+
 #define FSGUI_KEY_PASS    1u
 #define FSGUI_KEY_EATEN   0u
 #define FSGUI_ASPECT_N    5
@@ -97,10 +99,84 @@ static int          mock_ensure_calls;
 static int          mock_set_slot_calls;
 static int          mock_last_slot;
 
+/* LiveView Film Bar geometry & mocks */
+#define FSG_LV_PILL_HIT_X0   604
+#define FSG_LV_PILL_HIT_X1   712
+#define FSG_LV_PILL_HIT_Y0   270
+#define FSG_LV_PILL_HIT_Y1   330
+#define FSG_LV_BAR_Y         296
+#define FSG_LV_BODY_Y        330
+#define FSG_LV_FTR_Y         456
+#define FSG_LV_CARD_PITCH    132
+#define FSG_LV_BTN_FILM_X0   468
+#define FSG_LV_BTN_FILM_X1   540
+#define FSG_LV_BTN_WB_X0     546
+#define FSG_LV_BTN_WB_X1     618
+#define FSG_LV_BTN_FULL_X0   624
+#define FSG_LV_BTN_FULL_X1   674
+#define FSG_LV_BTN_CLOSE_X0  680
+#define FSG_LV_BTN_CLOSE_X1  714
+#define FSG_LV_WB_PILL_N     6
+#define FSG_LV_WB_PILL_X0    16
+#define FSG_LV_WB_PILL_W     42
+#define FSG_LV_WB_PILL_GAP   2
+#define FSG_LV_WB_PILL_Y0    338
+#define FSG_LV_WB_PILL_Y1    370
+#define FSG_LV_WB_K_Y0       384
+#define FSG_LV_WB_K_Y1       422
+#define FSG_LV_WB_K_MIN_X0   16
+#define FSG_LV_WB_K_MIN_X1   42
+#define FSG_LV_WB_K_SLD_X0   44
+#define FSG_LV_WB_K_SLD_X1   240
+#define FSG_LV_WB_K_PLS_X0   242
+#define FSG_LV_WB_K_PLS_X1   268
+#define FSG_LV_WB_PAD_X0     296
+#define FSG_LV_WB_PAD_Y0     338
+#define FSG_LV_WB_PAD_W      170
+#define FSG_LV_WB_PAD_H      110
+#define FSG_LV_WB_PAD_X1     (FSG_LV_WB_PAD_X0 + FSG_LV_WB_PAD_W)
+#define FSG_LV_WB_PAD_Y1     (FSG_LV_WB_PAD_Y0 + FSG_LV_WB_PAD_H)
+#define FSG_LV_WB_RST_X0     484
+#define FSG_LV_WB_RST_X1     590
+#define FSG_LV_WB_SAV_X0     598
+#define FSG_LV_WB_SAV_X1     704
+#define FSG_LV_WB_ACT_Y0     412
+#define FSG_LV_WB_ACT_Y1     446
+
+static volatile int fsg_lv_open;
+static volatile int fsg_lv_pill_shown;
+static volatile int fsg_lv_tab;
+static volatile int fsg_lv_sel;
+static volatile int fsg_lv_drag_active;
+static volatile int fsg_lv_drag_px;
+static volatile int fsg_lv_wb_reset_req;
+static volatile int fsg_lv_wb_save_req;
+static volatile int fsg_lv_open_full_req;
+static volatile int fsg_lv_dirty;
+static int          mock_lv_open_calls;
+static int          mock_lv_close_calls;
+static int          mock_lv_apply_calls;
+static int          mock_lv_wb_calls;
+
 static int get_ms_clock(void) { return mock_ms; }
 void fsg_host_free(void *ptr) { mock_frees++; mock_last_freed = ptr; }
 static void fsgui_creator_ensure(void) { mock_ensure_calls++; }
 static void fsgui_creator_set_slot(int s) { mock_set_slot_calls++; mock_last_slot = s; }
+static void fsgui_lv_open(int tab) { mock_lv_open_calls++; fsg_lv_tab = tab; fsg_lv_open = 1; }
+void fsgui_touch_mark_close(void);
+static void fsgui_lv_close(void) { mock_lv_close_calls++; fsg_lv_open = 0; fsgui_touch_mark_close(); }
+/* As in fsgui_lvbar.c: a ring of the films and one "No film" card. */
+static void fsgui_lv_step(int step, int delay_ms)
+{
+    (void)delay_ms;
+    mock_lv_apply_calls++;
+    fsg_lv_sel = fsg_ring_step(fsg_lv_sel, step, fsg_shelf.count + 1);
+}
+static void fsgui_lv_schedule_wb(int delay_ms) { (void)delay_ms; mock_lv_wb_calls++; }
+static int fsgui_lv_wb_mode_from_pill(int i) {
+    static const int m[6] = { 1, 2, 3, 4, 5, 7 };
+    return (i >= 0 && i < 6) ? m[i] : 1;
+}
 
 static void fs_creator_step(fs_creator_t *c, int act)
 {
@@ -398,6 +474,88 @@ int main(void)
     assert(fsg_cr.slot_pick == 7 && fsg_cr.slot_request == 1);
     tap(200, 400); /* save line saves picked slot */
     assert(mock_set_slot_calls == 1 && mock_last_slot == 7);
+
+    /* ---- LiveView Film Bar + floating [FILM] pill tests ---- */
+    fsg_run = 0;
+    fsg_lv_open = 0;
+    fsg_lv_pill_shown = 1;
+    fsg_shelf.count = 8;
+    fsg_lv_sel = 2;
+    mock_ms = 5000; /* past any earlier grace window */
+    fsgui_touch_reset();
+
+    /* 1. Tap outside pill passes through to Canon with zero frees */
+    {
+        int frees0 = mock_frees;
+        assert(send_c5(300, 200, 1, 0) == (int)FSGUI_KEY_PASS);
+        assert(send_c5(300, 200, 0, 0) == (int)FSGUI_KEY_PASS);
+        assert(mock_frees == frees0);
+        assert(fsg_lv_open == 0);
+    }
+
+    /* 2. Tap inside pill opens LV Film Bar and frees packets */
+    tap(650, 300);
+    assert(fsg_lv_open == 1 && mock_lv_open_calls == 1);
+    fsg_lv_pill_shown = 0;
+
+    /* 3. Film bar tap right neighbor (+1) and left neighbor (-1) */
+    fsg_lv_sel = 2;
+    mock_lv_apply_calls = 0;
+    tap(360 + FSG_LV_CARD_PITCH, 390);
+    assert(fsg_lv_sel == 3 && mock_lv_apply_calls == 1);
+    tap(360 - FSG_LV_CARD_PITCH, 390);
+    assert(fsg_lv_sel == 2 && mock_lv_apply_calls == 2);
+
+    /* 4. Continuous horizontal slide tracks drag_px and snaps on UP */
+    assert(send_c5(450, 390, 1, 0) == (int)FSGUI_KEY_EATEN);
+    assert(send_c5(300, 390, 1, 0) == (int)FSGUI_KEY_EATEN);
+    assert(fsg_lv_drag_active == 1 && fsg_lv_drag_px == -150);
+    assert(send_c5(180, 390, 0, 0) == (int)FSGUI_KEY_EATEN);
+    assert(fsg_lv_drag_active == 0 && fsg_lv_drag_px == -150);  /* the bar takes it from here */
+    fsg_lv_drag_px = 0;
+    assert(fsg_lv_sel == 4);
+
+    /* 4b. The first film is no wall: tap, arrow and swipe go on to the card before it */
+    fsg_lv_sel = 0;
+    tap(360 - FSG_LV_CARD_PITCH, 390);
+    assert(fsg_lv_sel == 8);                    /* "No film" */
+    tap(10, 390);
+    assert(fsg_lv_sel == 7);
+    tap(710, 390);
+    tap(360 + FSG_LV_CARD_PITCH, 390);
+    assert(fsg_lv_sel == 0);
+    assert(send_c5(300, 390, 1, 0) == (int)FSGUI_KEY_EATEN);
+    assert(send_c5(400, 390, 1, 0) == (int)FSGUI_KEY_EATEN);
+    assert(send_c5(430, 390, 0, 0) == (int)FSGUI_KEY_EATEN);
+    assert(fsg_lv_sel == 8);
+    fsg_lv_drag_px = 0;
+
+    /* 5. Switch to [WB] tab, tap Kelvin pill, drag slider & 2D pad, [RESET], [SAVE] */
+    tap(580, 314);
+    assert(fsg_lv_tab == 1);
+    mock_lv_wb_calls = 0;
+    tap(FSG_LV_WB_PILL_X0 + 5 * (FSG_LV_WB_PILL_W + FSG_LV_WB_PILL_GAP) + 10, 354);
+    assert(fsg_wb.wb_mode == FSG_WB_MODE_KELVIN && mock_lv_wb_calls == 1);
+    assert(send_c5(FSG_LV_WB_K_SLD_X1, 400, 1, 0) == (int)FSGUI_KEY_EATEN);
+    assert(send_c5(FSG_LV_WB_K_SLD_X1, 400, 0, 0) == (int)FSGUI_KEY_EATEN);
+    assert(fsg_wb.kelvin == FSG_WB_K_MAX);
+    assert(send_c5(FSG_LV_WB_PAD_X1 - 8, FSG_LV_WB_PAD_Y0 + 8, 1, 0) == (int)FSGUI_KEY_EATEN);
+    assert(send_c5(FSG_LV_WB_PAD_X1 - 8, FSG_LV_WB_PAD_Y0 + 8, 0, 0) == (int)FSGUI_KEY_EATEN);
+    assert(fsg_wb.r == 9 && fsg_wb.b == 9);
+    tap(520, 428);
+    assert(fsg_lv_wb_reset_req == 1);
+    tap(640, 428);
+    assert(fsg_lv_wb_save_req == 1);
+
+    /* 6. Tap above bar dismisses it, swallows whole gesture, and grace swallows next touch */
+    mock_lv_close_calls = 0;
+    assert(send_c5(360, 120, 1, 0) == (int)FSGUI_KEY_EATEN);
+    assert(fsg_lv_open == 0 && mock_lv_close_calls == 1);
+    assert(send_c5(360, 130, 1, 0) == (int)FSGUI_KEY_EATEN);
+    assert(send_c5(360, 130, 0, 0) == (int)FSGUI_KEY_EATEN);
+    mock_ms += 100; /* inside close grace window */
+    assert(send_c5(200, 200, 1, 0) == (int)FSGUI_KEY_EATEN);
+    assert(send_c5(200, 200, 0, 0) == (int)FSGUI_KEY_EATEN);
 
     /* Global zero-leak invariant */
     assert(mock_frees == total_eaten);

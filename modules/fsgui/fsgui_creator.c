@@ -392,7 +392,6 @@ int fsgui_bake_wheel(char *msg, int cap)
     se_arena ar;
     se_look_run *run = NULL;
     uint8_t *arena = NULL, *tpl = NULL;
-    uint32_t tsz = 0;
     uint8_t *blob = NULL;
     struct { uint8_t *px; int row; } ctx;
     const char *name;
@@ -427,27 +426,7 @@ int fsgui_bake_wheel(char *msg, int cap)
      * the engine; any film blob on the card has the same bytes there */
     tpl = (uint8_t *)fio_malloc(FSGUI_FULL_MAX);
     if (!tpl) BLOB_FAIL("no heap for template");
-    /* Fallbacks, because the user may have deleted the film we first picked
-     * (review F11); last resort is the PROP snapshot the module already holds. */
-    {
-        static const char *const tpl_paths[] = {
-            "ML/FILM/KCHROME64.BIN", "ML/FILM/ACROS100.BIN", "ML/FILM/E100.BIN"
-        };
-        int ti, got = -1;
-        for (ti = 0; ti < (int)(sizeof tpl_paths / sizeof tpl_paths[0]) && got != (int)FSGUI_FULL_MAX; ti++)
-        {
-            FILE *tf = FIO_OpenFile(tpl_paths[ti], O_RDONLY);
-            got = tf ? FIO_ReadFile(tf, tpl, (int)FSGUI_FULL_MAX) : -1;
-            if (tf) FIO_CloseFile(tf);
-        }
-        if (got != (int)FSGUI_FULL_MAX && fsg_flavor1_len >= FSGUI_FULL_MAX)
-        {
-            memcpy(tpl, fsg_flavor1_full, FSGUI_FULL_MAX);
-            got = (int)FSGUI_FULL_MAX;
-        }
-        tsz = (uint32_t)got;
-    }
-    if ((int)tsz != (int)FSGUI_FULL_MAX)
+    if (!fsgui_load_template(tpl))
     {
         fio_free(tpl);
         BLOB_FAIL("no usable template on card");
