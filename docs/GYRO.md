@@ -24,12 +24,15 @@ Verified on the camera:
 - [V] Open Gate 25p 8-bit (`MVI_7799`): recorded together with `ogate`, 267 frames, 109,551 gyro samples
   every 125 us, none lost, no crash.
 - [V] Open Gate 25p 10-bit (`MVI_7839`): recorded with `ogate` and film simulation, 378 frames.
+- [V] Aligned files written by the camera itself (2026-12-27, H.264 25p, 1/40 and 1/60 s): 2 Open Gate and 4 4K clips,
+  0 ±0.5 ms from the movement in the picture, no drift over 67 s.
 
 Verified on a computer: the module code, run on the logs of `MVI_7839`, writes an aligned file. In
 Gyroflow's own core that file takes the shake from 5.54 px to 0.52 px (picture scaled to 960x640). The RAW
 file made it worse (8.62 px).
 
-Not verified: an aligned Open Gate file written by the camera itself.
+Not verified: other frame rates and shutter speeds. 4 other 4K 25p clips of that evening got no gyro file; the reason is
+not known.
 
 ## How to record
 
