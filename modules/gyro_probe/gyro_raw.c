@@ -290,7 +290,11 @@ static int write_file(int i, char *out, int size)
 int gyro_raw_finish(const char *path, char *out, int size)
 {
     int len = 0;
-    if (!rl) return 0;
+    if (!rl)
+    {
+        result[0] = 0;      /* this clip had no log: don't show the text of the one before */
+        return 0;
+    }
     gyro_raw_stop();
 
     if (path && path[0] && rl->first >= 0)
