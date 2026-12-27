@@ -1,23 +1,23 @@
-/* fsg_xmp.c - read a Lightroom / Camera Raw .xmp and make a 17^3 cube of it.
+/* look_xmp.c - read a Lightroom / Camera Raw .xmp and make a 17^3 cube of it.
  *
  * Two kinds of file come under that name:
  *
  *   a preset    slider values. Adobe does not publish what a slider does, so the
- *               tables in fsg_lr_data.h follow measured Camera Raw renders. Shadows
+ *               tables in look_lr_data.h follow measured Camera Raw renders. Shadows
  *               and Highlights look at the whole photo in Lightroom and can only be
  *               an average here.
  *   a profile   a colour table (dng_rgb_table or the older dng_look_table of Adobe's
  *               DNG SDK), packed with zlib and written in base 85. It is used as it is.
  *
  * What depends on the place in the picture (Clarity, grain, masks) cannot go into
- * a colour table; fsg_xmp_t.skipped says what was left out.
+ * a colour table; look_xmp_t.skipped says what was left out.
  *
  * All colour work is done in linear ProPhoto RGB, as in Camera Raw.
  */
-#include "fsg_import.h"
-#include "fsg_lr_data.h"
+#include "look_read.h"
+#include "look_lr_data.h"
 
-#ifdef FSG_HOST_TEST
+#ifdef LOOK_HOST_TEST
 #include <stdlib.h>
 #else
 #include <dryos.h>
@@ -25,7 +25,7 @@
 #include <stddef.h>
 #include <string.h>
 
-#define N FSG_IMP_N
+#define N LOOK_N
 #define ARRAY_N(a) ((int)(sizeof (a) / sizeof (a)[0]))
 #define TABLE_MAX 64                /* Camera Raw itself passes over larger ones */
 
@@ -126,7 +126,7 @@ static float text_num(const char *p)
 /* A value of Adobe's base 85, taken straight from the file. */
 typedef struct
 {
-    fsg_src_t *src;
+    look_src_t *src;
     int  end;               /* the quote or '<' that ends the text, 0 = seen */
     int  n, have;           /* bytes left of the current group */
     uint8_t b[4];
@@ -148,12 +148,12 @@ static int b85_digit(int c)
 }
 
 /* A character of the text, with &apos; &#39; and the like turned back. */
-static int xml_char(fsg_src_t *s, int c)
+static int xml_char(look_src_t *s, int c)
 {
     char e[8];
     int i = 0;
     if (c != '&') return c;
-    while ((c = fsg_src_get(s)) >= 0 && c != ';' && i < 7) e[i++] = (char)c;
+    while ((c = look_src_get(s)) >= 0 && c != ';' && i < 7) e[i++] = (char)c;
     e[i] = 0;
     if (!strcmp(e, "apos") || !strcmp(e, "#39") || !strcmp(e, "#x27")) return '\'';
     if (!strcmp(e, "quot") || !strcmp(e, "#34") || !strcmp(e, "#x22")) return '"';
@@ -171,7 +171,7 @@ static int b85_byte(b85_t *z)
         int k = 0, i;
         while (k < 5 && z->end)
         {
-            int c = fsg_src_get(z->src), d;
+            int c = look_src_get(z->src), d;
             if (c < 0 || c == z->end) { z->end = 0; break; }
             d = b85_digit(xml_char(z->src, c));
             if (d < 0) continue;
@@ -258,7 +258,7 @@ static int unzip(b85_t *z, uint8_t *out, int size)
     hdr = hdr * 256 + bits(z, 8);
     if (z->fail || (hdr & 0x0F00) != 0x0800 || hdr % 31 || (hdr & 0x20)) return -1;
     w = malloc(sizeof *w);
-    if (!w) return FSG_IMP_E_MEM;
+    if (!w) return LOOK_E_MEM;
 
     do
     {
@@ -358,7 +358,7 @@ static float stored_amount(const uint8_t *p)
 }
 
 /* Check an unpacked record and give it to `set`. Returns 0 if it is not good. */
-static int take_table(fsg_xmp_set_t *set, uint8_t *t, uint32_t size)
+static int take_table(look_xmp_set_t *set, uint8_t *t, uint32_t size)
 {
     uint32_t type = le32(t), version = le32(t + 4), d[3], n;
     int i;
@@ -401,11 +401,11 @@ static int take_table(fsg_xmp_set_t *set, uint8_t *t, uint32_t size)
 }
 
 /* Read a crs:Table_ value up to its end and keep it in `set`. */
-static int read_table(fsg_src_t *src, int end, fsg_xmp_set_t *set, int keep)
+static int read_table(look_src_t *src, int end, look_xmp_set_t *set, int keep)
 {
     b85_t z;
     uint8_t head[4], *t;
-    int i, c, rc = FSG_IMP_OK;
+    int i, c, rc = LOOK_OK;
     uint32_t size;
 
     memset(&z, 0, sizeof z);
@@ -414,24 +414,24 @@ static int read_table(fsg_src_t *src, int end, fsg_xmp_set_t *set, int keep)
     for (i = 0; i < 4; i++)
     {
         c = b85_byte(&z);
-        if (c < 0) return FSG_IMP_E_TABLE;
+        if (c < 0) return LOOK_E_TABLE;
         head[i] = (uint8_t)c;
     }
     size = le32(head);
     if (keep && size > 16u + 6u * TABLE_MAX * TABLE_MAX * TABLE_MAX + 32u)
-        rc = FSG_IMP_E_BIG;
+        rc = LOOK_E_BIG;
     else if (keep && size < 36u)
-        rc = FSG_IMP_E_TABLE;
+        rc = LOOK_E_TABLE;
     else if (keep)
     {
         t = malloc(size);
-        if (!t) return FSG_IMP_E_MEM;
+        if (!t) return LOOK_E_MEM;
         i = unzip(&z, t, (int)size);
         if (i > 0) rc = i;
-        else if (i < 0 || !take_table(set, t, size)) rc = FSG_IMP_E_TABLE;
-        if (rc != FSG_IMP_OK) free(t);
+        else if (i < 0 || !take_table(set, t, size)) rc = LOOK_E_TABLE;
+        if (rc != LOOK_OK) free(t);
     }
-    while (z.end) if ((c = fsg_src_get(src)) < 0 || c == z.end) z.end = 0;
+    while (z.end) if ((c = look_src_get(src)) < 0 || c == z.end) z.end = 0;
     return rc;
 }
 
@@ -441,7 +441,7 @@ enum { K_PCT, K_ONE, K_HUE, K_SPLIT };   /* /100, as is, /360, /100 without `use
 
 typedef struct { const char *name; uint16_t off; uint8_t kind; } field_t;
 
-#define F(m) (uint16_t)offsetof(fsg_xmp_set_t, m)
+#define F(m) (uint16_t)offsetof(look_xmp_set_t, m)
 static const field_t fields[] = {
     { "Exposure2012", F(exposure), K_ONE },
     { "Contrast2012", F(contrast), K_PCT },
@@ -490,11 +490,11 @@ static const char *const band_names[8] = {
     "Red", "Orange", "Yellow", "Green", "Aqua", "Blue", "Purple", "Magenta"
 };
 static const struct { const char *name; int bit; } skips[] = {
-    { "Clarity2012", FSG_XMP_NO_DETAIL }, { "Texture", FSG_XMP_NO_DETAIL },
-    { "Dehaze", FSG_XMP_NO_DETAIL },      { "GrainAmount", FSG_XMP_NO_GRAIN },
-    { "PostCropVignetteAmount", FSG_XMP_NO_VIGNETTE },
-    { "Clarity", FSG_XMP_NO_DETAIL },     { "ShadowTint", FSG_XMP_NO_TINT },
-    { "IncrementalTemperature", FSG_XMP_NO_TINT }, { "IncrementalTint", FSG_XMP_NO_TINT },
+    { "Clarity2012", LOOK_XMP_NO_DETAIL }, { "Texture", LOOK_XMP_NO_DETAIL },
+    { "Dehaze", LOOK_XMP_NO_DETAIL },      { "GrainAmount", LOOK_XMP_NO_GRAIN },
+    { "PostCropVignetteAmount", LOOK_XMP_NO_VIGNETTE },
+    { "Clarity", LOOK_XMP_NO_DETAIL },     { "ShadowTint", LOOK_XMP_NO_TINT },
+    { "IncrementalTemperature", LOOK_XMP_NO_TINT }, { "IncrementalTint", LOOK_XMP_NO_TINT },
 };
 /* The tone sliders of Lightroom 3 and older, and where they stood at first. */
 enum { OLD_EXPOSURE, OLD_BRIGHTNESS, OLD_CONTRAST, OLD_BLACKS, OLD_FILL, OLD_RECOVERY, OLD_N };
@@ -510,7 +510,7 @@ static const char *const local_tags[] = {
 /* What the reader is inside of. */
 typedef struct
 {
-    fsg_xmp_t *x;
+    look_xmp_t *x;
     int look;                   /* depth of crs:Look, 0 = outside */
     int local;                  /* depth of a mask list, 0 = outside */
     int curve_depth, curve;     /* depth and number of a ToneCurve list */
@@ -549,11 +549,11 @@ static int curve_index(const char *n, int *is_new)
     return -1;
 }
 
-static void curve_point(fsg_xmp_curve_t *c, const char *v)
+static void curve_point(look_xmp_curve_t *c, const char *v)
 {
     float a = text_num(v), b;
     const char *q = strchr(v, ',');
-    if (!q || c->n >= FSG_XMP_CURVE_PTS) return;
+    if (!q || c->n >= LOOK_XMP_CURVE_PTS) return;
     b = text_num(q + 1);
     if (a < 0.0f) a = 0.0f;
     if (a > 255.0f) a = 255.0f;
@@ -568,7 +568,7 @@ static void curve_point(fsg_xmp_curve_t *c, const char *v)
 static void setting(ctx_t *k, const char *full, const char *v)
 {
     const char *n = local_name(full);
-    fsg_xmp_set_t *s = &k->x->set[k->look ? 1 : 0];
+    look_xmp_set_t *s = &k->x->set[k->look ? 1 : 0];
     int i, j;
 
     if (k->local) return;
@@ -596,7 +596,7 @@ static void setting(ctx_t *k, const char *full, const char *v)
     {
         /* "Daylight" and the like come with their Kelvin number too. */
         if (!strcmp(n, "WhiteBalance")) { k->custom_wb = strcmp(v, "As Shot") && strcmp(v, "Auto"); return; }
-        if (!strcmp(n, "AutoTone")) { if (is_true(v)) k->x->skipped |= FSG_XMP_NO_AUTO; return; }
+        if (!strcmp(n, "AutoTone")) { if (is_true(v)) k->x->skipped |= LOOK_XMP_NO_AUTO; return; }
         if (!strcmp(n, "PresetType")) { k->is_look = !strcmp(v, "Look"); return; }
         if (!strcmp(n, "ProcessVersion")) { k->process = text_num(v); return; }
         for (i = 0; i < OLD_N; i++)
@@ -644,10 +644,10 @@ static void setting(ctx_t *k, const char *full, const char *v)
 static int is_space(int c) { return c == ' ' || c == '\t' || c == '\n' || c == '\r'; }
 
 /* Read text up to `end`, keep the first n - 1 characters. */
-static int read_text(fsg_src_t *s, int end, char *b, int n)
+static int read_text(look_src_t *s, int end, char *b, int n)
 {
     int c, i = 0;
-    while ((c = fsg_src_get(s)) >= 0 && c != end)
+    while ((c = look_src_get(s)) >= 0 && c != end)
     {
         c = xml_char(s, c);
         if (i < n - 1) b[i++] = (char)c;
@@ -658,7 +658,7 @@ static int read_text(fsg_src_t *s, int end, char *b, int n)
 
 /* Lightroom 5 wrote these when a photo of process version 2003 or 2010 was brought
  * to 2012; the rules are RAWmakase's, from catalogs updated that way. */
-static void old_tone(fsg_xmp_set_t *s, const float *o)
+static void old_tone(look_xmp_set_t *s, const float *o)
 {
     float fill = o[OLD_FILL], b = o[OLD_BLACKS];
     float ev = 0.02f * (fill < 25.0f ? fill : 25.0f)
@@ -676,17 +676,17 @@ static void old_tone(fsg_xmp_set_t *s, const float *o)
 
 /* "Medium Contrast" was the point curve every raw photo had from the start then, so
  * it is part of the picture the camera makes already. */
-static int medium_contrast(const fsg_xmp_curve_t *c)
+static int medium_contrast(const look_xmp_curve_t *c)
 {
     static const uint8_t x[6] = { 0, 32, 64, 128, 192, 255 }, y[6] = { 0, 22, 56, 128, 196, 255 };
     return c->n == 6 && !memcmp(c->x, x, 6) && !memcmp(c->y, y, 6);
 }
 
-int fsg_xmp_read(fsg_src_t *src, fsg_xmp_t *x)
+int look_xmp_read(look_src_t *src, look_xmp_t *x)
 {
     ctx_t k;
     struct { char name[64], attr[64], val[200], open[64]; } *w;
-    int c, i, rc = FSG_IMP_OK, seen = 0;
+    int c, i, rc = LOOK_OK, seen = 0;
 
     memset(x, 0, sizeof *x);
     x->pivot = 0.46f;           /* Camera Raw picks 0.41 to 0.51 by the photo */
@@ -704,11 +704,11 @@ int fsg_xmp_read(fsg_src_t *src, fsg_xmp_t *x)
     k.has_amount = 1;
     for (i = 0; i < OLD_N; i++) k.old[i] = olds[i].start;
     w = malloc(sizeof *w);
-    if (!w) return FSG_IMP_E_MEM;
+    if (!w) return LOOK_E_MEM;
     w->open[0] = 0;
 
-    c = fsg_src_get(src);
-    while (c >= 0 && rc == FSG_IMP_OK)
+    c = look_src_get(src);
+    while (c >= 0 && rc == LOOK_OK)
     {
         int closing = 0, empty = 0;
         if (c != '<')                           /* text of an element */
@@ -716,7 +716,7 @@ int fsg_xmp_read(fsg_src_t *src, fsg_xmp_t *x)
             if (w->open[0] && !is_space(c))
             {
                 i = 0;
-                for (; c >= 0 && c != '<'; c = fsg_src_get(src))
+                for (; c >= 0 && c != '<'; c = look_src_get(src))
                 {
                     int v = xml_char(src, c);
                     if (i < (int)sizeof w->val - 1) w->val[i++] = (char)v;
@@ -725,44 +725,44 @@ int fsg_xmp_read(fsg_src_t *src, fsg_xmp_t *x)
                 if (k.curve_depth && !k.local && !strcmp(w->open, "rdf:li"))
                     curve_point(&x->set[k.look ? 1 : 0].curve[k.curve], w->val);
                 else if (k.points && !k.local && w->val[0] != '-')      /* -1 = none chosen */
-                    x->skipped |= FSG_XMP_NO_POINT;
+                    x->skipped |= LOOK_XMP_NO_POINT;
                 else if (!strncmp(w->open, "crs:", 4))
                     setting(&k, w->open, w->val);
                 w->open[0] = 0;
             }
-            else c = fsg_src_get(src);
+            else c = look_src_get(src);
             continue;
         }
 
-        c = fsg_src_get(src);
+        c = look_src_get(src);
         w->open[0] = 0;
         if (c == '?' || c == '!')               /* <?xpacket ..?>, <!-- .. --> */
         {
             int dash = 0, comment = 0;
-            c = fsg_src_get(src);
+            c = look_src_get(src);
             if (c == '-') comment = 1;
-            for (; c >= 0; c = fsg_src_get(src))
+            for (; c >= 0; c = look_src_get(src))
             {
                 if (c == '>' && (!comment || dash >= 2)) break;
                 dash = (c == '-') ? dash + 1 : 0;
             }
-            c = fsg_src_get(src);
+            c = look_src_get(src);
             continue;
         }
-        if (c == '/') { closing = 1; c = fsg_src_get(src); }
-        for (i = 0; c >= 0 && !is_space(c) && c != '>' && c != '/'; c = fsg_src_get(src))
+        if (c == '/') { closing = 1; c = look_src_get(src); }
+        for (i = 0; c >= 0 && !is_space(c) && c != '>' && c != '/'; c = look_src_get(src))
             if (i < (int)sizeof w->name - 1) w->name[i++] = (char)c;
         w->name[i] = 0;
 
         if (closing)
         {
-            while (c >= 0 && c != '>') c = fsg_src_get(src);
+            while (c >= 0 && c != '>') c = look_src_get(src);
             if (k.look == k.depth) k.look = 0;
             if (k.local == k.depth) k.local = 0;
             if (k.curve_depth == k.depth) k.curve_depth = 0;
             if (k.points == k.depth) k.points = 0;
             if (k.depth > 0) k.depth--;
-            c = fsg_src_get(src);
+            c = look_src_get(src);
             continue;
         }
 
@@ -789,18 +789,18 @@ int fsg_xmp_read(fsg_src_t *src, fsg_xmp_t *x)
             }
         }
 
-        while (c >= 0 && rc == FSG_IMP_OK)      /* attributes */
+        while (c >= 0 && rc == LOOK_OK)      /* attributes */
         {
-            while (is_space(c)) c = fsg_src_get(src);
-            if (c == '/') { empty = 1; c = fsg_src_get(src); continue; }
+            while (is_space(c)) c = look_src_get(src);
+            if (c == '/') { empty = 1; c = look_src_get(src); continue; }
             if (c == '>' || c < 0) break;
-            for (i = 0; c >= 0 && c != '=' && c != '>' && !is_space(c); c = fsg_src_get(src))
+            for (i = 0; c >= 0 && c != '=' && c != '>' && !is_space(c); c = look_src_get(src))
                 if (i < (int)sizeof w->attr - 1) w->attr[i++] = (char)c;
             w->attr[i] = 0;
-            while (is_space(c)) c = fsg_src_get(src);
-            if (c != '=') { if (c == '>') break; rc = FSG_IMP_E_FORMAT; break; }
-            do c = fsg_src_get(src); while (is_space(c));
-            if (c != '"' && c != '\'') { rc = FSG_IMP_E_FORMAT; break; }
+            while (is_space(c)) c = look_src_get(src);
+            if (c != '=') { if (c == '>') break; rc = LOOK_E_FORMAT; break; }
+            do c = look_src_get(src); while (is_space(c));
+            if (c != '"' && c != '\'') { rc = LOOK_E_FORMAT; break; }
             if (!strncmp(w->attr, "crs:Table_", 10))
             {
                 rc = read_table(src, c, &x->set[k.look ? 1 : 0], !k.local);
@@ -808,15 +808,15 @@ int fsg_xmp_read(fsg_src_t *src, fsg_xmp_t *x)
             }
             else
             {
-                if (read_text(src, c, w->val, (int)sizeof w->val) < 0) { rc = FSG_IMP_E_SHORT; break; }
+                if (read_text(src, c, w->val, (int)sizeof w->val) < 0) { rc = LOOK_E_SHORT; break; }
                 if (!strncmp(w->attr, "crs:", 4)) { setting(&k, w->attr, w->val); seen = 1; }
                 else if (!strncmp(w->attr, "xmlns:crs", 9)) seen = 1;
             }
-            c = fsg_src_get(src);
+            c = look_src_get(src);
         }
-        if (rc != FSG_IMP_OK) break;
-        if (c < 0) { rc = FSG_IMP_E_SHORT; break; }
-        if (k.local && k.local == k.depth && !empty) x->skipped |= FSG_XMP_NO_LOCAL;
+        if (rc != LOOK_OK) break;
+        if (c < 0) { rc = LOOK_E_SHORT; break; }
+        if (k.local && k.local == k.depth && !empty) x->skipped |= LOOK_XMP_NO_LOCAL;
         if (empty)
         {
             if (k.look == k.depth) k.look = 0;
@@ -830,27 +830,27 @@ int fsg_xmp_read(fsg_src_t *src, fsg_xmp_t *x)
             rc = read_table(src, '<', &x->set[k.look ? 1 : 0], !k.local);
             seen = 1;
             /* the '<' of the closing tag is gone; read the rest of that tag */
-            while ((c = fsg_src_get(src)) >= 0 && c != '>') { }
+            while ((c = look_src_get(src)) >= 0 && c != '>') { }
             k.depth--;
         }
         else
             memcpy(w->open, w->name, sizeof w->open);
-        if (c >= 0) c = fsg_src_get(src);
+        if (c >= 0) c = look_src_get(src);
     }
     free(w);
 
-    if (rc == FSG_IMP_OK && !seen) rc = FSG_IMP_E_FORMAT;
-    if (rc == FSG_IMP_OK && k.depth > 0) rc = FSG_IMP_E_SHORT;
-    if (rc == FSG_IMP_OK)
+    if (rc == LOOK_OK && !seen) rc = LOOK_E_FORMAT;
+    if (rc == LOOK_OK && k.depth > 0) rc = LOOK_E_SHORT;
+    if (rc == LOOK_OK)
     {
-        fsg_xmp_set_t *a = &x->set[0], *b = &x->set[1];
+        look_xmp_set_t *a = &x->set[0], *b = &x->set[1];
         int old = k.process > 0.0f ? k.process < 6.7f : k.old_tone && !k.new_tone;
 
         if (old) old_tone(a, k.old);
         for (i = 0; i < 8; i++)
         {
-            fsg_xmp_set_t *s = &x->set[i >> 2];
-            fsg_xmp_curve_t *c = &s->curve[i & 3];
+            look_xmp_set_t *s = &x->set[i >> 2];
+            look_xmp_curve_t *c = &s->curve[i & 3];
             int p;
             if (k.old_curves & (1 << i))        /* 6.7 and later look at the new curve only */
                 if ((k.process >= 6.7f) || medium_contrast(c)) c->n = 0;
@@ -860,7 +860,7 @@ int fsg_xmp_read(fsg_src_t *src, fsg_xmp_t *x)
 
         if (!k.custom_wb || x->temperature < 2000.0f) x->temperature = 0.0f;
         if (!k.custom_wb) x->tint = 0.0f;
-        if (x->tint != 0.0f) x->skipped |= FSG_XMP_NO_TINT;
+        if (x->tint != 0.0f) x->skipped |= LOOK_XMP_NO_TINT;
 
         /* Adobe's own profiles are the starting point of a normal picture, which is
          * the camera's job here. Any other look is part of the preset. */
@@ -883,13 +883,13 @@ int fsg_xmp_read(fsg_src_t *src, fsg_xmp_t *x)
             x->look_amount = 1.0f;
         }
         if (!a->used && !b->used)
-            rc = x->look_missing ? FSG_IMP_E_PROFILE : FSG_IMP_E_EMPTY;
+            rc = x->look_missing ? LOOK_E_PROFILE : LOOK_E_EMPTY;
     }
-    if (rc != FSG_IMP_OK) fsg_xmp_free(x);
+    if (rc != LOOK_OK) look_xmp_free(x);
     return rc;
 }
 
-void fsg_xmp_free(fsg_xmp_t *x)
+void look_xmp_free(look_xmp_t *x)
 {
     int i;
     for (i = 0; i < 2; i++)
@@ -935,8 +935,8 @@ static const float luma[3] = { 0.2880402f, 0.7118741f, 0.0000857f };
 /* What a preset does, worked out once. */
 typedef struct
 {
-    fsg_xmp_set_t sum;          /* the preset, with the sliders of its look added */
-    fsg_xmp_set_t look;         /* the look at its amount, for what comes after the preset's */
+    look_xmp_set_t sum;          /* the preset, with the sliders of its look added */
+    look_xmp_set_t look;         /* the look at its amount, for what comes after the preset's */
     float flat[TONE_N];         /* sRGB-coded in and out, like the next ones */
     float scene[TONE_N];        /* Exposure to Shadows */
     float tone[TONE_N];         /* Contrast and the curves */
@@ -1009,7 +1009,7 @@ static float split_power(float at)
 
 /* Shadows and Highlights act on their side of the middle split only, Darks and
  * Lights everywhere. */
-static float parametric(const fsg_xmp_set_t *s, float v)
+static float parametric(const look_xmp_set_t *s, float v)
 {
     float m = s->split[1], t;
     if (m < 0.05f || m > 0.95f) m = 0.5f;
@@ -1033,9 +1033,9 @@ static float parametric(const fsg_xmp_set_t *s, float v)
 }
 
 /* The natural cubic spline Lightroom draws through the points. */
-static void curve_lut(const fsg_xmp_curve_t *c, float *out)
+static void curve_lut(const look_xmp_curve_t *c, float *out)
 {
-    float m[FSG_XMP_CURVE_PTS], u[FSG_XMP_CURVE_PTS];
+    float m[LOOK_XMP_CURVE_PTS], u[LOOK_XMP_CURVE_PTS];
     int n = c->n, i, k;
     m[0] = u[0] = 0.0f;
     for (i = 1; i < n - 1; i++)
@@ -1067,7 +1067,7 @@ static void curve_lut(const fsg_xmp_curve_t *c, float *out)
 }
 
 /* log2 gain and tint of colour grading for a channel value given as value^(1/2.2). */
-static float grade_lum(const fsg_xmp_set_t *s, float e)
+static float grade_lum(const look_xmp_set_t *s, float e)
 {
     float g = 0.0f;
     int r;
@@ -1090,7 +1090,7 @@ static float tint_at(const int16_t t[4][3], int c, float sat)
     return mix(i ? (float)t[i - 1][c] : 0.0f, (float)t[i][c], p - (float)i);
 }
 
-static float grade_tint(const fsg_xmp_set_t *s, int c, float e)
+static float grade_tint(const look_xmp_set_t *s, int c, float e)
 {
     float g = 1.0f, bl = clamp01(s->blending) * 2.0f, ba = (clamp01(s->balance * 0.5f + 0.5f)) * 4.0f;
     int r, i = bl >= 1.0f ? 1 : 0, j = ba >= 3.0f ? 3 : (int)ba;
@@ -1101,8 +1101,12 @@ static float grade_tint(const fsg_xmp_set_t *s, int c, float e)
         float h = s->grade_hue[r], a, p;
         int k;
         if (s->grade_sat[r] == 0.0f) continue;
-        h = (h - (float)(int)h) * 12.0f;
+        if (!(h > -1e6f && h < 1e6f)) h = 0.0f;
+        h = h - (float)(int)h;
+        if (h < 0.0f) h += 1.0f;
+        h *= 12.0f;
         k = (int)h % 12;
+        if (k < 0) k = 0;
         a = mix(tint_at(lr_tint[r][k], c, s->grade_sat[r]),
                 tint_at(lr_tint[r][(k + 1) % 12], c, s->grade_sat[r]), h - (float)(int)h);
         if (r == 3) p = at_s16(lr_prof_global, 17, e);
@@ -1134,7 +1138,7 @@ static void add_look(float *to, const float *look, int n, float a)
 
 /* A point curve, or a straight line. At an amount over 1 it is used a second time
  * for what is over. */
-static void point_curve(const fsg_xmp_curve_t *c, float a, float *out)
+static void point_curve(const look_xmp_curve_t *c, float a, float *out)
 {
     int i;
     float y;
@@ -1190,7 +1194,7 @@ static float contrast_warp(float pivot)
     return log2_((top - d1 / (d1 - d0)) / 32.0f) / log2_(pivot);
 }
 
-static void calibration(const fsg_xmp_set_t *s, float m[9])
+static void calibration(const look_xmp_set_t *s, float m[9])
 {
     int i, j, k, r;
     for (i = 0; i < 9; i++) m[i] = (i % 4) ? 0.0f : 1.0f;
@@ -1219,9 +1223,9 @@ static void calibration(const fsg_xmp_set_t *s, float m[9])
 /* The order is Camera Raw's: the look's older table and point curve belong to the profile
  * and come before Contrast; its parametric and channel curves and its split toning
  * are a second round after the preset's own; its other sliders add up with them. */
-static void make_plan(const fsg_xmp_t *x, plan_t *p)
+static void make_plan(const look_xmp_t *x, plan_t *p)
 {
-    fsg_xmp_set_t *s = &p->sum, *l = &p->look;
+    look_xmp_set_t *s = &p->sum, *l = &p->look;
     float a = x->look_amount, warp;
     int i, j, r;
 
@@ -1295,7 +1299,7 @@ static void make_plan(const fsg_xmp_t *x, plan_t *p)
     for (j = 0; j < 3; j++) for (i = 0; i < GRADE_N; i++) p->grade[j][i] = 1.0f;
     for (r = 0; r < 2; r++)
     {
-        const fsg_xmp_set_t *t = r ? l : s;
+        const look_xmp_set_t *t = r ? l : s;
         for (i = 0; i < 4 && t->grade_sat[i] == 0.0f && t->grade_lum[i] == 0.0f; i++) { }
         if (i == 4) continue;
         p->has_grade = 1;
@@ -1386,7 +1390,7 @@ static void around(float p[3], float y, float k)
 
 static float bright(const float p[3]) { return p[0] * luma[0] + p[1] * luma[1] + p[2] * luma[2]; }
 
-/* The numbers below are fitted to the same Camera Raw renders as fsg_lr_data.h. */
+/* The numbers below are fitted to the same Camera Raw renders as look_lr_data.h. */
 static void vibrance(float p[3], float vib)
 {
     static const float up[8] = { 0.757f, 0.772f, 1.298f, 1.267f, 1.172f, 1.228f, 1.303f, 0.940f };
@@ -1401,7 +1405,7 @@ static void vibrance(float p[3], float vib)
 
 /* A look table of Adobe's DNG SDK: hue shift in degrees, scales of saturation and
  * value, over hue (a ring), saturation and value. */
-static void apply_hue_table(const fsg_xmp_set_t *s, float amount, float p[3])
+static void apply_hue_table(const look_xmp_set_t *s, float amount, float p[3])
 {
     const int *d = s->hue_dims;
     hsv_t c = to_hsv(p);
@@ -1424,18 +1428,31 @@ static void apply_hue_table(const fsg_xmp_set_t *s, float amount, float p[3])
         if (f <= 0.0f) continue;
         q = s->hue_table + 20 + 12 * ((v * d[0] + h % d[0]) * d[1] + sa);
         memcpy(e, q, sizeof e);
-        for (n = 0; n < 3; n++) o[n] += f * e[n];
+        for (n = 0; n < 3; n++)
+        {
+            uint32_t u;
+            memcpy(&u, &e[n], 4);
+            if ((u & 0x7F800000u) == 0x7F800000u)
+                e[n] = (n == 0) ? 0.0f : 1.0f;
+            o[n] += f * e[n];
+        }
     }
-    c.h += o[0] * amount;
-    while (c.h < 0.0f) c.h += 360.0f;
-    while (c.h >= 360.0f) c.h -= 360.0f;
+    {
+        float dh = o[0] * amount;
+        if (!(dh >= -720.0f && dh <= 720.0f))
+            dh = (dh > 720.0f) ? 720.0f : (dh < -720.0f) ? -720.0f : 0.0f;
+        c.h += dh;
+        for (n = 0; n < 4 && c.h < 0.0f; n++) c.h += 360.0f;
+        for (n = 0; n < 4 && c.h >= 360.0f; n++) c.h -= 360.0f;
+        if (!(c.h >= 0.0f && c.h < 360.0f)) c.h = 0.0f;
+    }
     c.s = clamp01(c.s * (1.0f + (o[1] - 1.0f) * amount));
     c.v = clamp01(c.v * (1.0f + (o[2] - 1.0f) * amount));
     if (srgb) c.v = dec(c.v);
     from_hsv(c, p);
 }
 
-static void mixer(const fsg_xmp_set_t *s, float p[3])
+static void mixer(const look_xmp_set_t *s, float p[3])
 {
     hsv_t c = to_hsv(p);
     float w, dh, ds, dl, v = c.v, sa = c.s, ch, h;
@@ -1469,7 +1486,7 @@ static void mixer(const fsg_xmp_set_t *s, float p[3])
     from_hsv(c, p);
 }
 
-static void to_gray(const fsg_xmp_set_t *s, float p[3])
+static void to_gray(const look_xmp_set_t *s, float p[3])
 {
     hsv_t c = to_hsv(p);
     float w, m, s2 = c.s * c.s, s10 = s2 * s2 * s2 * s2 * s2, y;
@@ -1509,14 +1526,14 @@ static float table_ungamma(int g, float v)
 }
 
 /* One stored value: the difference from "no change", modulo 65536. */
-static float table_at(const fsg_xmp_set_t *s, int index, int c, int axis)
+static float table_at(const look_xmp_set_t *s, int index, int c, int axis)
 {
     const uint8_t *q = s->table + 16 + (index * 3 + c) * 2;
     uint32_t same = ((uint32_t)axis * 0xFFFFu + ((uint32_t)s->divs >> 1)) / (uint32_t)(s->divs - 1);
     return (float)(uint16_t)((uint32_t)(q[0] | (q[1] << 8)) + same) * (1.0f / 65535.0f);
 }
 
-static void apply_table(const fsg_xmp_set_t *s, float amount, float p[3])
+static void apply_table(const look_xmp_set_t *s, float amount, float p[3])
 {
     float t[3], f[3], o[3];
     int i[3], c, k, d = s->divs;
@@ -1563,9 +1580,9 @@ static void apply_table(const fsg_xmp_set_t *s, float amount, float p[3])
 }
 
 /* One colour, linear ProPhoto RGB in and out. */
-static void apply(const fsg_xmp_t *x, const plan_t *q, float p[3])
+static void apply(const look_xmp_t *x, const plan_t *q, float p[3])
 {
-    const fsg_xmp_set_t *s = &q->sum;
+    const look_xmp_set_t *s = &q->sum;
     int c;
     if (x->linear_profile) tone_rgb(q->flat, p);
     if (q->has_cal)
@@ -1593,11 +1610,11 @@ static void apply(const fsg_xmp_t *x, const plan_t *q, float p[3])
             p[c] = clamp01(p[c] * at_f(q->grade[c], GRADE_N, pow_(p[c], 1.0f / 2.2f)));
 }
 
-int fsg_xmp_bake(const fsg_xmp_t *x, uint8_t *out, void (*yield)(void))
+int look_xmp_bake(const look_xmp_t *x, uint8_t *out, void (*yield)(void))
 {
     plan_t *q = malloc(sizeof *q);
     int r, g, b, c;
-    if (!q) return FSG_IMP_E_MEM;
+    if (!q) return LOOK_E_MEM;
     make_plan(x, q);
     for (b = 0; b < N; b++)
     {
@@ -1616,5 +1633,5 @@ int fsg_xmp_bake(const fsg_xmp_t *x, uint8_t *out, void (*yield)(void))
         if (yield) yield();
     }
     free(q);
-    return FSG_IMP_OK;
+    return LOOK_OK;
 }

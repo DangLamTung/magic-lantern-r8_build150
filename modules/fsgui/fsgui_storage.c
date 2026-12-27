@@ -8,11 +8,6 @@ static int fsgui_rec_path(int idx, char *path, int cap)
     char stem[64];
     size_t n;
 
-    if (fsgui_is_import(fsg_paths[idx]))
-    {
-        fsgui_import_path(fsg_paths[idx], "REC", path, cap);
-        return 1;
-    }
     base = base ? base + 1 : fsg_paths[idx];
     n = strlen(base);
     if (n < 5) return 0;
@@ -86,7 +81,7 @@ int fsg_wb_mode_from_canon(int canon_mode)
     case 3:  return FSG_WB_MODE_TUNGSTEN;
     case 4:  return FSG_WB_MODE_FLUOR;
     case 9:  return FSG_WB_MODE_KELVIN;
-    default: return (canon_mode < 0) ? FSG_WB_MODE_KEEP : FSG_WB_MODE_AWB;
+    default: return FSG_WB_MODE_KEEP;   /* custom WB etc.: leave it alone */
     }
 }
 
@@ -135,9 +130,6 @@ static void fsgui_load_rec(int idx)
     fsg_recs[idx].wb_k = 0;
     fsg_recs[idx].aspect = -1;
     fsg_recs[idx].group = -1;
-    fsg_recs[idx].skip = 0;
-    fsg_recs[idx].src = 0;
-    fsg_recs[idx].src_now = 0;
     fsg_recs[idx].name[0] = '\0';
     fsg_recs[idx].brand[0] = '\0';
 
@@ -188,10 +180,6 @@ static void fsgui_load_rec(int idx)
                 if (g >= 0 && g < FSG_GRP_COUNT)
                     fsg_recs[idx].group = g;
             }
-            else if (fsg_starts_ci(k, "SKIP="))
-                fsg_recs[idx].skip = fsg_rec_atoi(v);
-            else if (fsg_starts_ci(k, "SRC="))
-                fsg_recs[idx].src = (uint32_t)fsg_rec_atoi(v);
             fsg_rec_trim(fsg_recs[idx].name);
             fsg_rec_trim(fsg_recs[idx].brand);
         }
@@ -240,60 +228,15 @@ static void fsgui_sort_films(int count)
     }
 }
 
-/* A .cube or .xmp: the recipe counts only if it was made of this very file. */
-static void fsgui_load_import_rec(int idx, const struct file_info *fi)
+void fsgui_scan_films(void)
 {
-    fsg_rec_t *r = &fsg_recs[idx];
+    int count = 0;
+    struct fio_file *file = alloc_fio_file();
+    struct fio_dirent *dirent;
 
-    fsgui_load_rec(idx);
-    if (!r->valid || r->src != fsgui_import_id(fi))
-    {
-        r->skip = r->wb_ba = r->wb_gm = r->wb_k = 0;
-        r->wb_mode = FSG_WB_MODE_KEEP;
-        r->aspect = -1;
-        r->src = 0;
-    }
-    r->src_now = fsgui_import_id(fi);
-    r->valid = 1;
-    r->name[0] = '\0';                          /* always the file's name */
-    r->group = FSG_GRP_LOOK;
-    snprintf(r->brand, sizeof(r->brand), "%s", fsgui_is_import(fi->name) == 1 ? "CUBE LUT" : "LIGHTROOM");
-}
-
-/* The shelf knows the active film by its name, so no two may look the same: a long
- * preset name keeps its end, and "Portra.cube" beside "Portra.xmp" says what it is. */
-static void fsgui_import_name(int idx, const char *file)
-{
-    char *n = fsg_names[idx];
-    const int cap = (int)sizeof(fsg_names[idx]) - 1;
-    int len = (int)(strrchr(file, '.') - file), i;
-
-    if (len <= cap) snprintf(n, (size_t)len + 1, "%s", file);
-    else
-    {
-        int tail = cap / 2 - 1, head = cap - tail - 2;
-        memcpy(n, file, (size_t)head);
-        memcpy(n + head, "..", 2);
-        memcpy(n + head + 2, file + len - tail, (size_t)tail);
-        n[cap] = '\0';
-    }
-    for (i = 0; i < idx; i++)
-    {
-        const char *kind = fsgui_is_import(file) == 1 ? " (cube)" : " (xmp)";
-        int k = (int)strlen(kind);
-        if (strcmp(fsg_names[i], n)) continue;
-        len = (int)strlen(n);
-        if (len > cap - k) len = cap - k;
-        snprintf(n + len, (size_t)k + 1, "%s", kind);
-        break;
-    }
-}
-
-/* Add the films (imports = 0) or the .cube and .xmp files (1) of ML/FILM/. */
-static int fsgui_scan_dir(struct fio_file *file, int count, int imports)
-{
-    struct fio_dirent *dirent = FIO_FindFirstEx(FSGUI_FILM_DIR, file);
-    if (!IS_ERROR(dirent))
+    fsg_real_files = 0;
+    dirent = file ? FIO_FindFirstEx(FSGUI_FILM_DIR, file) : NULL;
+    if (dirent && !IS_ERROR(dirent))
     {
         do
         {
@@ -302,7 +245,7 @@ static int fsgui_scan_dir(struct fio_file *file, int count, int imports)
                 continue;
             if (fi.mode & ATTR_DIRECTORY)
                 continue;
-            if (imports ? !fsgui_is_import(fi.name) : !r8_has_ext_ci(fi.name, ".BIN"))
+            if (!r8_has_ext_ci(fi.name, ".BIN"))
                 continue;
             if (strlen(fi.name) + sizeof(FSGUI_FILM_DIR) > sizeof(fsg_paths[0]))
                 continue;
@@ -313,11 +256,8 @@ static int fsgui_scan_dir(struct fio_file *file, int count, int imports)
                      "%s%s", FSGUI_FILM_DIR, fi.name);
 
             /* Display name: prefer .REC NAME=, else strip .BIN extension */
-            if (imports) fsgui_load_import_rec(count, &fi);
-            else fsgui_load_rec(count);
-            if (imports)
-                fsgui_import_name(count, fi.name);
-            else if (fsg_recs[count].valid && fsg_recs[count].name[0])
+            fsgui_load_rec(count);
+            if (fsg_recs[count].valid && fsg_recs[count].name[0])
             {
                 snprintf(fsg_names[count], sizeof(fsg_names[count]),
                          "%s", fsg_recs[count].name);
@@ -338,21 +278,7 @@ static int fsgui_scan_dir(struct fio_file *file, int count, int imports)
         while (FIO_FindNextEx(dirent, file) == 0);
         FIO_FindClose(dirent);
     }
-    return count;
-}
-
-void fsgui_scan_films(void)
-{
-    int count = 0;
-    struct fio_file *file = alloc_fio_file();
-
-    fsg_real_files = 0;
-    if (file)
-    {
-        count = fsgui_scan_dir(file, 0, 0);
-        count = fsgui_scan_dir(file, count, 1);
-        free(file);
-    }
+    if (file) free(file);
 
     if (count > 0)
     {
@@ -513,14 +439,6 @@ void fsgui_update_stock_meta(void)
     }
 
     fsg_shelf.stock.desc = 0;
-    if (fsgui_is_import(fsg_paths[idx]))
-    {
-        static char note[96];
-        if (!fsg_recs[idx].src)
-            fsg_shelf.stock.desc = "SET makes a film of this file. It takes a few seconds, once.";
-        else if (fsgui_import_note(idx, note, sizeof(note)))
-            fsg_shelf.stock.desc = note;
-    }
 
     fsg_film_t fm = { pal_brand, iso, kelvin, 0, 0, mono };
     fsg_stock_palette(&fm, fsg_shelf.stock.palette);
@@ -534,8 +452,7 @@ void fsgui_update_stock_meta(void)
         size_t n;
         base = base ? base + 1 : path;
         n = strlen(base);
-        if (n > 4 && !fsgui_is_import(base)) n -= 4;    /* ".BIN" */
-        else n = 0;                         /* a preset has no label */
+        if (n > 4) n -= 4;                  /* ".BIN" */
         if (n >= sizeof stem) n = sizeof stem - 1;
         memcpy(stem, base, n);
         stem[n] = '\0';
@@ -574,28 +491,218 @@ int fsgui_inject_test_lens(const char **out_name)
     return 0;
 }
 
+/* What the camera was set to before a film changed it. Kept in FILMSEL.CFG. */
+static fsg_userlook_t fsg_user;
+static int          fsg_style_ms;       /* when this module changed the style */
+static char         fsg_active_blob[24];/* name inside the .BIN of the active film */
+
+static int r8_prop_get_ptr(uint32_t prop, void **out_ptr, uint32_t *out_len);
+
+static int fsgui_read_prop(uint32_t prop, int *out)
+{
+    void *p = NULL;
+    uint32_t len = 0;
+    if (r8_prop_get_ptr(prop, &p, &len) != 0 || !p || len < 1) return -1;
+    if (len >= 4) memcpy(out, p, 4);
+    else *out = *(uint8_t *)p;
+    return 0;
+}
+
+/* The white balance the camera has now. */
+static int fsgui_read_wb(fsg_cam_wb_t *w)
+{
+    int mode, k, ba, gm;
+    if (fsgui_read_prop(FSGUI_WB_MODE_PROP, &mode) || fsgui_read_prop(FSGUI_WB_K_PROP, &k) ||
+        fsgui_read_prop(FSGUI_WB_BA_PROP, &ba) || fsgui_read_prop(FSGUI_WB_GM_PROP, &gm))
+        return -1;
+    w->known = 1;
+    w->mode = mode & 0xFF;
+    w->kelvin = k;
+    w->ba = (int8_t)ba;
+    w->gm = (int8_t)gm;
+    return 0;
+}
+
+/* Before a film is applied: note the user's own white balance and Picture Style. */
+static void fsgui_remember_user_look(void)
+{
+    fsg_cam_wb_t now = { 0 };
+    int style = 0;
+
+    fsgui_read_wb(&now);
+    fsg_userlook_before(&fsg_user, &now);
+    if ((int)(get_ms_clock() - fsg_style_ms) > 1000 &&  /* not our own switch over Standard */
+        fsgui_read_prop(FSGUI_STYLE_PROP, &style) == 0 && style && style != FSGUI_FILM_STYLE)
+        fsg_user.style = style;
+}
+
+static void fsgui_send_wb(const fsg_cam_wb_t *w)
+{
+    int v = w->mode;
+    prop_request_change_unfiltered(FSGUI_WB_MODE_PROP, &v, 4);
+    if (w->mode == FSG_CANON_WB_KELVIN)
+    {
+        v = w->kelvin;
+        prop_request_change_unfiltered(FSGUI_WB_K_PROP, &v, 4);
+    }
+    v = w->ba & 0xFF;
+    prop_request_change_unfiltered(FSGUI_WB_BA_PROP, &v, 4);
+    v = w->gm & 0xFF;
+    prop_request_change_unfiltered(FSGUI_WB_GM_PROP, &v, 4);
+}
+
+/* The user has changed the white balance on one of our screens. With a film on, the
+ * change belongs to that film. */
+static void fsgui_note_film_wb(int mode, int kelvin, int ba, int gm)
+{
+    int cm = fsg_wb_mode_to_canon(mode);
+    fsg_cam_wb_t now, *w = fsg_active_name[0] ? &fsg_user.film : &fsg_user.user;
+    if (cm < 0)                                 /* KEEP: the mode was not touched */
+    {
+        if (fsgui_read_wb(&now) != 0) return;
+        cm = now.mode;
+        kelvin = now.kelvin;
+    }
+    w->known = 1;
+    w->mode = cm;
+    w->kelvin = kelvin;
+    w->ba = ba;
+    w->gm = gm;
+}
+
+/* 1 = the camera shows the active film, 0 = it shows a Picture Style of Canon's,
+ * -1 = User Def 1 is on but holds something else. */
+int fsgui_film_live(void)
+{
+    int style = (int)lens_info.raw_picstyle;
+    if (style != FSGUI_FILM_STYLE) return 0;
+    if (!fsg_active_name[0]) return -1;
+    if (fsg_active_blob[0] && r8_flavor1_len > 6 + sizeof(fsg_active_blob) &&
+        strncmp((const char *)r8_flavor1_hdr + 6, fsg_active_blob, sizeof(fsg_active_blob) - 1))
+        return -1;
+    return 1;
+}
+
+/* The name inside a film's .BIN, which Canon shows for User Def 1. */
+static int fsgui_blob_name(int idx, char *out)
+{
+    char b[6 + sizeof(fsg_active_blob)];
+    FILE *f = fsg_paths[idx][0] ? FIO_OpenFile(fsg_paths[idx], O_RDONLY) : NULL;
+    int ok;
+
+    if (!f) return 0;
+    ok = FIO_ReadFile(f, b, sizeof(b)) == (int)sizeof(b);
+    FIO_CloseFile(f);
+    if (!ok) return 0;
+    memcpy(out, b + 6, sizeof(fsg_active_blob) - 1);
+    out[sizeof(fsg_active_blob) - 1] = '\0';
+    return 1;
+}
+
+/* A film is on, but what the user had before it was never saved. If the camera's white
+ * balance is the film's own, the best guess for the user's is auto. */
+static void fsgui_guess_user_wb(int idx)
+{
+    const fsg_rec_t *r = &fsg_recs[idx];
+    fsg_cam_wb_t now, film = { 1, fsg_wb_mode_to_canon(r->wb_mode), r->wb_k, r->wb_ba, r->wb_gm };
+
+    if (fsg_user.user.known || !r->valid || r->wb_mode <= FSG_WB_MODE_AWB) return;
+    if (fsgui_read_wb(&now) != 0 || !fsg_same_wb(&now, &film)) return;
+    fsg_user.film = film;
+    fsg_user.user = (fsg_cam_wb_t) { 1, fsg_wb_mode_to_canon(FSG_WB_MODE_AWB), 0, 0, 0 };
+}
+
+/* Scan ML/FILM/ if that was not done yet and find the active film on the shelf. The
+ * saved name can be missing (new card, lost setting); then the film is known by the
+ * name that User Def 1 has in the camera. */
+void fsgui_ensure_films(void)
+{
+    char nm[sizeof(fsg_active_blob)];
+    int i;
+
+    if (fsg_shelf.count <= 0) fsgui_scan_films();
+    if (!fsg_active_name[0]) fsgui_cfg_load();
+
+    fsg_active_idx = -1;
+    for (i = 0; i < fsg_shelf.count && fsg_active_name[0]; i++)
+    {
+        if (strcmp(fsg_names[i], fsg_active_name)) continue;
+        fsg_active_idx = i;
+        if (!fsg_active_blob[0]) fsgui_blob_name(i, fsg_active_blob);
+        break;
+    }
+    for (i = 0; i < fsg_shelf.count && !fsg_active_name[0] && r8_flavor1_len > 64 &&
+                lens_info.raw_picstyle == FSGUI_FILM_STYLE; i++)
+    {
+        if (!fsgui_blob_name(i, nm) || !nm[0] ||
+            strncmp((const char *)r8_flavor1_hdr + 6, nm, sizeof(nm) - 1)) continue;
+        fsg_active_idx = i;
+        snprintf(fsg_active_name, sizeof(fsg_active_name), "%s", fsg_names[i]);
+        memcpy(fsg_active_blob, nm, sizeof(nm));
+        fsgui_guess_user_wb(i);
+        break;
+    }
+    fsgui_update_stock_meta();
+}
+
+/* What to tell the user when a film could not be applied. */
+const char *fsgui_apply_error(int rc)
+{
+    switch (rc)
+    {
+    case -1: case -6: return "not a film file";
+    case -2:          return "not enough memory";
+    case -3: case -4: return "can't read the card";
+    case -20: case -21: return "camera not ready";
+    case -30:         return "stop recording first";
+    default:          return "error";
+    }
+}
+
+/* Back to the Picture Style and white balance from before the first film. */
+int fsgui_film_off(void)
+{
+    fsg_cam_wb_t now = { 0 };
+    int style = 0;
+
+    if (RECORDING) return -30;
+    if (fsgui_read_prop(FSGUI_STYLE_PROP, &style) != 0) style = FSGUI_FILM_STYLE;
+    if (style == FSGUI_FILM_STYLE)
+    {
+        style = fsg_user.style ? fsg_user.style : 0x81 /* Standard */;
+        prop_request_change_unfiltered(FSGUI_STYLE_PROP, &style, sizeof(style));
+        fsg_style_ms = get_ms_clock();
+    }
+    fsgui_read_wb(&now);
+    if (fsg_userlook_off(&fsg_user, &now)) fsgui_send_wb(&fsg_user.user);
+    fsg_active_idx = -1;
+    fsg_active_name[0] = '\0';
+    fsg_active_blob[0] = '\0';
+    fsg_wb.moved = 0;
+    fsg_wb.saved_rec = 0;
+    return 0;
+}
+
 void fsgui_sync_wb_from_camera(void)
 {
+    fsg_cam_wb_t now;
     int idx = (fsg_active_idx >= 0 && fsg_active_idx < fsg_shelf.count)
               ? fsg_active_idx : fsg_shelf.sel;
 
+    /* Always what the camera has now: it may have been changed in Canon's menu since
+     * the last time. Only an unsent change of the user's is kept. */
+    if (!fsg_wb.moved && fsgui_read_wb(&now) == 0)
+    {
+        fsg_wb.wb_mode = fsg_wb_mode_from_canon(now.mode);
+        if (now.kelvin >= FSG_WB_K_MIN && now.kelvin <= FSG_WB_K_MAX)
+            fsg_wb.kelvin = fsg_round_k(now.kelvin);
+        fsg_wb.ba = fsg_clamp_i(now.ba, -9, 9);
+        fsg_wb.gm = fsg_clamp_i(now.gm, -9, 9);
+        fsg_wb.b = -fsg_wb.ba;
+        fsg_wb.r = -fsg_wb.gm;
+    }
     if (fsg_wb.kelvin < FSG_WB_K_MIN || fsg_wb.kelvin > FSG_WB_K_MAX)
-    {
-        int ck = (int)lens_info.kelvin;
-        if (ck >= FSG_WB_K_MIN && ck <= FSG_WB_K_MAX)
-            fsg_wb.kelvin = fsg_round_k(ck);
-        else
-            fsg_wb.kelvin = 5500;
-    }
-
-    if (!fsg_wb.moved && fsg_wb.wb_mode == FSG_WB_MODE_KEEP)
-    {
-        fsg_wb.wb_mode = fsg_wb_mode_from_canon((int)lens_info.wb_mode);
-        fsg_wb.r = fsg_clamp_i(-(int)lens_info.wbs_gm, -9, 9);
-        fsg_wb.b = fsg_clamp_i(-(int)lens_info.wbs_ba, -9, 9);
-        fsg_wb.ba = -fsg_wb.b;
-        fsg_wb.gm = -fsg_wb.r;
-    }
+        fsg_wb.kelvin = 5500;
 
     if (idx >= 0 && idx < fsg_shelf.count && fsg_recs[idx].valid)
     {
@@ -624,14 +731,14 @@ static void fsgui_push_camera_wb(int wb_mode, int kelvin)
         int cm = 9; /* WB_KELVIN */
         int k = (kelvin >= FSG_WB_K_MIN && kelvin <= FSG_WB_K_MAX)
                 ? fsg_round_k(kelvin) : 5500;
-        prop_request_change_unfiltered(0x8000000Du /* PROP_WB_MODE_PH */, &cm, 4);
-        prop_request_change_unfiltered(0x8000000Eu /* PROP_WB_KELVIN_PH */, &k, 4);
+        prop_request_change_unfiltered(FSGUI_WB_MODE_PROP, &cm, 4);
+        prop_request_change_unfiltered(FSGUI_WB_K_PROP, &k, 4);
     }
     else if (wb_mode > FSG_WB_MODE_KEEP)
     {
         int cm = fsg_wb_mode_to_canon(wb_mode);
         if (cm >= 0)
-            prop_request_change_unfiltered(0x8000000Du /* PROP_WB_MODE_PH */, &cm, 4);
+            prop_request_change_unfiltered(FSGUI_WB_MODE_PROP, &cm, 4);
     }
 }
 
@@ -661,10 +768,12 @@ void fsgui_apply_wb(void)
     fsgui_push_camera_wb(fsg_wb.wb_mode, fsg_wb.kelvin);
 
     v = ba & 0xFF;
-    prop_request_change_unfiltered(0x80000011u /* PROP_WBS_BA */, &v, 4);
+    prop_request_change_unfiltered(FSGUI_WB_BA_PROP, &v, 4);
     v = gm & 0xFF;
-    prop_request_change_unfiltered(0x80000010u /* PROP_WBS_GM */, &v, 4);
+    prop_request_change_unfiltered(FSGUI_WB_GM_PROP, &v, 4);
 
+    fsgui_note_film_wb(fsg_wb.wb_mode, fsg_wb.kelvin, ba, gm);
+    fsg_wb.moved = 0;                           /* the camera has it now */
     fsg_wb.applied = 1;
     fsg_wb.apply_ms = 1500;
 }
@@ -688,15 +797,14 @@ int fsgui_write_rec(int idx)
                     r->wb_ba, r->wb_gm, r->aspect);
     if (r->group >= 0)
         len += snprintf(buf + len, sizeof(buf) - (size_t)len, "GROUP=%d\n", r->group);
-    if (r->src)
-        len += snprintf(buf + len, sizeof(buf) - (size_t)len, "SKIP=%d\nSRC=%d\n",
-                        r->skip, (int)r->src);
 
     f = FIO_CreateFile(path);
     if (!f) return -4;
     wrote = FIO_WriteFile(f, buf, (uint32_t)len);
     FIO_CloseFile(f);
-    return (wrote == len) ? 0 : -5;
+    if (wrote == len) return 0;
+    FIO_RemoveFile(path);
+    return -5;
 }
 
 int fsgui_save_wb_rec(int idx)
@@ -710,8 +818,6 @@ int fsgui_save_wb_rec(int idx)
     if (idx < 0 || idx >= fsg_shelf.count || fsg_paths[idx][0] == '\0')
         return -1;
     r = &fsg_recs[idx];
-    if (fsgui_is_import(fsg_paths[idx]) && !r->src)
-        return -6;                              /* no film of it yet */
 
     old = *r;
     if (!r->valid)
@@ -773,6 +879,7 @@ void fsgui_log_line(const char *fmt, ...)
 {
     char lb[192];
     va_list ap;
+    uint32_t sz = 0;
     int ln;
     FILE *lf;
 
@@ -782,31 +889,49 @@ void fsgui_log_line(const char *fmt, ...)
     if (ln <= 0) return;
     if (ln >= (int)sizeof(lb) - 1) ln = (int)sizeof(lb) - 1;
     lb[ln] = '\0';
+    if (FIO_GetFileSize(FSGUI_LOG_PATH, &sz) == 0 && sz > 16 * 1024)
+        FIO_RemoveFile(FSGUI_LOG_PATH);
     lf = FIO_CreateFileOrAppend(FSGUI_LOG_PATH);
     if (lf) { FIO_WriteFile(lf, lb, ln); FIO_CloseFile(lf); }
 }
 
-/* ---- ML/SETTINGS/FILMSEL.CFG : active film ---- */
+/* ---- ML/SETTINGS/FILMSEL.CFG : active film and what the camera had before it ---- */
+static const char *const fsg_cfg_keys[] = {
+    "user_style=", "user_wb=", "user_k=", "user_ba=", "user_gm=",
+    "film_wb=", "film_k=", "film_ba=", "film_gm=",
+};
+
 void fsgui_cfg_save(void)
 {
-    char b[256];
+    const fsg_cam_wb_t *u = &fsg_user.user, *f = &fsg_user.film;
+    const int v[] = {
+        fsg_user.style,
+        u->known ? u->mode : -1, u->kelvin, u->ba, u->gm,
+        f->known ? f->mode : -1, f->kelvin, f->ba, f->gm,
+    };
+    char b[FSGUI_CFG_MAX];
     int n = snprintf(b, sizeof(b),
         "# fsgui state\n"
         "active_name=%s\n",
         fsg_active_name[0] ? fsg_active_name : "(none)");
-    FILE *f = FIO_CreateFile(FSGUI_CFG_PATH);
-    if (!f) return;
-    FIO_WriteFile(f, b, n);
-    FIO_CloseFile(f);
+    FILE *file;
+
+    for (int i = 0; i < COUNT(v); i++)
+        n += snprintf(b + n, sizeof(b) - (size_t)n, "%s%d\n", fsg_cfg_keys[i], v[i]);
+    file = FIO_CreateFile(FSGUI_CFG_PATH);
+    if (!file) return;
+    FIO_WriteFile(file, b, n);
+    FIO_CloseFile(file);
 }
 
 void fsgui_cfg_load(void)
 {
+    int v[] = { 0, -1, 0, 0, 0, -1, 0, 0, 0 };
     uint32_t sz = 0;
-    char b[257];
+    char b[FSGUI_CFG_MAX + 1];
     int n;
 
-    if (FIO_GetFileSize(FSGUI_CFG_PATH, &sz) != 0 || sz == 0 || sz > 256)
+    if (FIO_GetFileSize(FSGUI_CFG_PATH, &sz) != 0 || sz == 0 || sz > FSGUI_CFG_MAX)
         return;
     FILE *f = FIO_OpenFile(FSGUI_CFG_PATH, O_RDONLY);
     if (!f) return;
@@ -821,11 +946,21 @@ void fsgui_cfg_load(void)
         if (eol) *eol = '\0';
         if (!strncmp(line, "active_name=", 12))
             snprintf(fsg_active_name, sizeof(fsg_active_name), "%s", line + 12);
+        for (int i = 0; i < COUNT(v); i++)
+        {
+            int len = (int)strlen(fsg_cfg_keys[i]);
+            if (!strncmp(line, fsg_cfg_keys[i], (size_t)len))
+                v[i] = fsg_rec_atoi(line + len);
+        }
         if (!eol) break;
         line = eol + 1;
     }
     if (!strcmp(fsg_active_name, "(none)"))
         fsg_active_name[0] = '\0';
+
+    fsg_user.style = v[0];
+    fsg_user.user = (fsg_cam_wb_t) { v[1] >= 0, v[1], v[2], v[3], v[4] };
+    fsg_user.film = (fsg_cam_wb_t) { v[5] >= 0, v[5], v[6], v[7], v[8] };
 
     /* Re-attach the saved name to a shelf slot so the menu pre-selects it. */
     for (int i = 0; i < fsg_shelf.count; i++)
@@ -852,7 +987,6 @@ int fsgui_apply_film(int idx)
     uint8_t *buf;
     FILE *f;
     const char *path;
-    char made[64];
 
     if (idx < 0 || idx >= fsg_shelf.count || fsg_paths[idx][0] == '\0')
     {
@@ -861,14 +995,6 @@ int fsgui_apply_film(int idx)
     }
 
     path = fsg_paths[idx];
-    if (fsgui_is_import(path))
-    {
-        int irc = fsgui_import_film(idx);
-        if (irc != 0) return irc;
-        fsgui_import_path(path, "BIN", made, sizeof(made));
-        path = made;
-    }
-
     if (FIO_GetFileSize(path, &size) != 0 || size < 8 ||
         size > FSGUI_FILM_MAX)
     {
@@ -878,18 +1004,28 @@ int fsgui_apply_film(int idx)
 
     /* Real .pf3 files are ~434 KB: fio_malloc (384 KB) OOMs, shoot_malloc
      * locks LiveView SRM ("BUSY"). exmem_ibus_alloc(IBUS_BUF_LONG_LIVED)
-     * allocates from the 3.7 MB C heap (malloc), uncached & 256B-aligned! */
-    if (exmem_ibus_alloc(&ibuf, size, 0x100, -1, IBUS_BUF_LONG_LIVED) != 0 || !ibuf.cpu)
+     * allocates from the 3.7 MB C heap (malloc), uncached & 256B-aligned!
+     * Fall back to fio_malloc() if AllocateMemory is tight. */
+    int used_fio = 0;
+    if (exmem_ibus_alloc(&ibuf, size, 0x100, -1, IBUS_BUF_LONG_LIVED) == 0 && ibuf.cpu)
     {
-        fsgui_log("oom", path, (int)size, -2);
-        return -2;
+        buf = (uint8_t *)ibuf.cpu;
     }
-    buf = (uint8_t *)ibuf.cpu;
+    else
+    {
+        buf = fio_malloc(size);
+        if (!buf)
+        {
+            fsgui_log("oom", path, (int)size, -2);
+            return -2;
+        }
+        used_fio = 1;
+    }
 
     f = FIO_OpenFile(path, O_RDONLY);
     if (!f)
     {
-        exmem_ibus_free(&ibuf);
+        if (used_fio) fio_free(buf); else exmem_ibus_free(&ibuf);
         fsgui_log("open_fail", path, (int)size, -3);
         return -3;
     }
@@ -897,7 +1033,7 @@ int fsgui_apply_film(int idx)
     if (FIO_ReadFile(f, buf, size) != (int)size)
     {
         FIO_CloseFile(f);
-        exmem_ibus_free(&ibuf);
+        if (used_fio) fio_free(buf); else exmem_ibus_free(&ibuf);
         fsgui_log("read_fail", path, (int)size, -4);
         return -4;
     }
@@ -914,18 +1050,20 @@ int fsgui_apply_film(int idx)
      * Zero NVRAM wear, zero PTP, zero BUSY! */
     if (size == FSGUI_FULL_MAX)
     {
-        int urc = r8_install_ud1(buf, 0, 0, 0);
-        fsgui_log("prop_install", path, (int)size, urc);
+        int urc;
+        fsgui_remember_user_look();
+        urc = r8_install_ud1(buf, 0, 0, 0);
         if (urc != 0)
         {
-            exmem_ibus_free(&ibuf);
+            fsgui_log("prop_install", path, (int)size, urc);
+            if (used_fio) fio_free(buf); else exmem_ibus_free(&ibuf);
             return urc;
         }
     }
     else
     {
         fsgui_log("bad_len_83036", path, (int)size, -6);
-        exmem_ibus_free(&ibuf);
+        if (used_fio) fio_free(buf); else exmem_ibus_free(&ibuf);
         return -6;
     }
 
@@ -937,39 +1075,36 @@ int fsgui_apply_film(int idx)
         prop_request_change_unfiltered(FSGUI_STYLE_PROP, &s_std, sizeof(s_std));
         msleep(60);
         prop_request_change_unfiltered(FSGUI_STYLE_PROP, &style, sizeof(style));
+        fsg_style_ms = get_ms_clock();
+        memcpy(fsg_active_blob, buf + 6, sizeof(fsg_active_blob) - 1);
+        fsg_active_blob[sizeof(fsg_active_blob) - 1] = '\0';
     }
 
-    /* Recipe side-car: always apply signed WB shift (resetting to 0/0 when
-     * the new film has no offset), plus optional WB mode / Kelvin. */
+    /* Recipe side-car. What it leaves open goes back to the user's own white balance,
+     * not to what the film before this one had set. */
     {
-        int ba = fsg_recs[idx].valid ? fsg_clamp_i(fsg_recs[idx].wb_ba, -9, 9) : 0;
-        int gm = fsg_recs[idx].valid ? fsg_clamp_i(fsg_recs[idx].wb_gm, -9, 9) : 0;
-        int wmode = fsg_recs[idx].valid ? fsg_recs[idx].wb_mode : FSG_WB_MODE_KEEP;
-        int wk = fsg_recs[idx].valid ? fsg_recs[idx].wb_k : 0;
-        int v;
+        const fsg_rec_t *r = fsg_recs[idx].valid ? &fsg_recs[idx] : NULL;
+        int wmode = r ? r->wb_mode : FSG_WB_MODE_KEEP;
+        int wk = r ? r->wb_k : 0;
+        fsg_cam_wb_t w;
 
-        if (wmode == FSG_WB_MODE_KELVIN && wk >= FSG_WB_K_MIN)
-            fsgui_push_camera_wb(FSG_WB_MODE_KELVIN, wk);
-        else if (wmode > FSG_WB_MODE_KEEP)
-            fsgui_push_camera_wb(wmode, 0);
+        if (wmode == FSG_WB_MODE_KELVIN && wk < FSG_WB_K_MIN) wmode = FSG_WB_MODE_KEEP;
+        w = fsg_userlook_film(&fsg_user, !r, fsg_wb_mode_to_canon(wmode), wk,
+                              r ? fsg_clamp_i(r->wb_ba, -9, 9) : 0,
+                              r ? fsg_clamp_i(r->wb_gm, -9, 9) : 0);
+        if (w.known) fsgui_send_wb(&w);
 
-        v = ba & 0xFF;
-        prop_request_change_unfiltered(0x80000011u /* PROP_WBS_BA */, &v, 4);
-        v = gm & 0xFF;
-        prop_request_change_unfiltered(0x80000010u /* PROP_WBS_GM */, &v, 4);
-
-        fsg_wb.r = -gm;
-        fsg_wb.b = -ba;
-        fsg_wb.ba = ba;
-        fsg_wb.gm = gm;
-        fsg_wb.stock_ba = ba;
-        fsg_wb.stock_gm = gm;
+        fsg_wb.wb_mode = fsg_wb_mode_from_canon(w.known ? w.mode : -1);
+        if (w.kelvin >= FSG_WB_K_MIN && w.kelvin <= FSG_WB_K_MAX)
+            fsg_wb.kelvin = fsg_round_k(w.kelvin);
+        fsg_wb.ba = w.ba;
+        fsg_wb.gm = w.gm;
+        fsg_wb.b = -w.ba;
+        fsg_wb.r = -w.gm;
+        fsg_wb.stock_ba = r ? r->wb_ba : 0;
+        fsg_wb.stock_gm = r ? r->wb_gm : 0;
         fsg_wb.stock_mode = wmode;
         fsg_wb.stock_k = wk;
-        if (wmode > FSG_WB_MODE_KEEP)
-            fsg_wb.wb_mode = wmode;
-        if (wk >= FSG_WB_K_MIN)
-            fsg_wb.kelvin = fsg_round_k(wk);
         fsg_wb.moved = 0;
         fsg_wb.applied = 1;
         fsg_wb.saved_rec = 0;
@@ -978,7 +1113,7 @@ int fsgui_apply_film(int idx)
     fsg_active_idx = idx;
     snprintf(fsg_active_name, sizeof(fsg_active_name), "%s", fsg_names[idx]);
 
-    exmem_ibus_free(&ibuf);
+    if (used_fio) fio_free(buf); else exmem_ibus_free(&ibuf);
     return 0;
 }
 
@@ -1227,6 +1362,7 @@ unsigned int fsgui_probe_cbr(unsigned int ctx)
         {
             fsgui_open(0);
         }
+        fsgui_lv_ensure_task();
     }
 
     if (fsgui_probe_ticks == -1)

@@ -6,7 +6,7 @@
  * file name, because preset names are long and only 8.3 names are sure to work.
  */
 #include "fsgui_internal.h"
-#include "fsg_import.h"
+#include "look_read.h"
 #include "r8_blob.h"
 
 #define IMPORT_DIR     "ML/FILM/IMPORT/"
@@ -56,10 +56,10 @@ void fsgui_import_path(const char *path, const char *ext, char *out, int cap)
 int fsgui_import_note(int idx, char *out, int cap)
 {
     static const struct { int bit; const char *text; } parts[] = {
-        { FSG_XMP_NO_DETAIL, "clarity/dehaze" }, { FSG_XMP_NO_GRAIN, "grain" },
-        { FSG_XMP_NO_VIGNETTE, "vignette" },     { FSG_XMP_NO_LOCAL, "masks" },
-        { FSG_XMP_NO_POINT, "point color" },     { FSG_XMP_NO_TINT, "WB shift" },
-        { FSG_XMP_NO_AUTO, "auto tone" },        { FSG_XMP_NO_PROFILE, "its profile" },
+        { LOOK_XMP_NO_DETAIL, "clarity/dehaze" }, { LOOK_XMP_NO_GRAIN, "grain" },
+        { LOOK_XMP_NO_VIGNETTE, "vignette" },     { LOOK_XMP_NO_LOCAL, "masks" },
+        { LOOK_XMP_NO_POINT, "point color" },     { LOOK_XMP_NO_TINT, "WB shift" },
+        { LOOK_XMP_NO_AUTO, "auto tone" },        { LOOK_XMP_NO_PROFILE, "its profile" },
     };
     int i, n = 0, skip = fsg_recs[idx].valid ? fsg_recs[idx].skip : 0;
 
@@ -82,7 +82,7 @@ const char *fsgui_apply_error(int rc)
     case FSGUI_IMP_WRITE:       return "can't write to the card";
     case FSGUI_IMP_READ:        return "can't read the file";
     case FSGUI_IMP_RECORDING:   return "stop recording first";
-    default:                    return rc <= FSGUI_IMP_ERR ? fsg_import_error(FSGUI_IMP_ERR - rc) : 0;
+    default:                    return rc <= FSGUI_IMP_ERR ? look_read_error(FSGUI_IMP_ERR - rc) : 0;
     }
 }
 
@@ -129,9 +129,9 @@ static int write_file(const char *path, const void *data, int n)
 static int read_look(const char *path, int kind, uint8_t *cube, fsg_rec_t *rec)
 {
     card_t card;
-    fsg_src_t *src = malloc(sizeof *src);
-    fsg_xmp_t *x = malloc(sizeof *x);
-    int rc = FSGUI_IMP_ERR - FSG_IMP_E_MEM;
+    look_src_t *src = malloc(sizeof *src);
+    look_xmp_t *x = malloc(sizeof *x);
+    int rc = FSGUI_IMP_ERR - LOOK_E_MEM;
 
     memset(&card, 0, sizeof card);
     card.buf = fio_malloc(BOUNCE);
@@ -143,24 +143,24 @@ static int read_look(const char *path, int kind, uint8_t *cube, fsg_rec_t *rec)
     card.f = FIO_OpenFile(path, O_RDONLY);
     if (!card.f) { rc = FSGUI_IMP_READ; goto done; }
     if (kind == 1)
-        rc = fsg_cube_read(src, fsg_import_log_name(file_name(path)), cube);
+        rc = look_cube_read(src, look_log_name(file_name(path)), cube);
     else
-        rc = fsg_xmp_read(src, x);
+        rc = look_xmp_read(src, x);
     FIO_CloseFile(card.f);
 
-    if (rc == FSG_IMP_OK && kind == 2)
+    if (rc == LOOK_OK && kind == 2)
     {
-        rc = fsg_xmp_bake(x, cube, breathe);
-        rec->skip = x->skipped | (x->look_missing ? FSG_XMP_NO_PROFILE : 0);
+        rc = look_xmp_bake(x, cube, breathe);
+        rec->skip = x->skipped | (x->look_missing ? LOOK_XMP_NO_PROFILE : 0);
         if (x->temperature > 0.0f)
         {
             int k = ((int)x->temperature + FSG_WB_K_STEP / 2) / FSG_WB_K_STEP * FSG_WB_K_STEP;
             rec->wb_mode = FSG_WB_MODE_KELVIN;
             rec->wb_k = k < FSG_WB_K_MIN ? FSG_WB_K_MIN : k > FSG_WB_K_MAX ? FSG_WB_K_MAX : k;
         }
-        fsg_xmp_free(x);
+        look_xmp_free(x);
     }
-    rc = (rc == FSG_IMP_OK) ? 0 : FSGUI_IMP_ERR - rc;
+    rc = (rc == LOOK_OK) ? 0 : FSGUI_IMP_ERR - rc;
 done:
     if (card.buf) fio_free(card.buf);
     free(src);
@@ -185,9 +185,9 @@ int fsgui_import_film(int idx)
     bmp_fill(COLOR_BLACK, 0, 440, 720, 40);
     bmp_printf(FONT_MED, 20, 446, "Converting %s ...", fsg_names[idx]);
 
-    cube = malloc(FSG_IMP_SIZE);
+    cube = malloc(LOOK_SIZE);
     tpl = fio_malloc(FSGUI_FULL_MAX);
-    if (!cube || !tpl) rc = FSGUI_IMP_ERR - FSG_IMP_E_MEM;
+    if (!cube || !tpl) rc = FSGUI_IMP_ERR - LOOK_E_MEM;
     else if (!fsgui_load_template(tpl)) rc = FSGUI_IMP_NO_TEMPLATE;
     else rc = read_look(src, fsgui_is_import(src), cube, rec);
 

@@ -58,6 +58,14 @@ volatile int   fsg_wb_req;        /* 1 = SET pressed on the WB screen */
 volatile int   fsg_wb_save_req;   /* 1 = PLAY pressed on the WB screen */
 /* 0=OFF, 1=REC (Photo LV), 2=* AE-Lock, 3=AF Point [ ], 4=TRASH (hold=ML) */
 static CONFIG_INT("fsgui.shortcut_btn", fsg_shortcut_btn, 1);
+/* 0=OFF, 1=LiveView Film Bar, 2=Next film (instant) */
+static CONFIG_INT("fsgui.mfn_cycle", fsg_mfn_cycle, 1);
+/* 0=OFF, 1=ON (Photo LV floating [FILM] touch pill) */
+CONFIG_INT("fsgui.lv_pill", fsg_lv_pill, 1);
+static volatile int fsg_mfn_eat_up;
+static volatile int fsg_quick_busy;
+static volatile int fsg_quick_pending;
+static void *fsg_quick_stack;
 static volatile int fsg_trash_down;
 static volatile int fsg_trash_task_active;
 static void *fsg_trash_stack;
@@ -84,10 +92,10 @@ static volatile int   fsg_key_hist[4] = { -1, -1, -1, -1 }; /* last 4 raw params
 static volatile int   fsg_key_log[32];      /* user button/dial params (< 0x9F) for FSGUI_KEYS.LOG */
 static volatile int   fsg_key_log_n;
 
-/* Codes above half-shutter are Canon's own events, except that a button Canon has
- * given another job (LEFT and UP in LiveView can have one) seems to arrive as such a
- * code too. Keep the ones that are not in the list below, so that FSGUI_KEYS.LOG and
- * the status line can tell which code a key that does nothing sends. */
+/* Codes above half-shutter are Canon's own events. The buttons are below it: Canon's
+ * switch table (0xE010C2B6) gives each button one code in every mode, LEFT is 0x3E.
+ * Keep the ones that are not in the list below, so that FSGUI_KEYS.LOG and the status
+ * line can tell which code a key that does nothing sends. */
 static volatile int   fsg_odd_key[8];
 static volatile int   fsg_odd_key_n;
 static volatile int   fsg_odd_key_last = -1;
@@ -281,23 +289,8 @@ static void fsgui_draw_task(void *unused)
     }
 
     /* Restore the currently active film whenever Film Shelf opens (memset above
-     * cleared fsg_shelf.sel to 0). If active_name wasn't loaded yet, load cfg. */
-    if (!fsg_active_name[0])
-    {
-        fsgui_cfg_load();
-    }
-    if (fsg_active_name[0])
-    {
-        fsg_active_idx = -1;
-        for (int i = 0; i < fsg_shelf.count; i++)
-        {
-            if (!strcmp(fsg_names[i], fsg_active_name))
-            {
-                fsg_active_idx = i;
-                break;
-            }
-        }
-    }
+     * cleared fsg_shelf.sel to 0). */
+    fsgui_ensure_films();
     if (fsg_active_idx >= 0 && fsg_active_idx < fsg_shelf.count)
     {
         fsg_shelf.sel = fsg_active_idx;
@@ -311,6 +304,27 @@ static void fsgui_draw_task(void *unused)
     fsg_can_load(FSGUI_CAN_PATH);
     fsg_shelf_load(FSG_SHELF_PATH);
 
+    /* Wait for ML menu to finish closing before capturing inputs and switching
+     * Canon GUI mode, so menu_close() cannot leave fsgui_draw_task parked with
+     * ml_ui_capture_inputs == 1 swallowing all buttons. */
+    for (int w = 0; w < 40 && gui_menu_shown() && fsg_run; w++)
+        msleep(20);
+    if (gui_menu_shown() && fsg_run)
+    {
+        gui_stop_menu();
+        for (int w = 0; w < 20 && gui_menu_shown() && fsg_run; w++)
+            msleep(20);
+    }
+    int fsg_exited_via_close = 0;
+    int gui_mode_lost = 0;
+    if (!fsg_run || gui_menu_shown())
+    {
+        fsg_run = 0;
+        ml_ui_capture_inputs = 0;
+        goto fsg_cleanup;
+    }
+    ml_ui_capture_inputs = 1;
+
     /* Put Canon into the EXACT same piggyback GUI mode as ML Menu
      * (menu.c:5642: GUIMODE_ML_MENU = 0xC053 in LV, 0x2003 otherwise) so
      * Canon's LiveView IDLE shortcuts (AF mode on UP, custom C.Fn on LEFT)
@@ -319,7 +333,6 @@ static void fsgui_draw_task(void *unused)
      * first. */
     msleep(120);
     int gui_mode = lv ? FSGUI_CANON_GUIMODE_LV : FSGUI_CANON_GUIMODE_MENU;
-    int gui_mode_lost = 0;
     int gui_mode_check = get_ms_clock();
     SetGUIRequestMode(gui_mode);
     fsg_odd_key_n = 0;
@@ -453,11 +466,10 @@ static void fsgui_draw_task(void *unused)
                 int ba = fsg_recs[idx].valid ? fsg_recs[idx].wb_ba : 0;
                 int gm = fsg_recs[idx].valid ? fsg_recs[idx].wb_gm : 0;
 
-                const char *why = fsgui_apply_error(fsg_last_rc);
-
-                if (why)
+                if (fsg_last_rc != 0)
                 {
-                    snprintf(fsg_status, sizeof(fsg_status), "Not applied: %s", why);
+                    snprintf(fsg_status, sizeof(fsg_status), "Not applied: %s",
+                             fsgui_apply_error(fsg_last_rc));
                 }
                 else if (ba || gm)
                 {
@@ -496,6 +508,7 @@ static void fsgui_draw_task(void *unused)
         {
             fsg_wb_req = 0;
             fsgui_apply_wb();
+            fsgui_cfg_save();
             if (fsg_wb.wb_mode == FSG_WB_MODE_KELVIN)
             {
                 snprintf(fsg_status, sizeof(fsg_status),
@@ -607,9 +620,12 @@ static void fsgui_draw_task(void *unused)
         {
             fsg_close_req = 0;
             fsg_run = 0;
+            fsg_exited_via_close = 1;
             fsgui_touch_mark_close();
             gui_stop_menu();
             clrscr();
+            SetGUIRequestMode(0);
+            ml_ui_capture_inputs = 0;   /* hand controls back before ISP toggle */
             msleep(120);
             {
                 int s_std = 0x81;              /* PROP_PICSTYLE_STANDARD */
@@ -618,13 +634,7 @@ static void fsgui_draw_task(void *unused)
                 msleep(150);
                 prop_request_change_unfiltered(FSGUI_STYLE_PROP, &s_ud1, 4);
             }
-            {
-                char note[96];
-                int more = fsg_active_idx >= 0 && fsgui_import_note(fsg_active_idx, note, sizeof note);
-                NotifyBox(more ? 4000 : 1500, "Film: %s%s%s",
-                          fsg_active_name[0] ? fsg_active_name : "(none)",
-                          more ? "\n" : "", more ? note : "");
-            }
+            NotifyBox(1500, "Film: %s", fsg_active_name[0] ? fsg_active_name : "(none)");
             break;
         }
 
@@ -638,13 +648,17 @@ static void fsgui_draw_task(void *unused)
         }
     }
 
+fsg_cleanup:
+    if (!fsg_exited_via_close)
+    {
+        clrscr();
+        SetGUIRequestMode(0);       /* exit GUIMODE_ML_MENU back to LiveView IDLE */
+    }
     ml_ui_capture_inputs = 0;   /* hand the camera back to Canon */
     fsg_can_unload();
     fsg_shelf_unload();
     fsg_pal_reset();
     fsg_chrome_reset();
-    clrscr();
-    SetGUIRequestMode(0);       /* exit GUIMODE_ML_MENU back to LiveView IDLE */
     fsgui_touch_mark_close();
 
     /* Save captured raw keycodes to ML/LOGS/FSGUI_KEYS.LOG for diagnosis. */
@@ -684,12 +698,10 @@ static void fsgui_draw_task(void *unused)
 
 void fsgui_open(int screen)
 {
+    int menu_was_open;
+    if (fsg_lv_open)
+        fsgui_lv_close();
     fsg_screen = screen;
-    fsgui_touch_reset();
-    /* Close the ML menu first so ML's menu_redraw_task does not draw over
-     * fsgui_draw_task or swallow keys while Film Shelf is open. */
-    gui_stop_menu();
-    ml_ui_capture_inputs = 1;   /* Canon must not act on dials/arrows now */
     if (fsg_run)
     {
         return;
@@ -698,10 +710,18 @@ void fsgui_open(int screen)
     {
         /* The last overlay is still freeing its artwork; a second task would
          * share those buffers. */
-        ml_ui_capture_inputs = 0;
         NotifyBox(1500, "Film: still closing, try again");
         return;
     }
+    fsgui_touch_reset();
+    /* Close the ML menu first so ML's menu_redraw_task does not draw over
+     * fsgui_draw_task or swallow keys while Film Shelf is open. If the ML menu
+     * was open, defer ml_ui_capture_inputs until fsgui_draw_task confirms it
+     * has closed. */
+    menu_was_open = gui_menu_shown();
+    gui_stop_menu();
+    if (!menu_was_open)
+        ml_ui_capture_inputs = 1;   /* Canon must not act on dials/arrows now */
     fsg_task_alive = 1;
     fsg_run = 1;
     if (fsg_draw_stack) { free(fsg_draw_stack); fsg_draw_stack = NULL; }
@@ -715,6 +735,15 @@ void fsgui_open(int screen)
 }
 
 void fsgui_sel_shelf(void *p, int s)   { (void)p; (void)s; fsgui_open(0); }
+void fsgui_sel_lvbar(void *p, int s)   { (void)p; (void)s; gui_stop_menu(); fsgui_lv_open_after_menu(0); }
+static void fsgui_sel_off(void *p, int s)
+{
+    int rc;
+    (void)p; (void)s;
+    rc = fsg_apply_busy ? -20 : fsgui_film_off();
+    if (rc == 0) fsgui_cfg_save();
+    NotifyBox(2000, rc ? "Not done: %s" : "No film", fsgui_apply_error(rc));
+}
 void fsgui_sel_creator(void *p, int s) { (void)p; (void)s; fsgui_open(1); }
 void fsgui_sel_wb(void *p, int s)      { (void)p; (void)s; fsgui_open(2); }
 void fsgui_sel_tools(void *p, int s)   { (void)p; (void)s; fsgui_open(3); }
@@ -996,12 +1025,68 @@ static void fsg_shortcut_codes(int *press_out, int *unpress_out)
     }
 }
 
+int fsgui_shortcut_is_press(int param)
+{
+    int pr = -1, un = -1;
+    fsg_shortcut_codes(&pr, &un);
+    return (pr >= 0 && param == pr);
+}
+
+int fsgui_shortcut_is_unpress(int param)
+{
+    int pr = -1, un = -1;
+    fsg_shortcut_codes(&pr, &un);
+    return (un >= 0 && param == un);
+}
+
 static int fsg_shortcut_ready(void)
 {
     if (fsg_shortcut_btn <= 0) return 0;
     if (fsg_run || fsg_task_alive || gui_menu_shown() || RECORDING) return 0;
     if (!lv || is_movie_mode() || gui_state != GUISTATE_IDLE) return 0;
     return 1;
+}
+
+static void fsg_quick_cycle_task(void *unused)
+{
+    (void)unused;
+    fsgui_ensure_films();
+    if (fsg_real_files <= 0)
+    {
+        NotifyBox(1500, "No films in ML/FILM/");
+        fsg_quick_pending = 0;
+        fsg_quick_busy = 0;
+        return;
+    }
+
+    while (fsg_quick_pending > 0 && !RECORDING && !fsg_run)
+    {
+        int step = fsg_quick_pending;
+        int cur;
+        int idx;
+        int rc;
+        fsg_quick_pending = 0;
+        cur = (fsg_active_idx >= 0 && fsg_active_idx < fsg_shelf.count)
+              ? fsg_active_idx : -1;
+        idx = (cur + step) % fsg_shelf.count;
+        fsg_shelf.sel = idx;
+        rc = fsgui_apply_film(idx);
+        if (rc == 0)
+        {
+            fsgui_log_line("ACTIVE: %s (%s, %d B, rc=0)\n",
+                           fsg_active_name, fsg_paths[idx], (int)fsg_last_len);
+            fsgui_cfg_save();
+            NotifyBox(1500, "Film (%d/%d): %s", idx + 1, fsg_shelf.count, fsg_active_name);
+        }
+        else
+        {
+            fsgui_log_line("FAILED: %s (%s, rc=%d)\n",
+                           fsg_names[idx], fsg_paths[idx], rc);
+            NotifyBox(2500, "Film load failed: %s\n%s",
+                      fsg_names[idx], fsgui_apply_error(rc));
+        }
+    }
+    fsg_quick_busy = 0;
 }
 
 static void fsg_trash_hold_task(void *unused)
@@ -1043,10 +1128,50 @@ static unsigned int fsgui_keypress_raw(unsigned int ctx)
         return (unsigned int)fsgui_touch_c5(ev);
 
     p = ev->param;
+    /* Clear matching M-Fn unpress whether LV bar is still open or just closed. */
+    if (p == 0x23 && fsg_mfn_eat_up)
+    {
+        fsg_mfn_eat_up = 0;
+        return FSGUI_KEY_EATEN;
+    }
+
+    if (fsg_lv_open)
+        return fsgui_lv_keypress_raw(ev);
+
     fsg_shortcut_codes(&sc_press, &sc_unpress);
 
     if (!fsg_run)
     {
+        /* Let fsgui_lvbar eat trailing M-Fn / shortcut unpress after bar close */
+        if (fsgui_lv_keypress_raw(ev) == FSGUI_KEY_EATEN)
+            return FSGUI_KEY_EATEN;
+
+        /* Canon R8 1.5.0 SwM_FnButton (0xE010C232): press = 0x22, unpress = 0x23. */
+        if (p == 0x22 && !IS_FAKE(ev) && fsg_mfn_cycle > 0 &&
+            !fsg_task_alive && !gui_menu_shown() && !RECORDING &&
+            lv && !is_movie_mode() && gui_state == GUISTATE_IDLE)
+        {
+            fsg_mfn_eat_up = 1;
+            if (fsg_mfn_cycle == 1)
+            {
+                fsgui_lv_open(0);
+                return FSGUI_KEY_EATEN;
+            }
+            fsg_quick_pending++;
+            if (!fsg_quick_busy)
+            {
+                fsg_quick_busy = 1;
+                if (fsg_quick_stack) { free(fsg_quick_stack); fsg_quick_stack = NULL; }
+                if (!task_create_own_stack("fsg_quick", 0x1e, 0x2000, fsg_quick_cycle_task, 0, &fsg_quick_stack))
+                {
+                    fsg_quick_busy = 0;
+                    fsg_quick_pending = 0;
+                    fsg_mfn_eat_up = 0;
+                    return FSGUI_KEY_PASS;
+                }
+            }
+            return FSGUI_KEY_EATEN;
+        }
         if (sc_unpress >= 0 && p == sc_unpress)
         {
             if (fsg_trash_down || fsg_shortcut_eat_up)
@@ -1083,9 +1208,9 @@ static unsigned int fsgui_keypress_raw(unsigned int ctx)
 
     if (gui_menu_shown())
     {
-        if (p == 0x9F)
+        if (p == 0x9F || p == 0x14 || p == 0x0C)
         {
-            fsg_run = 0;   /* half-shutter also closes us */
+            fsg_run = 0;   /* half-shutter / TRASH / MENU always escape fsgui */
             fsgui_touch_mark_close();
         }
         return FSGUI_KEY_PASS;
@@ -1338,6 +1463,23 @@ static struct menu_entry fsg_gh_menu[] =
 static struct menu_entry fsgui_menu[] =
 {
     {
+        .name   = "LiveView Film Bar",
+        .select = fsgui_sel_lvbar,
+        .help   = "Canon-style translucent Film Sim bar over LiveView (film + WB live).",
+    },
+    {
+        .name   = "LiveView [FILM] pill",
+        .priv   = &fsg_lv_pill,
+        .max    = 1,
+        .choices = (const char *[]) { "OFF", "ON (Photo LV)" },
+        .help   = "Show floating [FILM] touch pill on Photo LiveView.",
+    },
+    {
+        .name   = "No Film",
+        .select = fsgui_sel_off,
+        .help   = "Back to the Picture Style and white balance from before the film.",
+    },
+    {
         .name   = "Film Sim",
         .select = fsgui_sel_shelf,
         .update = fsgui_sel_update,
@@ -1353,7 +1495,14 @@ static struct menu_entry fsgui_menu[] =
         .priv   = &fsg_shortcut_btn,
         .min    = 0, .max = 4,
         .choices = (const char *[]) { "OFF", "REC (Photo LV)", "* AE-Lock", "AF Point [ ]", "TRASH (hold=ML)" },
-        .help   = "One-tap Film Shelf in Photo LV (press again to close). TRASH stays free for ML Menu.",
+        .help   = "One-tap full Film Shelf in Photo LV (press again to close). TRASH hold opens ML Menu.",
+    },
+    {
+        .name   = "M-Fn button",
+        .priv   = &fsg_mfn_cycle,
+        .max    = 2,
+        .choices = (const char *[]) { "OFF", "LiveView Film Bar", "Next film (instant)" },
+        .help   = "M-Fn (0x22) in Photo LV: open translucent Film Bar or switch film directly.",
     },
     {
         .name   = "Colour Wheel",
@@ -1421,9 +1570,13 @@ static unsigned int fsgui_deinit(void)
     int i;
     fsg_run = 0;
     fsg_trash_down = 0;
+    fsg_quick_pending = 0;
+    fsgui_lv_stop();
     ml_ui_capture_inputs = 0;
-    for (i = 0; i < 40 && (fsg_task_alive || fsg_trash_task_active); i++) msleep(50);
+    for (i = 0; i < 40 && (fsg_task_alive || fsg_trash_task_active || fsg_quick_busy); i++) msleep(50);
     if (!fsg_task_alive && fsg_draw_stack) { free(fsg_draw_stack); fsg_draw_stack = NULL; }
+    if (!fsg_trash_task_active && fsg_trash_stack) { free(fsg_trash_stack); fsg_trash_stack = NULL; }
+    if (!fsg_quick_busy && fsg_quick_stack) { free(fsg_quick_stack); fsg_quick_stack = NULL; }
     return 0;
 }
 
@@ -1445,4 +1598,6 @@ MODULE_PROPHANDLERS_END()
 
 MODULE_CONFIGS_START()
     MODULE_CONFIG(fsg_shortcut_btn)
+    MODULE_CONFIG(fsg_mfn_cycle)
+    MODULE_CONFIG(fsg_lv_pill)
 MODULE_CONFIGS_END()

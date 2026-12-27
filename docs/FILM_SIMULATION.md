@@ -37,6 +37,19 @@ boot; `fsgui.auto.wb` / `fsgui.auto.lens` also exist).
   **`SET` applies** the selected film to User Def 1 and writes the `.REC` WB recipe;
   `MENU`/`Q` exits. Scrolling is safe; only an explicit `SET` (or `Load film from card`)
   touches PropMgr/NVRAM.
+- **LiveView film bar** (`M-Fn`, a tap on the `[FILM]` box, or `Film ▸ LiveView Film Bar`;
+  photo LiveView only): the films on a translucent strip over the live picture. The strip is a
+  ring: `◄/►`, the dials, a tap or a swipe go on past the first and the last film; `▲/▼` jumps to
+  the next group. The card that you stay on is applied by itself. `INFO` shows the white balance
+  tab, `SET`, `MENU` or half-press closes. `LIVE` stands on the card that the camera really shows.
+  - **No film** is the card between the last and the first film (also `Film ▸ No Film`): it brings
+    back the Picture Style and the white balance from before the film. They are kept in
+    `ML/SETTINGS/FILMSEL.CFG`. A white balance chosen in Canon's menu after the film stays.
+  - A film without `WB_MODE` in its `.REC` gets your own white balance, not that of the film before.
+  - The card is written once, when the bar closes: `FILMSEL.CFG` and one line in `FSGUI.LOG` with
+    the key codes. A key that the bar has no use for shows as `key XX` in the footer.
+  - Checked in QEMU (keys, drawing, loading of films) and with host tests; the white balance
+    and the touch ring are not yet tried on a camera.
 - **Colour Creator** (`Film ▸ Colour Wheel`): 12-wedge wheel — saturation / luminance / hue
   rotation per wedge; `INFO` changes the panel (wheel, tone,
   FX, slots), `PLAY` saves to one of 10 slots (`ML/FILM/WHEEL*.fs`); bake them on the
@@ -51,7 +64,7 @@ boot; `fsgui.auto.wb` / `fsgui.auto.lens` also exist).
   `Reload ML/FILM/ from SD`, `Backup User Def 1 -> SD` (`ML/LOGS/FLAVOR1.BIN`),
   save/load `.fs` recipe, `Bake wheel -> BAKED.BIN`, `Advanced: aspect / WB / tools`.
 - Safety: no SD scan in `MODULE_INIT` (film scan runs once boot settles / on opening the shelf);
-  writes only on `SET`/load; no `LCD_Palette`/`EngDrvOut`; logging to `ML/LOGS/FSGUI.LOG`.
+  writes only on `SET`/load, or in the film bar on the card you stay on; no `LCD_Palette`/`EngDrvOut`; logging to `ML/LOGS/FSGUI.LOG`.
 
 ![Film Shelf on the R8](img/site_r8_film_shelf.jpg)
 
@@ -156,7 +169,7 @@ ML/FILM/BAKED.BIN / .REC    output of "Bake wheel -> BAKED.BIN"
 ML/FILMSIM/SHELF.DAT        shelf art (ColorChecker output, scope, labels) — optional art
 ML/DATA/FILMCAN.DAT         legacy canister labels (optional)
 ML/LOGS/FLAVOR1.BIN         backup of the current User Def 1 blob
-ML/SETTINGS/FILMSEL.CFG     film that is active
+ML/SETTINGS/FILMSEL.CFG     film that is active, and the WB and Picture Style from before it
 ML/LOGS/FSGUI.LOG           action log
 ```
 

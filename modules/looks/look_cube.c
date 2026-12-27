@@ -1,23 +1,23 @@
-/* fsg_cube.c - read an Adobe/Resolve .cube file of any size into a 17^3 cube.
+/* look_cube.c - read an Adobe/Resolve .cube file of any size into a 17^3 cube.
  *
  * The file is read once and nothing but the 17^3 result is kept: every line of
  * the table is added to the few result nodes that lie next to it, with the
  * weights of tetrahedral interpolation. 17, 33 and 65 fit exactly.
  */
-#include "fsg_import.h"
+#include "look_read.h"
 
-#ifdef FSG_HOST_TEST
+#ifdef LOOK_HOST_TEST
 #include <stdlib.h>
 #else
 #include <dryos.h>
 #endif
 #include <string.h>
 
-#define N FSG_IMP_N
+#define N LOOK_N
 #define ONE 4096                    /* weights */
 #define MICRO 1000000               /* numbers in the file, in millionths */
 
-int fsg_src_get(fsg_src_t *s)
+int look_src_get(look_src_t *s)
 {
     if (s->pos >= s->len)
     {
@@ -29,20 +29,20 @@ int fsg_src_get(fsg_src_t *s)
     return (unsigned char)s->buf[s->pos++];
 }
 
-const char *fsg_import_error(int code)
+const char *look_read_error(int code)
 {
     switch (code)
     {
-    case FSG_IMP_OK:        return "ok";
-    case FSG_IMP_E_MEM:     return "not enough memory";
-    case FSG_IMP_E_FORMAT:  return "not a file I can read";
-    case FSG_IMP_E_SHORT:   return "the file is cut short";
-    case FSG_IMP_E_1D3D:    return "1D + 3D .cube is not supported";
-    case FSG_IMP_E_LOG:     return "made for Log video, not for this shelf";
-    case FSG_IMP_E_BIG:     return "profile table is larger than 64";
-    case FSG_IMP_E_TABLE:   return "profile table can't be read";
-    case FSG_IMP_E_PROFILE: return "needs a profile that is not in the file";
-    case FSG_IMP_E_EMPTY:   return "no colour or tone settings in it";
+    case LOOK_OK:        return "ok";
+    case LOOK_E_MEM:     return "not enough memory";
+    case LOOK_E_FORMAT:  return "not a file I can read";
+    case LOOK_E_SHORT:   return "the file is cut short";
+    case LOOK_E_1D3D:    return "1D + 3D .cube is not supported";
+    case LOOK_E_LOG:     return "made for Log video, not for this shelf";
+    case LOOK_E_BIG:     return "profile table is larger than 64";
+    case LOOK_E_TABLE:   return "profile table can't be read";
+    case LOOK_E_PROFILE: return "needs a profile that is not in the file";
+    case LOOK_E_EMPTY:   return "no colour or tone settings in it";
     default:                return "error";
     }
 }
@@ -64,7 +64,7 @@ static const char *after_word(const char *s, const char *word)
     return 0;
 }
 
-int fsg_import_log_name(const char *name)
+int look_log_name(const char *name)
 {
     static const char *const words[] = {
         "clog", "c-log", "canon log", "slog", "s-log", "vlog", "v-log", "logc",
@@ -129,15 +129,15 @@ static const char *number(const char *p, int32_t *out)
 }
 
 /* One line without its end, cut at n - 1. Returns 0 at the end of the file. */
-static int read_line(fsg_src_t *s, char *b, int n)
+static int read_line(look_src_t *s, char *b, int n)
 {
     int c, i = 0;
-    c = fsg_src_get(s);
+    c = look_src_get(s);
     if (c < 0) return 0;
     while (c >= 0 && c != '\n' && c != '\r')
     {
         if (i < n - 1) b[i++] = (char)c;
-        c = fsg_src_get(s);
+        c = look_src_get(s);
     }
     b[i] = 0;
     return 1;
@@ -146,10 +146,11 @@ static int read_line(fsg_src_t *s, char *b, int n)
 /* Where the 17 nodes lie on one axis of the file's table. */
 typedef struct { int lo[N]; short fr[N]; } axis_t;
 
-static void make_axis(axis_t *a, int size, int32_t dmin, int32_t dmax)
+static int make_axis(axis_t *a, int size, int32_t dmin, int32_t dmax)
 {
     int i;
     float span = (float)dmax - (float)dmin;
+    if (!(span > 0.0f)) return 0;
     for (i = 0; i < N; i++)
     {
         float v = (float)(i * (MICRO / (N - 1)));
@@ -162,6 +163,7 @@ static void make_axis(axis_t *a, int size, int32_t dmin, int32_t dmax)
         a->lo[i] = lo;
         a->fr[i] = (short)((p - (float)lo) * (float)ONE + 0.5f);
     }
+    return 1;
 }
 
 /* Tetrahedral weight of one corner of a cell: the smallest fraction of the axes
@@ -210,10 +212,10 @@ static uint8_t to_byte(uint32_t acc)            /* ONE * 65535 -> 255 */
     return (uint8_t)((v * 255u + 32767u) / 65535u);
 }
 
-int fsg_cube_read(fsg_src_t *src, int log_name, uint8_t *out)
+int look_cube_read(look_src_t *src, int log_name, uint8_t *out)
 {
     char line[256];
-    int size3 = 0, size1 = 0, size, r = 0, g = 0, b = 0, rc = FSG_IMP_E_SHORT, i, c;
+    int size3 = 0, size1 = 0, size, r = 0, g = 0, b = 0, rc = LOOK_E_SHORT, i, c;
     int32_t dmin[3] = { 0, 0, 0 }, dmax[3] = { MICRO, MICRO, MICRO };
     axis_t ax[3];
     uint32_t *acc = 0;
@@ -233,24 +235,25 @@ int fsg_cube_read(fsg_src_t *src, int log_name, uint8_t *out)
             if (acc) continue;
             if (!strncmp(p, "TITLE", 5))
             {
-                i = fsg_import_log_name(p + 5);
+                i = look_log_name(p + 5);
                 if (i > log_name) log_name = i;
             }
             else if (!strncmp(p, "LUT_3D_SIZE", 11))
                 size3 = whole(p + 11);
             else if (!strncmp(p, "LUT_1D_SIZE", 11))
                 size1 = whole(p + 11);
-            else if (!strncmp(p, "DOMAIN_M", 8) && (p[8] == 'I' || p[8] == 'A'))
+            else if ((!strncmp(p, "DOMAIN_MIN", 10) || !strncmp(p, "DOMAIN_MAX", 10)) &&
+                     (p[10] == ' ' || p[10] == '\t'))
             {
                 int32_t *d = (p[8] == 'I') ? dmin : dmax;
                 const char *t = p + 10;
                 for (i = 0; i < 3 && t; i++) t = number(t, &d[i]);
-                if (!t) { rc = FSG_IMP_E_FORMAT; break; }
+                if (!t) { rc = LOOK_E_FORMAT; break; }
             }
             else if (!strncmp(p, "LUT_3D_INPUT_RANGE", 18) || !strncmp(p, "LUT_1D_INPUT_RANGE", 18))
             {
                 const char *t = number(p + 18, &v[0]);
-                if (!t || !number(t, &v[1])) { rc = FSG_IMP_E_FORMAT; break; }
+                if (!t || !number(t, &v[1])) { rc = LOOK_E_FORMAT; break; }
                 for (i = 0; i < 3; i++) { dmin[i] = v[0]; dmax[i] = v[1]; }
             }
             continue;
@@ -259,16 +262,16 @@ int fsg_cube_read(fsg_src_t *src, int log_name, uint8_t *out)
         size = size3 ? size3 : size1;
         if (!acc)                               /* first line of the table */
         {
-            if (size3 && size1) { rc = FSG_IMP_E_1D3D; break; }
-            if (size < 2 || (size3 && size > 129) || size > 65536) { rc = FSG_IMP_E_FORMAT; break; }
+            if (size3 && size1) { rc = LOOK_E_1D3D; break; }
+            if (size < 2 || (size3 && size > 129) || size > 65536) { rc = LOOK_E_FORMAT; break; }
             for (i = 0; i < 3; i++)
             {
                 if (dmax[i] <= dmin[i]) break;
-                make_axis(&ax[i], size, dmin[i], dmax[i]);
+                if (!make_axis(&ax[i], size, dmin[i], dmax[i])) break;
             }
-            if (i < 3) { rc = FSG_IMP_E_FORMAT; break; }
+            if (i < 3) { rc = LOOK_E_FORMAT; break; }
             acc = malloc(N * N * N * 3 * sizeof *acc);
-            if (!acc) { rc = FSG_IMP_E_MEM; break; }
+            if (!acc) { rc = LOOK_E_MEM; break; }
             memset(acc, 0, N * N * N * 3 * sizeof *acc);
         }
 
@@ -282,7 +285,7 @@ int fsg_cube_read(fsg_src_t *src, int log_name, uint8_t *out)
         }
         if (!p)                                 /* the last line may be half there */
         {
-            if (src->len) rc = FSG_IMP_E_FORMAT;
+            if (src->len) rc = LOOK_E_FORMAT;
             break;
         }
 
@@ -290,7 +293,7 @@ int fsg_cube_read(fsg_src_t *src, int log_name, uint8_t *out)
         {
             splat3(acc, ax, r, g, b, q);
             if (++r == size) { r = 0; if (++g == size) { g = 0; b++; } }
-            if (b == size) { rc = FSG_IMP_OK; break; }
+            if (b == size) { rc = LOOK_OK; break; }
         }
         else                                    /* three curves: keep them in the first rows */
         {
@@ -300,12 +303,12 @@ int fsg_cube_read(fsg_src_t *src, int log_name, uint8_t *out)
                     int d = r - ax[c].lo[i], w = ax[c].fr[i];
                     if (d == 0 || d == 1) acc[i * 3 + c] += (uint32_t)(d ? w : ONE - w) * q[c];
                 }
-            if (++r == size) { rc = FSG_IMP_OK; break; }
+            if (++r == size) { rc = LOOK_OK; break; }
         }
     }
 
-    if (rc == FSG_IMP_E_SHORT && !acc) rc = FSG_IMP_E_FORMAT;   /* no table at all */
-    if (rc == FSG_IMP_OK)
+    if (rc == LOOK_E_SHORT && !acc) rc = LOOK_E_FORMAT;   /* no table at all */
+    if (rc == LOOK_OK)
     {
         uint8_t *o = out;
         for (b = 0; b < N; b++)
@@ -320,7 +323,7 @@ int fsg_cube_read(fsg_src_t *src, int log_name, uint8_t *out)
         /* A Log conversion turns the darkest sixteenth, which Log never uses, into
          * plain black. The name alone is not enough: "vlog look" is a fair name. */
         o = out + ((N + 1) * N + 1) * 3;
-        if (log_name == 2 || (log_name && o[0] <= 3 && o[1] <= 3 && o[2] <= 3)) rc = FSG_IMP_E_LOG;
+        if (log_name == 2 || (log_name && o[0] <= 3 && o[1] <= 3 && o[2] <= 3)) rc = LOOK_E_LOG;
     }
     free(acc);
     return rc;

@@ -1,4 +1,4 @@
-/* fsg_lr_data.h - how Lightroom's sliders change a picture, as tables.
+/* look_lr_data.h - how Lightroom's sliders change a picture, as tables.
  *
  * Made from Camera Raw 18.7 renders of a synthetic colour chart that the
  * RAWmakase project measured and published (tests/corpus/camera-raw and
@@ -25,8 +25,8 @@
  *   OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
  *   SOFTWARE.
  */
-#ifndef FSG_LR_DATA_H
-#define FSG_LR_DATA_H
+#ifndef LOOK_LR_DATA_H
+#define LOOK_LR_DATA_H
 
 #include <stdint.h>
 
@@ -518,4 +518,4 @@ static const int16_t lr_lum[4][4][17] = {
     },
 };
 
-#endif /* FSG_LR_DATA_H */
+#endif /* LOOK_LR_DATA_H */
