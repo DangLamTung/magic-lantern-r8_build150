@@ -71,6 +71,7 @@ The camera has four readouts for RAW, chosen by the Canon movie mode and by *Sta
 | 1:1 zoom | 6192×4120 | square, no binning | LiveView zoom 5× or 10× |
 
 50/60p is refused: Canon's `SensorDriverState` asserts when RAW is on at 50p.
+RAW video switches itself off when the camera is changed to 50/60p, and while Open Gate is on.
 
 ## 3. What has been recorded
 

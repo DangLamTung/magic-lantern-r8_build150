@@ -23,7 +23,6 @@
  */
 
 #include "craw_crx.h"
-#include "r8_addrs.h"
 #include "../../r8_common/r8_strbuf.h"
 
 #include <dryos.h>

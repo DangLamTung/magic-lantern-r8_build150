@@ -9,10 +9,11 @@
  * A clip that loses power mid-write leaves a trailing VIDF whose blockSize runs past
  * EOF (M14-1241.MLV: last VIDF claims 1,288,256 B with less than that left in the file),
  * and every decoder then reports a broken last frame. At clip start we record the file
- * name; on the next module load we look at that file and, if the last block overruns,
+ * name, and remove it again when the clip was closed properly. If it is still there at the
+ * next REC start, we look at that file and, if the last block overruns,
  * retype it to "NULL" with the size that is actually present so decoders skip it.
  * Only the 8-byte block header is rewritten, never the payload. */
-void mlv_r8_tail_repair(void)
+static void repair_last_clip(void)
 {
     char path[64];
     char name[64];
@@ -77,3 +78,10 @@ void mlv_r8_tail_repair(void)
     FIO_CloseFile(f);
 }
 
+void mlv_r8_tail_repair(void)
+{
+    uint32_t size;
+    if (FIO_GetFileSize("ML/LOGS/LAST_MLV.TXT", &size) != 0) return;
+    repair_last_clip();
+    FIO_RemoveFile("ML/LOGS/LAST_MLV.TXT");
+}

@@ -1,7 +1,6 @@
 /** 4K RAW frames of the full sensor width, see f4k.h. ROM addresses: EOS R8 1.5.0. */
 
 #include "f4k.h"
-#include "r8_addrs.h"
 #include "../../r8_common/r8_mem.h"
 #include "../../r8_common/r8_strbuf.h"
 #include "f4k_sync.h"
