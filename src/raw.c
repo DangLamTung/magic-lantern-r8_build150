@@ -2956,7 +2956,7 @@ int can_use_raw_overlays_menu()
 #ifdef CONFIG_RAW_LIVEVIEW
         /* in LiveView: we can display the raw overlays no matter what */
         /* so use them also for sRAW and mRAW, even if this may not work in QR mode */
-        int raw = pic_quality & 0x60000;
+        int raw = PICQ_HAS_RAW(pic_quality);
         if (lv && raw)
             return 1;
 #endif
