@@ -66,6 +66,38 @@ int ml_started = 0; // 1 after ML is fully loaded
 int ml_gui_initialized = 0; // 1 after gui_main_task is started 
 struct task *first_task = 0; // first item in the array of task structs
 
+#if defined(CONFIG_R8)
+/* The last task switches on each CPU core, for the crash log: which task ran while the frame that
+ * was not finished in time was on its way to memory. */
+#define SWITCH_COUNT 256u
+static struct { const char *name; uint32_t us; } switch_log[2][SWITCH_COUNT];
+static volatile uint32_t switch_pos[2];
+static volatile int switch_stop;            /* 1 from the first assert until the log is on the card */
+static uint32_t switch_stop_us;
+
+static void switch_note(const char *name)
+{
+    uint32_t core;
+    asm volatile("mrc p15, 0, %0, c0, c0, 5" : "=r"(core));
+    core &= 3;
+    if (switch_stop || core > 1) return;
+    uint32_t i = switch_pos[core]++ % SWITCH_COUNT;
+    switch_log[core][i].name = name;
+    switch_log[core][i].us = GET_DIGIC_TIMER();
+}
+
+/* Task switch number i (0 = newest) on a core: its name and how many us before the assert it
+ * started. Returns 0 when there is none. */
+int r8_switch_get(int core, uint32_t i, const char **name, uint32_t *us_before)
+{
+    if (i >= SWITCH_COUNT || i >= switch_pos[core]) return 0;
+    uint32_t k = (switch_pos[core] - 1u - i) % SWITCH_COUNT;
+    *name = switch_log[core][k].name;
+    *us_before = (switch_stop_us - switch_log[core][k].us) & 0xFFFFF;   /* 20-bit timer */
+    return 1;
+}
+#endif
+
 /**
  * Called by DryOS when it is dispatching (or creating?)
  * a new task.
@@ -107,6 +139,10 @@ my_task_dispatch_hook(
 
     if (!next_task)
         return;
+
+#if defined(CONFIG_R8)
+    switch_note(next_task->name);
+#endif
 
 #ifdef CONFIG_NEW_DRYOS_TASK_HOOKS
     /* on new DryOS, first argument is not context; get it from the task structure */
@@ -782,6 +818,9 @@ void assert_saved()
     assert_saved_key = assert_key;
     assert_key = 0;
     assert_more = 0;
+#if defined(CONFIG_R8)
+    switch_stop = 0;
+#endif
 }
 
 /* returns 1 if this one shall be saved */
@@ -808,6 +847,8 @@ static void assert_save_crash_log(char* msg, char* file, int line, uint32_t lr)
     if (dm_obj >= 0x1000u && dm_obj < 0x40000000u && (dm_obj & 3u) == 0u)
         *(volatile uint32_t *)(dm_obj + 12u) = 0u;
     if (!assert_is_first(file, line)) return;
+    switch_stop_us = GET_DIGIC_TIMER();
+    switch_stop = 1;
     uint32_t isp_comp = *(volatile uint32_t *)0x00017960u;
     uint32_t isp_wait = *(volatile uint32_t *)0x00017968u;
     uint32_t isp_miss = isp_wait & ~isp_comp;
@@ -821,6 +862,14 @@ static void assert_save_crash_log(char* msg, char* file, int line, uint32_t lr)
      * "Prev-Job is Not Complete" message, also only when MainRaw (bit 1) is missing. */
     uint32_t raw_now = (lv && (isp_miss & 2u)) ? ((uint32_t (*)(uint32_t))0xE08488ADu)(1) : 0u;
     uint32_t raw_start = 0;
+    /* Still moving 300 us later = the picture is only late. Not moving = the DMA has stopped. */
+    int raw_moved = 0;
+    if (raw_now)
+    {
+        uint32_t t0 = GET_DIGIC_TIMER();
+        for (int i = 0; i < 100000 && ((GET_DIGIC_TIMER() - t0) & 0xFFFFF) < 300; i++);
+        raw_moved = (int)(((uint32_t (*)(uint32_t))0xE08488ADu)(1) - raw_now);
+    }
     extern uint32_t sync_caches_max_us;
     extern volatile int ml_fio_last_ms, ml_fio_busy;
     int job_pprch = -1, job_mode = -1;
@@ -858,14 +907,14 @@ static void assert_save_crash_log(char* msg, char* file, int line, uint32_t lr)
         "at %s:%d, %s:%x\n"
         "lv:%d mode:%d\n"
         "isp: comp=%x wait=%x miss=%x corr=%x vd=%d sd=%d dp=%d\n"
-        "job: pprch=%d mode=%d err=%x raw=%x/%x\n"
+        "job: pprch=%d mode=%d err=%x raw=%x/%x moved=%d\n"
         "ml: card=%d ms ago busy=%d irqoff=%d us t=%d ms\n"
         "r8rp: rp=%x/%x r1=%x/%x rs=%x/%x ol=%x/%x en=%d/%d c5=%x\n\n",
         msg,
         file, line, get_current_task_name(), lr,
         lv, shooting_mode,
         isp_comp, isp_wait, isp_miss, corr_msk, (int)isp_vd, (int)sd_acc, (int)dp_flg,
-        job_pprch, job_mode, job_err, (unsigned)raw_now, (unsigned)raw_start,
+        job_pprch, job_mode, job_err, (unsigned)raw_now, (unsigned)raw_start, raw_moved,
         get_ms_clock() - ml_fio_last_ms, ml_fio_busy, (int)sync_caches_max_us, get_ms_clock(),
         (unsigned)rp_got, (unsigned)rp_exp,
         (unsigned)r1_got, (unsigned)r1_exp,
