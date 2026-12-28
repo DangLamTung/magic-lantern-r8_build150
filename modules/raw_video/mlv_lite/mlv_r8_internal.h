@@ -114,6 +114,8 @@ extern volatile struct frame_slot slots[MLV_MAX_SLOTS];
 extern int total_slot_count, valid_slot_count;
 extern volatile int slot_crx_bytes[MLV_MAX_SLOTS];
 extern void * crm_mem;
+extern void * spare_mem;
+extern int spare_mem_size;
 extern volatile int crm_clip;
 extern volatile int buffer_full;
 extern volatile uint32_t edmac_active;

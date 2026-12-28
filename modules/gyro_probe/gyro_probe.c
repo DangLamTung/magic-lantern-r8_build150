@@ -1398,6 +1398,7 @@ static void auto_rec_task(void *arg)
     (void)arg;
     int lv_stable = 0;
     int rec_idle_ticks = 0;
+    int missed = 0;             /* a clip is being recorded without a gyro log */
     int retry_at = 0;           /* after a failed start: not again before this time */
     int last_state = -1;
     uint32_t last_rec_t = 0;
@@ -1442,6 +1443,17 @@ static void auto_rec_task(void *arg)
 
             if (!gp_sync_active)
             {
+                int rec = 0;
+                if (prop_read_int(PROP_MVR_REC_START, &rec))
+                {
+                    if (rec) missed = 1;
+                    else if (missed)
+                    {
+                        missed = 0;
+                        gp_logf("REC without gyro log, now %d ms: %s\n", (int)get_ms_clock(),
+                                retry_at ? "start failed (memory or timer)" : "not started yet");
+                    }
+                }
                 if (get_ms_clock() < 10000 || get_ms_clock() < retry_at)
                 {
                     lv_stable = 0;
@@ -1464,7 +1476,7 @@ static void auto_rec_task(void *arg)
                     (void)gcs_find_latest_mp4(gcs_mp4_before, sizeof(gcs_mp4_before));
                 last_state = -1;
                 last_rec_t = 0;
-                if (!auto_arm()) retry_at = get_ms_clock() + 5000;
+                retry_at = auto_arm() ? 0 : get_ms_clock() + 5000;
                 msleep(50);
                 continue;
             }

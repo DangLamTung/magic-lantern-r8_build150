@@ -369,6 +369,8 @@ volatile                 struct frame_slot slots[MLV_MAX_SLOTS];      /* frame s
 GUARDED_BY(settings_sem) int total_slot_count = 0;           /* how many frame slots we have (including the reserved ones) */
 GUARDED_BY(settings_sem) int valid_slot_count = 0;           /* total minus reserved */
 volatile                 int slot_crx_bytes[COUNT(slots)];   /* .CRM: size of the CRX sample in each slot */
+GUARDED_BY(settings_sem) void * spare_mem = 0;               /* largest piece of normal memory without frame slots */
+GUARDED_BY(settings_sem) int spare_mem_size = 0;
 GUARDED_BY(settings_sem) void * crm_mem = 0;                 /* .CRM: tables and header, CRM_REC_MEM bytes */
 volatile                 int crm_clip = 0;                   /* this clip is a .CRM file */
 GUARDED_BY(LiveViewTask) int capture_slot = -1;              /* in what slot are we capturing now (index) */
@@ -1758,6 +1760,12 @@ void add_slots(intptr_t ptr, int size, int dram_ch, int max_frame_size)
     }
 
     add_reserved_slots((void*)ptr, dram_ch, group_size / max_frame_size);
+
+    if (!dram_ch && size > spare_mem_size)
+    {
+        spare_mem = (void *) ptr;
+        spare_mem_size = size;
+    }
 }
 
 /* FULL_4K: take the buffers, and the memory for the .CRM header, from the start of the blocks */
@@ -1896,6 +1904,8 @@ void free_buffers()
     fullsize_buffers[0] = 0;
     full_4k_buffers = 0;
     crm_mem = 0;
+    spare_mem = 0;
+    spare_mem_size = 0;
 
     if (fullsize_buffers[1] && raw_info.buffer)
     {
@@ -1999,6 +2009,8 @@ int setup_buffers()
     /* discard old full-size buffers */
     fullsize_buffers[0] = fullsize_buffers[1] = fullsize_buffers[2] = 0;
     crm_mem = 0;
+    spare_mem = 0;
+    spare_mem_size = 0;
     full_4k_buffers = 0;
     full_4k_largest = 0;
     memset(full_4k_used, 0, sizeof(full_4k_used));
