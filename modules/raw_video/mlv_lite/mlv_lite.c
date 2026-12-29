@@ -369,6 +369,8 @@ volatile                 struct frame_slot slots[MLV_MAX_SLOTS];      /* frame s
 GUARDED_BY(settings_sem) int total_slot_count = 0;           /* how many frame slots we have (including the reserved ones) */
 GUARDED_BY(settings_sem) int valid_slot_count = 0;           /* total minus reserved */
 volatile                 int slot_crx_bytes[COUNT(slots)];   /* .CRM: size of the CRX sample in each slot */
+GUARDED_BY(settings_sem) void * spare_mem = 0;               /* largest piece of normal memory without frame slots */
+GUARDED_BY(settings_sem) int spare_mem_size = 0;
 GUARDED_BY(settings_sem) void * crm_mem = 0;                 /* .CRM: tables and header, CRM_REC_MEM bytes */
 volatile                 int crm_clip = 0;                   /* this clip is a .CRM file */
 GUARDED_BY(LiveViewTask) int capture_slot = -1;              /* in what slot are we capturing now (index) */
@@ -1758,6 +1760,12 @@ void add_slots(intptr_t ptr, int size, int dram_ch, int max_frame_size)
     }
 
     add_reserved_slots((void*)ptr, dram_ch, group_size / max_frame_size);
+
+    if (!dram_ch && size > spare_mem_size)
+    {
+        spare_mem = (void *) ptr;
+        spare_mem_size = size;
+    }
 }
 
 /* FULL_4K: take the buffers, and the memory for the .CRM header, from the start of the blocks */
@@ -1896,6 +1904,8 @@ void free_buffers()
     fullsize_buffers[0] = 0;
     full_4k_buffers = 0;
     crm_mem = 0;
+    spare_mem = 0;
+    spare_mem_size = 0;
 
     if (fullsize_buffers[1] && raw_info.buffer)
     {
@@ -1999,6 +2009,8 @@ int setup_buffers()
     /* discard old full-size buffers */
     fullsize_buffers[0] = fullsize_buffers[1] = fullsize_buffers[2] = 0;
     crm_mem = 0;
+    spare_mem = 0;
+    spare_mem_size = 0;
     full_4k_buffers = 0;
     full_4k_largest = 0;
     memset(full_4k_used, 0, sizeof(full_4k_used));
@@ -3590,7 +3602,10 @@ unsigned int FAST raw_rec_vsync_cbr(unsigned int unused)
     /* advance to next buffer for the upcoming capture */
     int next_fullsize_buffer_pos = (fullsize_buffer_pos + 1) % 2;
 
+    int queued = dbg_frames_queued;
+    gyro_raw_event(dbg_vsync_calls);
     process_frame(next_fullsize_buffer_pos);
+    if (dbg_frames_queued != queued) gyro_raw_saved(frame_count - 2, dbg_vsync_calls);
 
     fullsize_buffer_pos = next_fullsize_buffer_pos;
 
@@ -4201,6 +4216,7 @@ void raw_video_rec_task(uint32_t card_index)
 
         init_mlv_chunk_headers(&raw_info);
         audio_start();
+        gyro_clip_start();
         written_total[card_index] = written_chunk[card_index] =
             crm_clip ? crm_rec_open(f) : write_mlv_chunk_headers(f, mlv_chunk, card_index);
         if (!written_chunk[card_index])
@@ -4580,6 +4596,7 @@ abort_and_check_early_stop:
 
     /* wait until the other tasks calm down */
     wait_lv_frames(2);
+    if (card_index == 0) gyro_raw_stop();
 
     /* signal end of recording to the compression task */
     msg_queue_post(compress_mq, INT_MIN);
@@ -4805,6 +4822,7 @@ cleanup:
             if (dbg_frames_written == 0)
                 NotifyBox(8000, "RAW: 0 frames saved\n%s", dbg_reason_txt);
         }
+        gyro_clip_finish();
         crx_clip_stop();
         take_semaphore(settings_sem, 0);
         free_buffers();
@@ -4838,9 +4856,15 @@ cleanup:
         if (crm_clip && dbg_frames_written)
         {
             int lost, frames = crm_rec_frames(&lost);
-            NotifyBox(10000, "%s.CRM: %d frames, %d lost\n%d KB/frame, %s\n%s", clip_name(), frames, lost,
+            const char * gyro = gyro_raw_result();
+            NotifyBox(10000, "%s.CRM: %d frames, %d lost\n%d KB/frame, %s\n%s%s%s", clip_name(), frames, lost,
                       (int)(crx_stat.size_sum / MAX(crx_stat.frames, 1) / 1024),
-                      crm_rec_error() ? crm_rec_error() : "header OK", dbg_reason_txt);
+                      crm_rec_error() ? crm_rec_error() : "header OK", dbg_reason_txt,
+                      gyro ? "\n" : "", gyro ? gyro : "");
+        }
+        else if (dbg_frames_written && gyro_raw_result())
+        {
+            NotifyBox(8000, "%s.MLV: %d frames\n%s", clip_name(), dbg_frames_written, gyro_raw_result());
         }
         raw_recording_state = RAW_IDLE;
         mlv_rec_call_cbr(MLV_REC_EVENT_STOPPED, NULL);

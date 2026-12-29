@@ -227,10 +227,11 @@ Clip data (`ffprobe`, hashes) for stock 4K50 10-bit, Open Gate 10-bit 50p and th
 | Recording | File next to the clip | Aligned to the video? |
 |---|---|---|
 | **Open Gate** `3840×2560` 25p, 8 or 10-bit, Digital IS OFF, fixed shutter | `MVI_xxxx.GCSV` | Yes, checked against the picture at 1/50 |
-| 4K `3840×2160` 25p, same conditions | `MVI_xxxx.GCSV` | Written as aligned; accuracy **not proven** |
+| 4K `3840×2160` 25p, same conditions | `MVI_xxxx.GCSV` | Yes, checked against the picture (H.264) |
 | 24/30/50/60p, anything else | `MVI_xxxx_RAW.GCSV` | **No** |
 
-- **With Open Gate**: from the logs of two real clips (`MVI_7799` 8-bit, `MVI_7839` 10-bit) the module code makes an aligned file. In Gyroflow's own core, `MVI_7839` goes from 5.5 px of shake to 0.5 px (at 960 px width). The camera itself has not written such a file yet.
+- **With Open Gate**: from the logs of two real clips (`MVI_7799` 8-bit, `MVI_7839` 10-bit) the module code makes an aligned file. In Gyroflow's own core, `MVI_7839` goes from 5.5 px of shake to 0.5 px (at 960 px width). On 2026-12-27 the camera wrote aligned files itself: 6 H.264 25p clips (2 Open Gate, 4 in 4K) match the movement in the picture within ±0.5 ms. 4 other 4K clips of that evening got no gyro file; the reason is not known.
+- **RAW video**: MLV and CRM clips get a gyro file too, aligned for 1:1 CRX/CRM sizes such as 6016×3400. Checked on a computer, not yet on the camera ([details](docs/GYRO.md#raw-video-mlv-and-crm)).
 - **Use**: `Gyro log: start`, REC, stop REC, `Gyro log: stop (save GCSV)`. Keep it under about 60 s and record one clip per log.
 - Do not load `eislog.mo` together with `gyroprb.mo`.
 
@@ -357,7 +358,7 @@ export PATH="/path/to/arm-gnu-toolchain-13.3.../bin:$PATH"
 make -C platform/R8.150 CROSS_COMPILE=arm-none-eabi- build/autoexec.bin build/R8_150.sym
 
 # modules (each links against R8_150.sym; build the ones you need)
-for m in fsgui looks fspost fshook lvlut ogate ogqpmax xpan_mmu ogprobe audiose gyro_probe batt_v raw_video/mlv_lite; do
+for m in fsgui looks fspost dev_tools/fshook lvlut ogate ogqpmax xpan_mmu dev_tools/ogprobe audiose gyro_probe batt_v raw_video/mlv_lite; do
   make -C modules/$m CROSS_COMPILE=arm-none-eabi- || break
 done
 

@@ -3,6 +3,7 @@
 
 #include <stdint.h>
 #include "gyro_sync_math.h"
+#include "gyro_raw_match.h"
 
 #define GP_DMB() __asm__ __volatile__ ("mcr p15, 0, %0, c7, c10, 5" :: "r" (0) : "memory")
 
@@ -126,6 +127,15 @@ extern volatile uint32_t gp_sync_imu_last_timer;
 extern volatile uint32_t gp_sync_imu_us_acc;
 extern volatile uint32_t gp_sync_clock_seq;
 extern int gp_sync_have_prev;
+
+/* RAW clips (gyro_raw.c): other rings, and they stop when they are full instead of starting again,
+ * because the file needs the start of the clip. */
+#define RAW_IMU_PERIOD_US 1000
+extern volatile int gp_raw_on;
+extern volatile uint32_t gp_raw_imu_cap;
+extern struct gyro_raw_vd *gp_raw_vd;
+extern volatile uint32_t gp_raw_vd_n;
+extern uint32_t gp_raw_vd_cap;
 
 /* Direct config globals defined by CONFIG_INT in gyro_probe.c. */
 extern int gp_sync_us;

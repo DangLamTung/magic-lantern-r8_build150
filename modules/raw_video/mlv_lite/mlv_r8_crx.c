@@ -410,6 +410,7 @@ void crx_frame_done_cbr(void * arg)
             int done = crx_sync_frame_done(&crx_sync, crx_sync_on && RAW_IS_RECORDING && !buffer_full);
             crx_sync_base = crx_sync_ibus[crx_sync.target];
             RAWP_BASE64 = crx_sync_base;
+            gyro_raw_event(crx_sync.seq);
             if (done >= 0)
             {
                 msg_queue_post(compress_mq, CRX_MSG_FRAME | done);
@@ -562,6 +563,7 @@ void crx_sync_process(int fullsize_index)
         process_frame(fullsize_index);
         if (edmac_active)
         {
+            gyro_raw_saved(frame_count - 2, number);    /* frameNumber in the file, from 0 */
             return;     /* the slot follows as the next message */
         }
     }
