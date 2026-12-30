@@ -546,6 +546,14 @@
 #define PROP_PIC_QUALITY   0x8000002f
 #define PROP_PIC_QUALITY2  0x80000030
 #define PROP_PIC_QUALITY3  0x80000031
+/* 1 when the picture quality includes a RAW file. DIGIC 8 and X use another layout: JPEG Large is
+ * 0x03030100 there and also has bit 17 set; the table is in lens.c, picq_update(). */
+#if defined(CONFIG_DIGIC_8X)
+#define PICQ_HAS_RAW(q)          (((q) & 0x600) != 0)
+#else
+#define PICQ_HAS_RAW(q)          (((q) & 0x60000) != 0)
+#endif
+
 #define PICQ_RAW                 0x4060000
 #define PICQ_MRAW                0x4060001
 #define PICQ_SRAW                0x4060002
