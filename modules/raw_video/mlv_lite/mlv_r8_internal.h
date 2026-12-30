@@ -20,6 +20,7 @@
 #include "f4k.h"
 #include "crm_rec.h"
 #include "r8_audio.h"
+#include "r8_card.h"
 #include "crx_size.h"
 #include "crx_status.h"
 #include "../../r8_common/r8_mem.h"
@@ -170,9 +171,12 @@ int count_free_slots(void);
 int crop_x(void);
 int crop_y(void);
 int use_h264_proxy(void);
-int write_buffer(FILE *f, void *ptr, int dram_ch, int size);
+int write_buffer(FILE *f, void *ptr, int dram_ch, int size, int is_video);
 int write_frames(FILE **pf, void *ptr, int dram_ch, int size, int num_frames, int card_index);
 void drop_clip_file(FILE *f, const char *filename);
+FILE * create_clip_file(const char * filename);
+FILE * reopen_clip_for_header(FILE * f, const char * filename);
+int clip_file_is_sc(void);
 char *get_next_raw_movie_file_name(void);
 void init_mlv_chunk_headers(struct raw_info *raw_info);
 void process_frame(int next_fullsize_buffer_pos);

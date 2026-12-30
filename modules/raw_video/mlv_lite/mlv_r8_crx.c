@@ -752,8 +752,8 @@ int crx_clip_start()
     crx_verify_all = crm_clip;
     slots[0].frame_number = 1;
     int size = crx_compress_frame(0, first, 5000);
-    /* Too large, although slots hold 85% of an uncompressed frame: seen once, a minute after
-     * a failed try to start Open Gate. Perhaps the buffer held no picture yet. */
+    /* Too large, although slots hold 55% for .CRM (85% for lossless) of an uncompressed frame:
+     * seen once, a minute after a failed try to start Open Gate. Perhaps the buffer held no picture yet. */
     for (int i = 0; size == CRAW_CRX_BAD_FRAME && crx_stat.too_big > i && i < 3 && !full_4k; i++)
     {
         wait_lv_frames(2);

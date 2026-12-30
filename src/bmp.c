@@ -213,6 +213,9 @@ extern struct semaphore *winsys_sem;
 
 /* RGBA of every index, filled once by bmp_init(): indexed2rgb() per pixel is slow */
 static uint32_t display_lut[256];
+#ifdef DISPLAY_EVF_W
+static uint16_t evf_x_map[DISPLAY_EVF_W];
+#endif
 
 static void display_lut_init(void)
 {
@@ -220,6 +223,12 @@ static void display_lut_init(void)
     {
         display_lut[i] = indexed2rgb(i);
     }
+#ifdef DISPLAY_EVF_W
+    for (int x = 0; x < DISPLAY_EVF_W; x++)
+    {
+        evf_x_map[x] = (uint16_t)((x * 720) / DISPLAY_EVF_W);
+    }
+#endif
 }
 
 static inline void put_rgba(uint32_t *dst, uint8_t idx, int keep)
@@ -250,12 +259,39 @@ static void FAST display_scale_from_indexed(const uint8_t *indexed, uint32_t *ds
     }
 }
 
+#ifdef DISPLAY_EVF_W
+static inline int display_is_evf(void)
+{
+    return (*(volatile uint32_t *)R8_DISP_TYPE_ADDR) == R8_DISP_TYPE_EVF;
+}
+
+static void FAST display_scale_from_indexed_evf(const uint8_t *indexed, uint32_t *dst, int pitch, int keep)
+{
+    const uint8_t *ml = indexed + BMP_HDMI_OFFSET;      /* ML (0,0) */
+
+    for (int y = 0; y < DISPLAY_EVF_H; y++)
+    {
+        const uint8_t *s = ml + ((y * 480) / DISPLAY_EVF_H) * BMPPITCH;
+        uint32_t *d = dst + y * pitch;
+        for (int x = 0; x < DISPLAY_EVF_W; x++)
+        {
+            put_rgba(&d[x], s[evf_x_map[x]], keep);
+        }
+    }
+}
+#endif
+
+static void display_clear_wh(uint32_t *dst, int pitch, int w, int h)
+{
+    for (int y = 0; y < h; y++)
+    {
+        bzero32(dst + y * pitch, w * 4);
+    }
+}
+
 static void display_clear(uint32_t *dst, int pitch)
 {
-    for (int y = 0; y < DISPLAY_H; y++)
-    {
-        bzero32(dst + y * pitch, DISPLAY_W * 4);
-    }
+    display_clear_wh(dst, pitch, DISPLAY_W, DISPLAY_H);
 }
 
 /*
@@ -297,9 +333,34 @@ void refresh_yuv_from_rgb(void)
 #ifdef DISPLAY_W
     struct MARV *marv = rgb_vram_info;      // read once, see own_layer()
     uint32_t *layer = (uint32_t *)marv->bitmap_data;
+    int cur_evf = 0;
+    int resize_needed = 0;
     if (own_layer(marv))
     {
+#ifdef DISPLAY_EVF_W
+        static int last_evf = 0;
+        cur_evf = display_is_evf();
+        if (cur_evf && (marv->width < DISPLAY_EVF_W || marv->height < DISPLAY_EVF_H))
+        {
+            cur_evf = 0;
+        }
+        if (cur_evf != last_evf)
+        {
+            display_clear_wh(layer, marv->width, marv->width, marv->height);
+            last_evf = cur_evf;
+            resize_needed = 1;
+        }
+        if (cur_evf)
+        {
+            display_scale_from_indexed_evf(bmp_vram_indexed, layer, marv->width, 0);
+        }
+        else
+        {
+            display_scale_from_indexed(bmp_vram_indexed, layer, marv->width, 0);
+        }
+#else
         display_scale_from_indexed(bmp_vram_indexed, layer, marv->width, 0);
+#endif
     }
     else
     {
@@ -375,6 +436,13 @@ void refresh_yuv_from_rgb(void)
     XimrExe((void *)XIMR_CONTEXT);
 #else
     take_semaphore(winsys_sem, 0);
+#if defined(DISPLAY_EVF_W) && defined(CONFIG_COMPOSITOR_DEDICATED_LAYER)
+    if (resize_needed)
+    {
+        compositor_set_layer_size(cur_evf ? DISPLAY_EVF_W : DISPLAY_W,
+                                  cur_evf ? DISPLAY_EVF_H : DISPLAY_H);
+    }
+#endif
     XimrExe((void *)XIMR_CONTEXT);
     give_semaphore(winsys_sem);
 #endif
@@ -388,7 +456,7 @@ void rgba_buffer_clear()
     uint32_t *layer = (uint32_t *)marv->bitmap_data;
     if (own_layer(marv))
     {
-        display_clear(layer, marv->width);
+        display_clear_wh(layer, marv->width, marv->width, marv->height);
     }
     else
     {

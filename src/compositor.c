@@ -215,7 +215,11 @@ int compositor_layer_setup()
         return 1;
     }
 
-#ifdef DISPLAY_W
+#ifdef DISPLAY_MAX_W
+    // allocate for the largest display (R8: 1024x684 covers LCD 900x600 and EVF1 1024x682)
+    uint32_t bmp_w = DISPLAY_MAX_W;
+    uint32_t bmp_h = DISPLAY_MAX_H;
+#elif defined(DISPLAY_W)
     // our layer holds just the display; bmp.c scales ML's screen into it
     uint32_t bmp_w = DISPLAY_W;
     uint32_t bmp_h = DISPLAY_H;
@@ -263,6 +267,20 @@ int compositor_layer_setup()
     // erase buffer and force redraw
     rgba_buffer_clear();
     return 0;
+}
+
+void compositor_set_layer_size(uint16_t w, uint16_t h)
+{
+#ifdef CONFIG_COMPOSITOR_XCM_V2
+    if (_rgb_vram_layer_id != CANON_GUI_LAYER_ID && _pXCM)
+    {
+        XCM_SetSourceArea(_pXCM, _rgb_vram_layer_id, 0, 0, w, h);
+        XCM_SetLayerOffset(_pXCM, _rgb_vram_layer_id, 0, 0);
+    }
+#else
+    (void)w;
+    (void)h;
+#endif
 }
 
 /*

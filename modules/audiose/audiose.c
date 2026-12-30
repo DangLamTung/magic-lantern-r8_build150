@@ -977,7 +977,11 @@ static unsigned int audiose_tick_cbr(unsigned int ctx)
     (void)ctx;
 
     /* The list comes before any clip: only then the chosen ones have a path. */
-    if (!snd_scanned && !RECORDING) audiose_scan_clips();
+    if (!snd_scanned && !RECORDING)
+    {
+        audiose_scan_clips();
+        return 0;
+    }
 
     if (audiose_boot_phase == 0)
     {

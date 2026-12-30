@@ -815,12 +815,15 @@ const char* get_assert_more()
 
 void assert_saved()
 {
+    uint32_t old = cli();
     assert_saved_key = assert_key;
     assert_key = 0;
     assert_more = 0;
+    assert_last_line = 0;
 #if defined(CONFIG_R8)
     switch_stop = 0;
 #endif
+    sei(old);
 }
 
 /* returns 1 if this one shall be saved */
@@ -847,8 +850,9 @@ static void assert_save_crash_log(char* msg, char* file, int line, uint32_t lr)
     if (dm_obj >= 0x1000u && dm_obj < 0x40000000u && (dm_obj & 3u) == 0u)
         *(volatile uint32_t *)(dm_obj + 12u) = 0u;
     if (!assert_is_first(file, line)) return;
-    switch_stop_us = GET_DIGIC_TIMER();
     switch_stop = 1;
+    asm volatile("dmb sy" ::: "memory");
+    switch_stop_us = GET_DIGIC_TIMER();
     uint32_t isp_comp = *(volatile uint32_t *)0x00017960u;
     uint32_t isp_wait = *(volatile uint32_t *)0x00017968u;
     uint32_t isp_miss = isp_wait & ~isp_comp;
@@ -984,6 +988,11 @@ static int my_assert_handler(char* msg, char* file, int line, int arg4)
 void ml_assert_handler(char* msg, char* file, int line, const char* func)
 {
     if (!assert_is_first(file, line)) return;
+#if defined(CONFIG_R8)
+    switch_stop = 1;
+    asm volatile("dmb sy" ::: "memory");
+    switch_stop_us = GET_DIGIC_TIMER();
+#endif
     int len = snprintf(assert_msg, sizeof(assert_msg), 
         "ML ASSERT:\n%s\n"
         "at %s:%d (%s), task %s\n"
@@ -1004,6 +1013,11 @@ void ml_assert_handler(char* msg, char* file, int line, const char* func)
 void ml_crash_message(char* msg)
 {
     if (!assert_is_first(msg, 0)) return;
+#if defined(CONFIG_R8)
+    switch_stop = 1;
+    asm volatile("dmb sy" ::: "memory");
+    switch_stop_us = GET_DIGIC_TIMER();
+#endif
     snprintf(assert_msg, sizeof(assert_msg), "%s", msg);
     request_crash_log(1);
 }
