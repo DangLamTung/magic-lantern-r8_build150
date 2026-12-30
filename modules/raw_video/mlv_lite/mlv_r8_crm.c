@@ -122,8 +122,8 @@ int crm_next_file(FILE **pf)
     if (crm_rec_carry_left() && (old = FIO_OpenFile(chunk_filename[0], O_RDONLY | O_SYNC)))
     {
         crm_rec_carry_load(old);
-        /* More than fits: only after REC was pressed, see crm_rec_sound_far_ahead(). Speed does not
-         * matter then, so the new file is a normal one, and the old one stays open. */
+        /* More than fits (14 s, the card is far behind): the old file stays open, so the new one is
+         * a normal one. */
         if (!crm_rec_carry_left())
         {
             FIO_CloseFile(old);
@@ -389,8 +389,6 @@ int crm_audio_write(FILE **pf, int *more, int which)
     *more = 0;
     if (!audio_active || !crm_rec_sound_ready())
         return 1;
-    if (which == CRM_SOUND_FULL && crm_rec_sound_far_ahead())
-        return 1;       /* Canon's ring keeps it meanwhile */
 
     while (1)
     {

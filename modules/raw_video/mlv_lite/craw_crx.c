@@ -17,12 +17,14 @@
  * Descriptor (22 words): 0 type, 1 width, 2 height, 5 bit depth OF THE SOURCE DATA,
  * 6/7 source IBus address, 8 source pitch in pixels, the rest 0. Type 0 is the
  * plain lossless profile (encoder id 0). Types 0 and 13 take any depth >= 8 (0xE088F556);
- * only the movie types 0x12 and 0x13 insist on 14 bits (0xE088F596). The encoder
- * computes its read pitch as line * depth / 8, so word 5 must be the depth the
- * sensor data is really packed with.
+ * only the movie types 0x12 and 0x13 insist on 14 bits (0xE088F596). Type 16 (movie CRM)
+ * also has 10 bitrate in Mbps and 11 frame rate * 100. The encoder computes its read
+ * pitch as line * depth / 8, so word 5 must be the depth the sensor data is really
+ * packed with.
  */
 
 #include "craw_crx.h"
+#include "movie_crm.h"
 #include "../../r8_common/r8_strbuf.h"
 
 #include <dryos.h>
@@ -59,6 +61,8 @@
 #define ENCODER_LOSSLESS    0
 #define CODEC_LOSSY         13
 #define ENCODER_LOSSY       22
+#define CODEC_MOVIE_CRM     16              /* runs in movie mode, see movie_crm.c */
+#define ENCODER_MOVIE_CRM   27
 
 #define CRX_DESC_WORDS      22
 #define CRX_MAX_CHUNK       (64u * 1024u * 1024u)
@@ -76,6 +80,9 @@
 #define ENC_WORKSPACE       0x20000u
 #define ENC_MODE_STILL      0x1001u
 #define ENC_WORK_RESERVE    0x9000u         /* our init and one of Canon's, two tiles each */
+
+/* a movie frame that did not come back in time: last chance when the clip ends */
+#define CRX_LATE_WAIT_MS    1000
 
 /* FreeEncBuffer is confirmed within 3 ms on the camera */
 #define CRX_FREE_TIMEOUT_MS 200
@@ -100,13 +107,15 @@ static volatile uint32_t crx_orphan[CRX_ORPHAN_MAX];
 
 static int      crx_started;
 static int      crx_issued;                 /* our first job was queued: the init flag is ours */
+static volatile int crx_late;               /* a frame was given to algsmgr and never came back */
 static int      crx_free_pending;
 static uint32_t crx_flag_addr;
 static uint32_t crx_flag_old;
 static uint32_t crx_header_addr;            /* size of the main header that Canon keeps */
 static uint32_t crx_header_old;
 static uint32_t crx_work_old, crx_work_new; /* workspace cursor before and after our init */
-static int      crx_w, crx_h, crx_bpp, crx_line_px, crx_lossy;
+static int      crx_w, crx_h, crx_bpp, crx_line_px, crx_codec;
+static int      crx_mbps, crx_fps_x100;     /* movie CRM only */
 
 static const char *crx_error = "none";
 static char crx_error_text[48];             /* for reasons with numbers */
@@ -140,6 +149,7 @@ static void crx_encode_cb(void *ctx, uint32_t *handles)
         return;
     }
 
+    crx_late = 0;
     for (int i = 0; h && i < CRX_ORPHAN_MAX; i++)
     {
         if (!crx_orphan[i])
@@ -234,13 +244,13 @@ static void crx_drain(struct semaphore *sem)
     for (int i = 0; i < 16 && take_semaphore_now(sem) == 0; i++) { }
 }
 
-int craw_crx_start(int w, int h, int bpp, int line_px, int lossy)
+static int crx_start(int w, int h, int bpp, int line_px, int codec, int encoder)
 {
     if (crx_started) craw_crx_stop();
     memset(&crx_stat, 0, sizeof(crx_stat));
 
     if (w <= 0 || h <= 0 || line_px < w || (w & 1) || (h & 1) ||
-        bpp < 10 || bpp > 14 || (lossy && bpp != 12))
+        bpp < 10 || bpp > 14 || (codec != CODEC_LOSSLESS && bpp != 12))
     {
         crx_error = "bad geometry";
         return -1;
@@ -254,10 +264,9 @@ int craw_crx_start(int w, int h, int bpp, int line_px, int lossy)
     }
 
     /* the flag must look like a boolean, else we have the wrong address */
-    uint32_t id = lossy ? ENCODER_LOSSY : ENCODER_LOSSLESS;
-    uint32_t flag_addr = mgr + ALG_INIT_FLAG_OFS + 4 * id;
+    uint32_t flag_addr = mgr + ALG_INIT_FLAG_OFS + 4 * encoder;
     uint32_t flag = RD32(flag_addr);
-    uint32_t header_addr = mgr + ALG_HEADER_SIZE_OFS + 8 * id;
+    uint32_t header_addr = mgr + ALG_HEADER_SIZE_OFS + 8 * encoder;
     uint32_t header_size = RD32(header_addr);
     if (flag > 1 || header_size > CRAW_CRX_MAX_CMP1)
     {
@@ -268,7 +277,7 @@ int craw_crx_start(int w, int h, int bpp, int line_px, int lossy)
     uint32_t work_end = 0;
     crx_work_new = 0;
     crx_work_old = crx_work_cursor(&work_end);
-    if (crx_work_old && work_end - crx_work_old < ENC_WORK_RESERVE)
+    if (codec != CODEC_MOVIE_CRM && crx_work_old && work_end - crx_work_old < ENC_WORK_RESERVE)
     {
         crx_error = "encoder memory used up, restart the camera";
         return -1;
@@ -284,14 +293,25 @@ int craw_crx_start(int w, int h, int bpp, int line_px, int lossy)
     crx_drain(crx_sem);
     crx_drain(crx_free_sem);
 
+    if (codec == CODEC_MOVIE_CRM)
+    {
+        const char *why = movie_crm_on();
+        if (why)
+        {
+            crx_error = why;
+            return -1;
+        }
+    }
+
     crx_w = w;
     crx_h = h;
     crx_bpp = bpp;
     crx_line_px = line_px;
-    crx_lossy = lossy;
+    crx_codec = codec;
     crx_handle = 0;
     crx_free_pending = 0;
     crx_issued = 0;
+    crx_late = 0;
     crx_error = "none";
 
     crx_flag_addr = flag_addr;
@@ -304,19 +324,41 @@ int craw_crx_start(int w, int h, int bpp, int line_px, int lossy)
     return 0;
 }
 
+int craw_crx_start(int w, int h, int bpp, int line_px, int lossy)
+{
+    return crx_start(w, h, bpp, line_px, lossy ? CODEC_LOSSY : CODEC_LOSSLESS, lossy ? ENCODER_LOSSY : ENCODER_LOSSLESS);
+}
+
+int craw_crx_start_movie(int w, int h, int bpp, int line_px, int mbps, int fps_x100)
+{
+    crx_mbps = mbps;
+    crx_fps_x100 = fps_x100;
+    return crx_start(w, h, bpp, line_px, CODEC_MOVIE_CRM, ENCODER_MOVIE_CRM);
+}
+
 void craw_crx_stop(void)
 {
     if (!crx_started) return;
     crx_started = 0;
 
+    int movie = crx_codec == CODEC_MOVIE_CRM, idle = 1;
     craw_crx_release();
     if (crx_issued)
     {
+        for (int i = 0; movie && crx_late && i < CRX_LATE_WAIT_MS / 10; i++) msleep(10);
         /* let a late job finish, then release any handle/orphan it left behind */
         msleep(100);
         craw_crx_release();
         crx_free_orphans();
-        int idle = crx_wait_free();
+        idle = crx_wait_free() && !(movie && crx_late);
+    }
+
+    if (movie)
+    {
+        movie_crm_off(idle);        /* the change of mode also makes Canon set up its encoders again */
+    }
+    else if (crx_issued)
+    {
         /* the encoder is configured for our frames: make Canon set it up again */
         RD32(crx_flag_addr) = 0;
         RD32(crx_header_addr) = 0;
@@ -403,6 +445,11 @@ int craw_crx_encode(uint64_t src_ibus, struct craw_crx_frame *out, int timeout_m
         crx_error = "not started";
         return CRAW_CRX_DEAD;
     }
+    if (crx_late)
+    {
+        crx_error = "encoder timeout";
+        return CRAW_CRX_DEAD;
+    }
 
     crx_free_orphans();
     if (!crx_wait_free())
@@ -421,13 +468,18 @@ int craw_crx_encode(uint64_t src_ibus, struct craw_crx_frame *out, int timeout_m
 
     uint32_t desc[CRX_DESC_WORDS];
     memset(desc, 0, sizeof(desc));
-    desc[0] = crx_lossy ? CODEC_LOSSY : CODEC_LOSSLESS;
+    desc[0] = crx_codec;
     desc[1] = crx_w;
     desc[2] = crx_h;
     desc[5] = crx_bpp;
     desc[6] = IBUS_LO(src_ibus);
     desc[7] = IBUS_DRAM_CH(src_ibus);
     desc[8] = crx_line_px;
+    if (crx_codec == CODEC_MOVIE_CRM)
+    {
+        desc[10] = crx_mbps;
+        desc[11] = crx_fps_x100;
+    }
 
     crx_drain(crx_sem);
     crx_handle = 0;
@@ -445,6 +497,7 @@ int craw_crx_encode(uint64_t src_ibus, struct craw_crx_frame *out, int timeout_m
     take_semaphore(crx_sem, timeout_ms);
     {
         uint32_t fl = cli();
+        crx_late = crx_waiting;
         crx_waiting = 0;
         sei(fl);
     }
@@ -491,7 +544,7 @@ static uint32_t be32(const uint8_t *p)
 
 int craw_crx_check_cmp1(const uint8_t *cmp1, uint32_t hs)
 {
-    return hs >= 28 && cmp1[0] == 0xFF && cmp1[1] == (crx_lossy ? 0x10 : 0x00) &&
+    return hs >= 28 && cmp1[0] == 0xFF && cmp1[1] == (crx_codec == CODEC_LOSSLESS ? 0x00 : 0x10) &&
            be32(cmp1 + 8) == (uint32_t)crx_w && be32(cmp1 + 12) == (uint32_t)crx_h &&
            cmp1[24] == crx_bpp;
 }
@@ -511,8 +564,10 @@ void craw_crx_pack_header(const struct craw_crx_frame *f, uint32_t *dst)
 int craw_crx_report(char *buf, int size)
 {
     if (!buf || size <= 1) return 0;
-    int len = snprintf(buf, (size_t)size - 1, "encode avg %d max %d; encoder buffers: not freed %d, late %d, lost %d; "
+    int len = snprintf(buf, (size_t)size - 1, "codec %d, %d Mbps (0: not fixed); encode avg %d max %d; "
+                       "encoder buffers: not freed %d, late %d, lost %d; "
                        "workspace: clip %d, left %d\n",
+                       crx_codec, crx_codec == CODEC_MOVIE_CRM ? crx_mbps : 0,
                        crx_stat.ms_sum / MAX(crx_stat.ok - 1, 1), crx_stat.ms_max,
                        crx_stat.free_timeouts, crx_stat.orphans, crx_stat.orphans_lost,
                        crx_stat.work_clip, crx_stat.work_left);

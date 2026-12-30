@@ -480,11 +480,6 @@ int crm_rec_sound_complete(void)
     return !snd.silence && sound_wanted() <= 0;
 }
 
-int crm_rec_sound_far_ahead(void)
-{
-    return snd.started && -sound_wanted() > CARRY_SIZE / 4 - 2 * CRM_SND_RATE;
-}
-
 void *crm_rec_sound_chunk(int *bytes, int which)
 {
     if (sound_n >= MAX_SOUNDS) return 0;

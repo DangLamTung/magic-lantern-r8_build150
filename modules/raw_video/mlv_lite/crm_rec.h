@@ -89,9 +89,6 @@ int crm_rec_sound_complete(void);
 /* ... it was written at this offset */
 void crm_rec_sound_written(int64_t offset);
 
-/* Is there more sound without its frames than can be moved to the next file? Then wait. */
-int crm_rec_sound_far_ahead(void);
-
 /* Sound in a finished file that belongs to the next one. Between crm_rec_finish() of the old file
  * and crm_rec_open() of the new one: read it from the old file, which must be open for reading.
  * Returns the size of this part. After crm_rec_open(): write it before anything else, say where

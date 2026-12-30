@@ -17,7 +17,7 @@
 #include "edmac.h"
 #include "edmac-memcpy.h"
 #include "craw_crx.h"
-#include "movie_crm_crx.h"
+#include "movie_crm.h"
 #include "f4k.h"
 #include "crm_rec.h"
 #include "r8_audio.h"
@@ -111,7 +111,7 @@ struct mlv_r8_crx_stat
 /* Shared mlv_lite.c state */
 extern int crx_supported, audio_supported, card_spanning, crx_size_index;
 extern int output_format, crm_bitrate_idx, mlv_audio, pre_record, rec_trigger, crx_status_lcd;
-extern const int bpp_container[];
+extern const int bpp_container[], crm_bitrates[];
 extern int res_x, res_y, max_res_x, max_res_y;
 extern volatile int raw_recording_state;
 extern void * fullsize_buffers[3];

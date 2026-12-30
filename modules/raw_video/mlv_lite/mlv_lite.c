@@ -215,6 +215,7 @@ CONFIG_INT("raw.audio", mlv_audio, 0);
 
 CONFIG_INT("raw.output_format", output_format, 3);
 CONFIG_INT("raw.crm_bitrate", crm_bitrate_idx, 3);
+const int crm_bitrates[] = { 172, 210, 250, 287, 344, 420 };    /* Mbps, all from Canon's table */
 /* mirror of Canon's "Standby: Low res." movie setting */
 static CONFIG_INT("raw.standby_low_res", standby_low_res, 1);
 CONFIG_INT("raw.crx_status_lcd", crx_status_lcd, 0);
@@ -1449,8 +1450,7 @@ static void size_menus_update()
     raw_menu_entry_by_priv(raw_format_menu, &resolution_index_x)->shidden = OUTPUT_CRX;
     raw_menu_entry_by_priv(raw_format_menu, &max_area_mode)->shidden      = OUTPUT_CRX;
     raw_menu_entry_by_priv(raw_format_menu, &aspect_ratio_index)->shidden = OUTPUT_CRX;
-    struct menu_entry *br = raw_menu_entry_by_priv(raw_format_menu, &crm_bitrate_idx);
-    if (br) br->shidden = !crx_supported || !OUTPUT_MOVIE_CRM;
+    raw_menu_entry_by_priv(raw_format_menu, &crm_bitrate_idx)->shidden    = !OUTPUT_MOVIE_CRM;
 }
 
 /* Cameras with CRX have no lossless JPEG. Uncompressed 12/10-bit is left out too (CRX saves the
@@ -1906,7 +1906,7 @@ void alloc_dram3()
 REQUIRES(settings_sem)
 void free_buffers()
 {
-    if (crx_stuck || movie_crm_crx_stuck()) return;     /* the encoder or the DMA may still use them */
+    if (crx_stuck || movie_crm_stuck()) return;     /* the encoder or the DMA may still use them */
 
     /* invalidate current buffers */
     configured_max_frame_size = 0;
@@ -1949,7 +1949,7 @@ REQUIRES(settings_sem)
 void realloc_buffers()
 {
     /* reallocate all memory from Canon */
-    if (crx_stuck || movie_crm_crx_stuck()) return;
+    if (crx_stuck || movie_crm_stuck()) return;
     info_led_on();
     free_buffers();
 
@@ -5135,18 +5135,6 @@ static MENU_UPDATE_FUNC(raw_playback_update)
         MENU_SET_WARNING(MENU_WARN_NOT_WORKING, "Record a video clip first.");
 }
 
-static MENU_UPDATE_FUNC(crm_bitrate_update)
-{
-    if (!OUTPUT_MOVIE_CRM)
-    {
-        MENU_SET_WARNING(MENU_WARN_NOT_WORKING, "Only for 12-bit Movie CRM (CBR).");
-    }
-    else
-    {
-        MENU_SET_WARNING(MENU_WARN_INFO, "Experimental codec 16 CBR (Sitter/VCodec, R8).");
-    }
-}
-
 static struct menu_entry raw_format_menu[] =
 {
     {
@@ -5220,13 +5208,12 @@ static struct menu_entry raw_format_menu[] =
                       "2 LSB trimmed by the sensor DMA, then lossless CR3.\n"
                       "4 LSB trimmed by the sensor DMA, then lossless CR3.\n"
                       "Lossy CR3 in a .CRM file (Cinema RAW Light), 12-bit sensor data.\n"
-                      "Experimental Canon movie CRM (codec 16) with fixed hardware bitrate.\n"
+                      "The same with a fixed bitrate, from Canon's movie encoder.\n"
     },
     {
         .name       = "CRM bitrate",
         .priv       = &crm_bitrate_idx,
-        .max        = 5,
-        .update     = crm_bitrate_update,
+        .max        = COUNT(crm_bitrates) - 1,
         .choices    = CHOICES(
                         "172 Mbps (22 MB/s)",
                         "210 Mbps (26 MB/s)",
@@ -5235,9 +5222,7 @@ static struct menu_entry raw_format_menu[] =
                         "344 Mbps (43 MB/s)",
                         "420 Mbps (53 MB/s)",
                       ),
-        .help       = "Target bitrate for 12-bit Movie CRM (CBR).",
-        .help2      = "Canon movie CRX (codec 16) via Sitter/VCodec with hardware rate control.\n"
-                      "Logs step checkpoints to ML/LOGS/CRM_STEP.LOG on start/frame 0/stop.",
+        .help       = "Bitrate of 12-bit Movie CRM. Only 287 Mbps was tried on the camera.",
         .shidden    = 1,   /* R8 only, Movie CRM only, see size_menus_update */
     },
     MENU_EOL,
@@ -5829,7 +5814,7 @@ static unsigned int raw_rec_init()
     if (sc) sc->shidden = !crx_supported;
     sc = raw_menu_entry_by_priv(raw_debug_menu, &crx_status_lcd);
     if (sc) sc->shidden = !crx_supported;
-    if (crm_bitrate_idx < 0 || crm_bitrate_idx > 5) crm_bitrate_idx = 3;
+    if (crm_bitrate_idx < 0 || crm_bitrate_idx >= COUNT(crm_bitrates)) crm_bitrate_idx = 3;
     audio_supported = is_camera("R8", "1.5.0");     /* ROM addresses in r8_audio.c */
     output_format_max =
         crx_supported ? OUTPUT_12BIT_MOVIE_CRM :
@@ -5872,7 +5857,6 @@ static unsigned int raw_rec_deinit()
     }
     crx_sync_stop();
     f4k_stop();
-    movie_crm_crx_stop();
     craw_crx_stop();
     r8_audio_end();
     f4k_unpatch();

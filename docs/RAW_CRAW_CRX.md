@@ -216,7 +216,7 @@ Speeds are in MiB/s (2^20 bytes), also where the menu says MB/s.
 
 ## 8. Sources
 
-- `modules/raw_video/mlv_lite/`: `mlv_lite.c` (menu, slots, writer), `craw_crx.c` and `movie_crm_crx.c` (encoders), `crx_size.h` (sizes), `crx_sync.h`
+- `modules/raw_video/mlv_lite/`: `mlv_lite.c` (menu, slots, writer), `craw_crx.c` and `movie_crm.c` (encoder), `crx_size.h` (sizes), `crx_sync.h`
   (complete frames), `f4k.c` and `f4k_sync.h` (full-width 4K), `crm_rec.c` and `crm/` (`.CRM`), `crx_status.h` (status, watchdog, speed log).
 - `crm/` is from `modules/crmraw` of [simoneluconi/magiclantern-eosr](https://github.com/simoneluconi/magiclantern-eosr) (d0727d5), a port of
   Lucian Paraian's EOS R6 CRM recorder (GPL). `crm_writer.h` is changed, and the tables are files now.

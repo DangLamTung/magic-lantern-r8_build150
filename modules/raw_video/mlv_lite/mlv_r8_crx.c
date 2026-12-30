@@ -11,8 +11,7 @@
 
 struct mlv_r8_crx_stat crx_stat;
 
-static int crx_clip_active = 0;     /* craw_crx_start / movie_crm_crx_start was called */
-static int crx_use_movie_crm = 0;   /* 1: Movie CRM (codec 16), 0: Still CRX (codec 0/13) */
+static int crx_clip_active = 0;     /* craw_crx_start was called for this clip */
 static const char * crx_error = "none";     /* last lost frame */
 static char crx_error_text[48];             /* for reasons with numbers */
 static char crx_copy_error[160];            /* first failed copy of the clip */
@@ -189,12 +188,6 @@ static void crx_too_large(int size, int limit)
     crx_stat.too_big++;
 }
 
-static void crx_encoder_release(void)
-{
-    if (crx_use_movie_crm) movie_crm_crx_release();
-    else                   craw_crx_release();
-}
-
 /* The rest of crx_compress_frame for .CRM: the slot gets the frame as it is in the file,
  * see crm_rec.h. The chunks follow each other without padding; they are multiples of 8
  * bytes, and so are all addresses. */
@@ -254,13 +247,11 @@ int crx_compress_frame(int slot_index, void * fullsize_buffer, int timeout_ms)
     src += crop_y() * raw_info.pitch + crop_x() * BPP / 8;
 
     crx_step(CRX_STEP_ENCODE);
-    int rc = crx_use_movie_crm
-             ? movie_crm_crx_encode(src, &f, timeout_ms)
-             : craw_crx_encode(src, &f, timeout_ms);
+    int rc = craw_crx_encode(src, &f, timeout_ms);
     crx_step(CRX_STEP_RELEASE);
     if (rc != CRAW_CRX_OK)
     {
-        crx_error = crx_use_movie_crm ? movie_crm_crx_error() : craw_crx_error();
+        crx_error = craw_crx_error();
         crx_stat.bad++;
         return rc;
     }
@@ -273,9 +264,7 @@ int crx_compress_frame(int slot_index, void * fullsize_buffer, int timeout_ms)
     {
         main_header[i] = cmp1[i];
     }
-    int ok = cmp1 && (crx_use_movie_crm
-                      ? movie_crm_crx_check_cmp1((const uint8_t *) main_header, f.hs)
-                      : craw_crx_check_cmp1((const uint8_t *) main_header, f.hs));
+    int ok = cmp1 && craw_crx_check_cmp1((const uint8_t *) main_header, f.hs);
     if (!ok)
     {
         snprintf(crx_error_text, sizeof(crx_error_text), "CMP1 header %d bytes, starts %08x", f.hs, main_header[0]);
@@ -292,7 +281,7 @@ int crx_compress_frame(int slot_index, void * fullsize_buffer, int timeout_ms)
         }
         int size = ok ? crm_store_frame(slot_index, &f, limit) : CRAW_CRX_BAD_FRAME;
         crx_step(CRX_STEP_RELEASE);
-        crx_encoder_release();
+        craw_crx_release();
         if (size < 0)
         {
             crx_stat.bad++;
@@ -304,7 +293,7 @@ int crx_compress_frame(int slot_index, void * fullsize_buffer, int timeout_ms)
 
     if (f.n > CRAW_CRX_HDR_CHUNKS)
     {
-        crx_encoder_release();
+        craw_crx_release();
         crx_error = "too many chunks";
         crx_stat.bad++;
         return CRAW_CRX_BAD_FRAME;
@@ -319,7 +308,7 @@ int crx_compress_frame(int slot_index, void * fullsize_buffer, int timeout_ms)
 
     if (end > limit)
     {
-        crx_encoder_release();
+        craw_crx_release();
         crx_too_large(end, limit);
         return CRAW_CRX_BAD_FRAME;
     }
@@ -346,7 +335,7 @@ int crx_compress_frame(int slot_index, void * fullsize_buffer, int timeout_ms)
         offset += CRX_AL64(f.chunk_size[i]);
     }
 
-    crx_encoder_release();
+    craw_crx_release();
 
     if (!ok)
     {
@@ -744,7 +733,7 @@ int crx_clip_start()
         return crx_refuse("camera not supported");
     if (crx_stuck)
         return crx_refuse("restart the camera");
-    if (movie_crm_crx_stuck())
+    if (movie_crm_stuck())
         return crx_refuse("encoder stuck, remove the battery");
     if (full_4k && !crx_size_fits)
         return crx_refuse(BPP != 12 ? "4K full width needs a 12-bit format" : f4k_why());
@@ -764,22 +753,13 @@ int crx_clip_start()
     if (raw_lv_hw_pack_ctrl() != pack_ctrl[(BPP - 10) / 2] || hw_pitch != (int) raw_info.pitch)
         return crx_refuse("sensor data has another bit depth");
 
-    crx_use_movie_crm = OUTPUT_MOVIE_CRM;
     crx_clip_active = 1;
-    if (crx_use_movie_crm)
-    {
-        static const int movie_crm_rates[] = { 172, 210, 250, 287, 344, 420 };
-        int idx = crm_bitrate_idx;
-        if (idx < 0 || idx >= (int)COUNT(movie_crm_rates)) idx = 3;
-        if (movie_crm_crx_start(res_x, res_y, BPP, full_4k ? F4K_WIDTH : raw_info.width,
-                                movie_crm_rates[idx], fps_get_current_x1000()) != 0)
-            return crx_refuse(movie_crm_crx_error());
-    }
-    else
-    {
-        if (craw_crx_start(res_x, res_y, BPP, full_4k ? F4K_WIDTH : raw_info.width, OUTPUT_CRM) != 0)
-            return crx_refuse(craw_crx_error());
-    }
+    int line_px = full_4k ? F4K_WIDTH : raw_info.width;
+    int period = crm_rec_period_us();       /* the exact one, set by crm_clip_init() */
+    if ((OUTPUT_MOVIE_CRM
+         ? craw_crx_start_movie(res_x, res_y, BPP, line_px, crm_bitrates[crm_bitrate_idx], (100000000 + period / 2) / period)
+         : craw_crx_start(res_x, res_y, BPP, line_px, OUTPUT_CRM)) != 0)
+        return crx_refuse(craw_crx_error());
 
     void * first = fullsize_buffers[1];     /* the frame for the test */
     if (full_4k)
@@ -861,8 +841,7 @@ void crx_clip_stop()
     crx_sync_stop();
     if (!crx_stuck)
     {
-        if (crx_use_movie_crm) movie_crm_crx_stop();
-        else                   craw_crx_stop();
+        craw_crx_stop();
     }
 
     static char log[2048];
@@ -904,9 +883,7 @@ void crx_clip_stop()
     }
     if (sb.cap - sb.len > 2)
     {
-        int n = crx_use_movie_crm
-                ? movie_crm_crx_report(sb.buf + sb.len, sb.cap - sb.len)
-                : craw_crx_report(sb.buf + sb.len, sb.cap - sb.len);
+        int n = craw_crx_report(sb.buf + sb.len, sb.cap - sb.len);
         if (n > 0) sb.len += n;
     }
     if (crx_cpu_copy)

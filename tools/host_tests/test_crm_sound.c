@@ -47,7 +47,6 @@ static void sound(int64_t until, int which)
 {
     int bytes;
     void *chunk;
-    if (which == CRM_SOUND_FULL && crm_rec_sound_far_ahead()) return;
     while (1)
     {
         while ((chunk = crm_rec_sound_chunk(&bytes, which == CRM_SOUND_FILE ? CRM_SOUND_FILE : CRM_SOUND_FULL)))
@@ -62,7 +61,6 @@ static void sound(int64_t until, int which)
         for (int i = 0; i < BLOCK; i++) block[i] = (uint32_t)(heard + i);
         heard += BLOCK;
         crm_rec_sound_put(block, sizeof(block), (int)(-(int64_t) FIRST * 125 / 6));
-        if (which == CRM_SOUND_FULL && crm_rec_sound_far_ahead()) return;
     }
 }
 
