@@ -18,6 +18,8 @@ _Static_assert(CRM_FRAME_CRX == CRM_CRX_AT && CRM_CMP1_SIZE == CRM_CFG_BYTES, "c
 #define SOUND_CHUNK     (188 * SECTOR)          /* half a second */
 #define SOUND_SAMPLES   (SOUND_CHUNK / 4)
 
+struct expo_change { int number; struct crm_expo e; };
+
 /* layout of the memory from mlv_lite */
 #define PREFIX_SIZE     36864
 #define FRAMES_SIZE     (MAX_FRAMES * (int) sizeof(struct crm_frame))
@@ -25,11 +27,12 @@ _Static_assert(CRM_FRAME_CRX == CRM_CRX_AT && CRM_CMP1_SIZE == CRM_CFG_BYTES, "c
 #define HEAD_SIZE       (6500 * SECTOR)
 #define ZERO_SIZE       (1024 * SECTOR)         /* start of head: zero while there is carried sound after it */
 #define CARRY_SIZE      (HEAD_SIZE - ZERO_SIZE) /* 14.6 s */
-#define MAX_EXPO        256                     /* changes of ISO, shutter or aperture not written yet */
+#define MAX_EXPO        2048                    /* more than frames can wait in memory: Auto ISO may change with each */
 _Static_assert(PREFIX_SIZE >= CRM_FRAME_CRX, "prefix");
 _Static_assert(HEAD_SIZE >= (int) sizeof(crm_head) + (int) CRM_PER_FRAME * MAX_FRAMES + 20 * MAX_SOUNDS
                             + (int) CRM_HEADER_EXTRA, "header");
-_Static_assert(PREFIX_SIZE + SOUND_CHUNK + FRAMES_SIZE + SOUNDS_SIZE + HEAD_SIZE <= CRM_REC_MEM, "memory");
+#define EXPO_SIZE       (MAX_EXPO * (int) sizeof(struct expo_change))
+_Static_assert(PREFIX_SIZE + SOUND_CHUNK + FRAMES_SIZE + SOUNDS_SIZE + HEAD_SIZE + EXPO_SIZE <= CRM_REC_MEM, "memory");
 
 static uint8_t *prefix;
 static uint8_t *sound_buf;
@@ -39,10 +42,9 @@ static uint8_t *head;           /* zero while recording: also used as silence */
 
 static struct crm_movie movie;
 static struct crm_shot shot;
-static struct crm_expo file_expo;       /* in movie and shot */
 
 /* exposure of the frames: compress_task adds, the recording task looks up the first frame of a file */
-static struct { int number; struct crm_expo e; } expo_log[MAX_EXPO];
+static struct expo_change *expo_log;
 static volatile int expo_n;
 static uint8_t cmp1_copy[CRM_CMP1_MAX];
 static char date[20];
@@ -68,10 +70,10 @@ static struct
 } snd;
 
 /* Sound is written as it comes, frames after they waited in memory. So at the end of a file it has
- * sound that belongs to the next one. first, end: chunks in sounds[]; skip: samples of the first
- * one that stay, samples: its length before it was cut. After loading: chunks 0 to end - 1,
- * sectors from the start of the memory. */
-static struct { int first, end, skip, samples, bytes; } carry;
+ * sound that belongs to the next one. first, end: chunks in sounds[] still to be read; skip: samples
+ * of the first one that stay, samples: its length before it was cut. Loaded: chunks done to
+ * loaded - 1, sectors from the start of the memory; bytes: all of them. */
+static struct { int first, end, skip, samples, done, loaded, bytes; } carry;
 
 static struct
 {
@@ -121,7 +123,7 @@ static uint32_t valid_iso(int iso)
 }
 
 /* into the metadata that every frame carries */
-static void frame_metadata(uint32_t iso, const struct crm_shot *s)
+static void frame_metadata(uint32_t iso, const struct crm_shot *s)      /* s: 0 = not changed */
 {
     uint8_t *ctmd = prefix + 8;
     if (iso)
@@ -129,7 +131,7 @@ static void frame_metadata(uint32_t iso, const struct crm_shot *s)
         crm_le32(ctmd + CRM_CTMD_EXPO_AT + 8, CRM_ISO_FLAG | iso);
         crm_le16(ctmd + CRM_CTMD_BASEISO_AT, crm_base_iso(iso));
     }
-    crm_ctmd_shot(ctmd, CRM_CTMD_BYTES, s);
+    if (s) crm_ctmd_shot(ctmd, CRM_CTMD_BYTES, s);
 }
 
 const char *crm_rec_init(void *mem, const struct crm_rec_info *info)
@@ -139,7 +141,6 @@ const char *crm_rec_init(void *mem, const struct crm_rec_info *info)
     memset(&movie, 0, sizeof(movie));
     memset(&shot, 0, sizeof(shot));
     memset(&carry, 0, sizeof(carry));
-    file_expo = info->expo;
     expo_n = 0;
     frame_n = sound_n = 0;
     next_number = -1;
@@ -162,7 +163,8 @@ const char *crm_rec_init(void *mem, const struct crm_rec_info *info)
     sound_buf = p;      p += SOUND_CHUNK;
     frames = (void *) p; p += FRAMES_SIZE;
     sounds = (void *) p; p += SOUNDS_SIZE;
-    head = p;
+    head = p;           p += HEAD_SIZE;
+    expo_log = (void *) p;
 
     movie.width = info->width;
     movie.height = info->height;
@@ -226,7 +228,9 @@ const void *crm_rec_prefix(int number, const struct crm_expo *e)
         struct crm_shot s;
         memset(&s, 0, sizeof(s));       /* 0: what is in there stays */
         set_expo(&s, e);
-        frame_metadata(valid_iso(e->iso), &s);
+        /* the prefix is uncached: with Auto ISO only the two ISO values are written */
+        int same = old && old->shutter_us == e->shutter_us && old->aperture_x100 == e->aperture_x100;
+        frame_metadata(valid_iso(e->iso), same ? 0 : &s);
         expo_log[expo_n % MAX_EXPO].number = number;
         expo_log[expo_n % MAX_EXPO].e = *e;
         CRM_BARRIER();
@@ -270,9 +274,26 @@ int crm_rec_open(FILE *f)
     return CRM_REGION;
 }
 
+/* ISO, shutter and aperture for the header of this file, when its first frame is written: later
+ * the entry may be gone. */
+static void file_exposure(int number)
+{
+    int n = expo_n;
+    CRM_BARRIER();
+    for (int i = n - 1; i >= 0 && i > n - MAX_EXPO; i--)
+    {
+        if (expo_log[i % MAX_EXPO].number > number) continue;
+        struct crm_expo e = expo_log[i % MAX_EXPO].e;
+        if (valid_iso(e.iso)) movie.iso = e.iso;
+        set_expo(&shot, &e);
+        return;
+    }
+}
+
 void crm_rec_add_frame(int number, int64_t offset, int crx_bytes)
 {
     struct crm_frame f = { crx_bytes, (uint32_t)(offset >> 9) };
+    if (!frame_n) file_exposure(number);
     int gap = next_number >= 0 ? number - next_number : 0;
     /* a file that starts with a gap: its first frame comes earlier, the sound stays */
     struct crm_frame fill = frame_n ? frames[frame_n - 1] : f;
@@ -300,25 +321,10 @@ static int64_t sound_pos(int number)
     return crm_udiv64((uint64_t) number * movie.rate.delta * CRM_SND_RATE, movie.rate.scale);
 }
 
-/* ISO, shutter and aperture of the first frame of this file */
-static void file_exposure(void)
-{
-    int n = expo_n, first = next_number - frame_n;
-    CRM_BARRIER();
-    for (int i = n - 1; i >= 0 && i > n - MAX_EXPO; i--)
-    {
-        file_expo = expo_log[i % MAX_EXPO].e;
-        if (expo_log[i % MAX_EXPO].number <= first) break;
-    }
-    if (valid_iso(file_expo.iso)) movie.iso = file_expo.iso;
-    set_expo(&shot, &file_expo);
-}
-
 int crm_rec_finish(FILE *f, int64_t file_bytes)
 {
     memset(&carry, 0, sizeof(carry));
     if (!frame_n) return 0;
-    file_exposure();
 
     /* no sound after the last frame */
     int64_t samples = 0, limit = sound_pos(next_number) - sound_pos(next_number - frame_n);
@@ -366,31 +372,41 @@ int crm_rec_finish(FILE *f, int64_t file_bytes)
 
 /* ---- sound --------------------------------------------------------------- */
 
+int crm_rec_carry_left(void)
+{
+    return carry.first < carry.end;
+}
+
 int crm_rec_carry_load(FILE *f)
 {
     uint8_t *to = head + ZERO_SIZE;
-    int n = 0, used = 0;
-    for (int i = carry.first; i < carry.end; i++)
+    int used = 0;
+    while (carry.first < carry.end)
     {
-        int samples = i == carry.first ? carry.samples : (int) sounds[i].samples;
-        int skip = i == carry.first ? carry.skip * 4 : 0;
+        const struct crm_sound *from = &sounds[carry.first];
+        int skip = carry.skip * 4;
         int whole = skip & ~(SECTOR - 1);
-        int bytes = samples * 4 - whole;
+        int bytes = (carry.samples ? carry.samples : (int) from->samples) * 4 - whole;
         int size = (bytes + SECTOR - 1) & ~(SECTOR - 1);
-        int64_t from = ((int64_t) sounds[i].sector << 9) + whole;
-        if (used + size > CARRY_SIZE) break;            /* the rest will be silence */
-        if (FIO_SeekSkipFile(f, from, SEEK_SET) < 0 || FIO_ReadFile(f, to + used, size) != size) break;
+        if (used + size > CARRY_SIZE) break;            /* next time */
+        if (FIO_SeekSkipFile(f, ((int64_t) from->sector << 9) + whole, SEEK_SET) < 0 ||
+            FIO_ReadFile(f, to + used, size) != size)
+        {
+            carry.end = carry.first;                    /* the rest will be silence */
+            break;
+        }
 
         skip -= whole;
         bytes -= skip;
         if (skip) memmove(to + used, to + used + skip, bytes);
         memset(to + used + bytes, 0, size - bytes);
-        sounds[n].samples = bytes / 4;                  /* n <= i */
-        sounds[n].sector = used >> 9;
-        n++;
+        sounds[carry.loaded].samples = bytes / 4;       /* loaded <= first */
+        sounds[carry.loaded].sector = used >> 9;
+        carry.loaded++;
+        carry.first++;
+        carry.skip = carry.samples = 0;
         used += (bytes + SECTOR - 1) & ~(SECTOR - 1);
     }
-    carry.end = n;
     carry.bytes = used;
     CRM_BARRIER();
     return used;
@@ -405,16 +421,16 @@ const void *crm_rec_carry(int *bytes)
 void crm_rec_carry_written(int64_t offset)
 {
     int64_t samples = 0;
-    for (int i = 0; i < carry.end; i++)
+    for (; carry.done < carry.loaded; carry.done++)
     {
-        sounds[i].sector += (uint32_t)(offset >> 9);
-        samples += sounds[i].samples;
+        sounds[carry.done].sector += (uint32_t)(offset >> 9);
+        samples += sounds[carry.done].samples;
     }
-    sound_n = carry.end;
+    sound_n = carry.done;
     snd.silence = samples < snd.silence ? snd.silence - (int) samples : 0;
     stat.carried_ms += (int)(samples / 48);
     memset(head + ZERO_SIZE, 0, carry.bytes);
-    memset(&carry, 0, sizeof(carry));
+    carry.bytes = 0;
 }
 
 /* The first sample in this file must belong to its first frame. */

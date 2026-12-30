@@ -1906,7 +1906,7 @@ void alloc_dram3()
 REQUIRES(settings_sem)
 void free_buffers()
 {
-    if (crx_stuck) return;      /* the encoder or the DMA may still write to them */
+    if (crx_stuck || movie_crm_crx_stuck()) return;     /* the encoder or the DMA may still use them */
 
     /* invalidate current buffers */
     configured_max_frame_size = 0;
@@ -1949,7 +1949,7 @@ REQUIRES(settings_sem)
 void realloc_buffers()
 {
     /* reallocate all memory from Canon */
-    if (crx_stuck) return;
+    if (crx_stuck || movie_crm_crx_stuck()) return;
     info_led_on();
     free_buffers();
 

@@ -94,7 +94,9 @@ int crm_rec_sound_far_ahead(void);
 
 /* Sound in a finished file that belongs to the next one. Between crm_rec_finish() of the old file
  * and crm_rec_open() of the new one: read it from the old file, which must be open for reading.
- * Returns its size. After crm_rec_open(): write it before anything else, and say where it went. */
+ * Returns the size of this part. After crm_rec_open(): write it before anything else, say where
+ * it went, and go on until nothing is left. */
+int crm_rec_carry_left(void);
 int crm_rec_carry_load(FILE *f);
 const void *crm_rec_carry(int *bytes);
 void crm_rec_carry_written(int64_t offset);

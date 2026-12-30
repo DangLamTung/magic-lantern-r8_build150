@@ -97,14 +97,19 @@ static void next_file(int stopped, int first, int iso, int64_t now)
     if (!stopped && !crm_rec_sound_complete()) sound(now + 2 * BLOCK, CRM_SOUND_FILE);
     assert(crm_rec_finish(file, written));
     check_file(first, iso);
-    crm_rec_carry_load(file);
-    fclose(file);
+    FILE *old = file;
+    crm_rec_carry_load(old);
     file = tmpfile();
     written = crm_rec_open(file);
     assert(written == CRM_REGION);
     int bytes;
-    const void *p = crm_rec_carry(&bytes);
-    if (p) crm_rec_carry_written(put(p, bytes));
+    const void *p;
+    while ((p = crm_rec_carry(&bytes)))
+    {
+        crm_rec_carry_written(put(p, bytes));
+        crm_rec_carry_load(old);
+    }
+    fclose(old);
 }
 
 /* late: frames that wait in memory. slow_from..slow_to: frames of double length. lost: this one is missing */
@@ -137,7 +142,7 @@ static void clip(const char *name, int fps, int frames_total, int per_file, int 
     file = tmpfile();
     written = crm_rec_open(file);
     heard = 0;
-    int first = 0, in_file = 0, encoded = 0, iso = 100;
+    int first = 0, in_file = 0, encoded = 0, iso = 100, ended = 0;
     static uint8_t frame[36864];
     for (int i = 0; i < frames_total; i++)
     {
@@ -145,21 +150,26 @@ static void clip(const char *name, int fps, int frames_total, int per_file, int 
         int64_t now = (int64_t)(time[newest] * 0.048) + FIRST;
         for (; encoded <= newest; encoded++)
         {
-            struct crm_expo e = { 100 + encoded / 50 * 100, 20000, 280 };   /* ISO goes up during the clip */
+            struct crm_expo e = { 100 + encoded * 3, 20000, 280 };   /* Auto ISO: every frame is different */
             crm_rec_prefix(number[encoded], &e);
         }
         if (i == lost) continue;
-        int stopped = newest == frames_total - 1;       /* REC was pressed, the rest is flushed */
+        /* REC was pressed: as in mlv_lite, all of the sound is written first, then the frames */
+        if (newest == frames_total - 1 && i && !ended)
+        {
+            sound(now + 48000, CRM_SOUND_ALL);
+            ended = 1;
+        }
         if (in_file == per_file)
         {
-            next_file(stopped, first, iso, now);
+            next_file(ended, first, iso, now);
             first = next_number;
             in_file = 0;
         }
-        if (!in_file) iso = 100 + (first == number[i] ? i : i - 1) / 50 * 100;
+        if (!in_file) iso = 100 + i * 3;
         crm_rec_add_frame(number[i], put(frame, sizeof(frame)), 1000);
         in_file++;
-        if (heard + BLOCK <= now || stopped) sound(stopped ? now + 48000 : now, stopped ? CRM_SOUND_ALL : CRM_SOUND_FULL);
+        if (!ended && heard + BLOCK <= now) sound(now, CRM_SOUND_FULL);
     }
     assert(crm_rec_finish(file, written));
     check_file(first, iso);
@@ -204,7 +214,8 @@ int main(void)
     clip("shutter 1/13 for a while", 25000, 900, 400, 100, 250, 420, NO);
     clip("first frame of file 2 lost", 25000, 900, 400, 150, NO, NO, 400);
     clip("frame lost inside a file", 25000, 500, 1000, 10, NO, NO, 123);
-    clip("20 s behind at the end", 25000, 1400, 800, 500, NO, NO, NO);
+    clip("30 s behind at the end", 25000, 1600, 900, 750, NO, NO, NO);
+    clip("30 s behind, two splits", 29970, 1600, 750, 800, NO, NO, NO);
     printf("ALL CRM SOUND TESTS PASSED\n");
     return 0;
 }

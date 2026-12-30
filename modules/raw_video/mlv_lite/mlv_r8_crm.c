@@ -93,6 +93,8 @@ void crm_close_file(FILE **pf)
 
 int crm_audio_write(FILE **pf, int *more, int which);
 int64_t crm_write(FILE **pf, void *ptr, int dram_ch, int size, int is_sound);
+static int crm_write_sound(FILE **pf, void *chunk, int bytes);
+static int crm_sound_waits;         /* sound did not fit into the file any more */
 
 /* This file is full: close it, continue in the next one. The clip keeps its name in
  * raw_movie_filename, for the log. */
@@ -104,48 +106,70 @@ int crm_next_file(FILE **pf)
     /* The sound of the last frames; the next file starts with the sound of its first frame.
      * Canon delivers it in blocks of half a second: wait for the block with the end. */
     int more;
-    for (int ms = 0; ms < 1500 && audio_active && !crm_rec_sound_complete(); ms += more ? 0 : 20)
+    crm_sound_waits = 0;
+    for (int ms = 0; ms < 1500 && audio_active && !crm_sound_waits && !crm_rec_sound_complete(); ms += more ? 0 : 20)
     {
         if (!crm_audio_write(pf, &more, CRM_SOUND_FILE)) break;
         if (!more) msleep(20);
     }
 
+    crm_sound_waits = 0;
     crm_close_file(pf);
 
     /* Sound for the frames that are still in memory is in the old file. All of it is read before
      * the new file is created: that one is written in the card's speed class mode. */
-    FILE * old = FIO_OpenFile(chunk_filename[0], O_RDONLY | O_SYNC);
-    if (old)
+    FILE * old = 0;
+    if (crm_rec_carry_left() && (old = FIO_OpenFile(chunk_filename[0], O_RDONLY | O_SYNC)))
     {
         crm_rec_carry_load(old);
-        FIO_CloseFile(old);
+        /* More than fits: only after REC was pressed, see crm_rec_sound_far_ahead(). Speed does not
+         * matter then, so the new file is a normal one, and the old one stays open. */
+        if (!crm_rec_carry_left())
+        {
+            FIO_CloseFile(old);
+            old = 0;
+        }
     }
 
     snprintf(first, sizeof(first), "%s", raw_movie_filename);
     snprintf(chunk_filename[0], sizeof(chunk_filename[0]), "%s", get_next_raw_movie_file_name());
     snprintf(raw_movie_filename, sizeof(first), "%s", first);       /* the same static buffer */
 
-    FILE * f = create_clip_file(chunk_filename[0]);
-    if (!f) return 0;
+    FILE * f = old ? FIO_CreateFile(chunk_filename[0]) : create_clip_file(chunk_filename[0]);
+    if (!f)
+    {
+        if (old) FIO_CloseFile(old);
+        return 0;
+    }
 
     written_chunk[0] = crm_rec_open(f);
     written_total[0] += written_chunk[0];
     if (!written_chunk[0])
     {
         drop_clip_file(f, chunk_filename[0]);
+        if (old) FIO_CloseFile(old);
         return 0;
     }
     *pf = f;
 
-    int bytes;
-    void * sound = (void *) crm_rec_carry(&bytes);
-    if (sound)
+    int bytes, ok = 1;
+    const void * sound;
+    while (ok && (sound = crm_rec_carry(&bytes)))
     {
-        int64_t offset = crm_write(pf, sound, 0, bytes, 1);
-        if (offset < 0) return 0;
-        crm_rec_carry_written(offset);
+        int64_t offset = crm_write(pf, (void *) sound, 0, bytes, 1);
+        ok = offset >= 0;
+        if (ok) crm_rec_carry_written(offset);
+        if (ok && old) crm_rec_carry_load(old);
     }
-    return 1;
+    if (old) FIO_CloseFile(old);
+
+    /* no more sound will come: what could not be read becomes silence, so that the length is right */
+    void * silence;
+    while (ok && !audio_active && (silence = crm_rec_sound_chunk(&bytes, CRM_SOUND_ALL)))
+    {
+        ok = crm_write_sound(pf, silence, bytes) > 0;
+    }
+    return ok;
 }
 
 #define CRM_FAILED  (-1)
@@ -350,6 +374,7 @@ static int crm_write_sound(FILE **pf, void *chunk, int bytes)
 {
     int t0 = get_ms_clock();
     int64_t offset = crm_write(pf, chunk, 0, bytes, 1);
+    crm_sound_waits = offset == CRM_LATER;
     if (offset < 0) return offset == CRM_LATER ? 0 : -1;
     writing_time[0] += get_ms_clock() - t0;
     crm_rec_sound_written(offset);
@@ -440,6 +465,12 @@ void audio_finish(FILE **pf)
     {
         if (!audio_write(pf, &more, 1))
             break;
+        if (crm_clip && crm_sound_waits)
+        {
+            /* the file is full, and Canon's memory with the rest of the sound is gone soon */
+            if (!crm_next_file(pf)) break;
+            more = 1;
+        }
     }
     r8_audio_end();
     audio_active = 0;

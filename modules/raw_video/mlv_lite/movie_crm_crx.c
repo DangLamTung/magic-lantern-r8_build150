@@ -385,7 +385,7 @@ static void *mcrm_take_workmem(uint32_t id)
 /* Give algsmgr its output buffer, like 0xE05E2B3A..0xE05E2BB2. algsmgr must be idle in
  * movie mode: Canon changes this list from the algsmgr task only, and there is no lock.
  * Both halves end up in one buffer node: the first call adds it, the second completes it. */
-static int mcrm_give_buffer(uint32_t mgr)
+static int mcrm_give_buffer(uint32_t mgr, int pixels)
 {
     uint32_t list = mgr + ALG_NODE_LAST_OFS;
     uint32_t sm = RD32(mgr + ALG_STATE_OFS);
@@ -456,7 +456,8 @@ static int mcrm_give_buffer(uint32_t mgr)
         break;
     }
 
-    if (!got_buf)
+    /* one area is enough up to 4K; not tried on the camera */
+    if (!got_buf && pixels <= 4016 * 2256)
     {
         void *wm0 = mcrm_take_workmem(WORKMEM_MOVIE_CH1);
         if (wm0)
@@ -644,7 +645,7 @@ int movie_crm_crx_start(int w, int h, int bpp, int line_px, int bitrate_mbps, in
     }
 
     mcrm_log_state("movie mode");
-    if (!mcrm_give_buffer(mgr))
+    if (!mcrm_give_buffer(mgr, w * h))
     {
         mcrm_step_log("no buffer: %s\n", mcrm_error);
         mcrm_log_state("no buffer");
