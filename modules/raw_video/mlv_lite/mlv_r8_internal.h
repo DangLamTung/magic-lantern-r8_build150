@@ -17,12 +17,14 @@
 #include "edmac.h"
 #include "edmac-memcpy.h"
 #include "craw_crx.h"
+#include "movie_crm_crx.h"
 #include "f4k.h"
 #include "crm_rec.h"
 #include "r8_audio.h"
 #include "r8_card.h"
 #include "crx_size.h"
 #include "crx_status.h"
+#include "crx_pace.h"
 #include "../../r8_common/r8_mem.h"
 #include "../../r8_common/r8_strbuf.h"
 #include "../../r8_common/r8_fio.h"
@@ -47,9 +49,11 @@
 #define OUTPUT_12BIT_CRX 7
 #define OUTPUT_10BIT_CRX 8
 #define OUTPUT_12BIT_CRM 9
+#define OUTPUT_12BIT_MOVIE_CRM 10
 #define OUTPUT_COMPRESSION (output_format > 2 && output_format < 6)
 #define OUTPUT_CRX         (output_format >= 6)
-#define OUTPUT_CRM         (output_format == OUTPUT_12BIT_CRM)
+#define OUTPUT_CRM         (output_format == OUTPUT_12BIT_CRM || output_format == OUTPUT_12BIT_MOVIE_CRM)
+#define OUTPUT_MOVIE_CRM   (output_format == OUTPUT_12BIT_MOVIE_CRM)
 #define OUTPUT_VARSIZE     (output_format > 2)
 #define BPP                bpp_container[output_format]
 
@@ -75,6 +79,7 @@ struct frame_slot
     int size;
     int payload_size;
     int frame_number;
+    int crm_number;         /* place in the .CRM file, from 0: also counts periods without a frame */
     int is_meta;
     enum {
         SLOT_FREE,
@@ -92,6 +97,7 @@ struct mlv_r8_crx_stat
     int bad;
     int too_big;
     int late;
+    int slow;               /* periods without a frame, see crx_pace.h */
     int copy_ms_max, copy_ms_sum;
     int total_ms_max;
     int64_t size_sum;
@@ -104,7 +110,7 @@ struct mlv_r8_crx_stat
 
 /* Shared mlv_lite.c state */
 extern int crx_supported, audio_supported, card_spanning, crx_size_index;
-extern int output_format, mlv_audio, pre_record, rec_trigger, crx_status_lcd;
+extern int output_format, crm_bitrate_idx, mlv_audio, pre_record, rec_trigger, crx_status_lcd;
 extern const int bpp_container[];
 extern int res_x, res_y, max_res_x, max_res_y;
 extern volatile int raw_recording_state;

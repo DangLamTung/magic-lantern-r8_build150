@@ -34,9 +34,7 @@ const char * crm_clip_init()
         .width = res_x,
         .height = res_y,
         .fps_x1000 = fps_get_current_x1000(),
-        .iso = expo_hdr.isoValue,
-        .shutter_us = (int) expo_hdr.shutterValue,
-        .aperture_x100 = lens_hdr.aperture,
+        .expo = { expo_hdr.isoValue, (int) expo_hdr.shutterValue, lens_hdr.aperture },
         .focal_len = lens_hdr.focalLength,
         .lens_id = lens_hdr.lensID,
         .lens_name = lens_name,
@@ -94,6 +92,7 @@ void crm_close_file(FILE **pf)
 }
 
 int crm_audio_write(FILE **pf, int *more, int which);
+int64_t crm_write(FILE **pf, void *ptr, int dram_ch, int size, int is_sound);
 
 /* This file is full: close it, continue in the next one. The clip keeps its name in
  * raw_movie_filename, for the log. */
@@ -113,6 +112,15 @@ int crm_next_file(FILE **pf)
 
     crm_close_file(pf);
 
+    /* Sound for the frames that are still in memory is in the old file. All of it is read before
+     * the new file is created: that one is written in the card's speed class mode. */
+    FILE * old = FIO_OpenFile(chunk_filename[0], O_RDONLY | O_SYNC);
+    if (old)
+    {
+        crm_rec_carry_load(old);
+        FIO_CloseFile(old);
+    }
+
     snprintf(first, sizeof(first), "%s", raw_movie_filename);
     snprintf(chunk_filename[0], sizeof(chunk_filename[0]), "%s", get_next_raw_movie_file_name());
     snprintf(raw_movie_filename, sizeof(first), "%s", first);       /* the same static buffer */
@@ -128,6 +136,15 @@ int crm_next_file(FILE **pf)
         return 0;
     }
     *pf = f;
+
+    int bytes;
+    void * sound = (void *) crm_rec_carry(&bytes);
+    if (sound)
+    {
+        int64_t offset = crm_write(pf, sound, 0, bytes, 1);
+        if (offset < 0) return 0;
+        crm_rec_carry_written(offset);
+    }
     return 1;
 }
 
@@ -191,7 +208,7 @@ int write_slots_now(FILE **pf, int first, int end, int group_size, int num_frame
         {
             if (!file_started) gyro_raw_file(chunk_filename[0], slots[slot].frame_number - 1);
             file_started = 1;
-            crm_rec_add_frame(slots[slot].frame_number - 1, offset, slot_crx_bytes[slot]);
+            crm_rec_add_frame(slots[slot].crm_number, offset, slot_crx_bytes[slot]);
         }
         offset += slots[slot].size;
     }
@@ -347,6 +364,8 @@ int crm_audio_write(FILE **pf, int *more, int which)
     *more = 0;
     if (!audio_active || !crm_rec_sound_ready())
         return 1;
+    if (which == CRM_SOUND_FULL && crm_rec_sound_far_ahead())
+        return 1;       /* Canon's ring keeps it meanwhile */
 
     while (1)
     {
