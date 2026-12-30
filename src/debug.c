@@ -617,11 +617,27 @@ static void r8_dump_dm_ring(FILE *f, const char *label, uint32_t ring)
             char val[60];
             int words = 0, used = 0;
             val[0] = '\0';
-            for (const char *c = strchr(msg, '%'); c; c = strchr(c + 1, '%'))
-                words += (c[1] == 'l' && c[2] == 'l') || strncmp(c + 1, "#llx", 4) == 0 ? 2 : 1;
+            const char *c = msg;
+            while (*c)
+            {
+                if (*c != '%') { c++; continue; }
+                c++;
+                if (*c == '%') { c++; continue; }
+                while (*c && strchr("-+# 0123456789.*", *c)) c++;
+                if (c[0] == 'l' && c[1] == 'l') { words += 2; c += 2; }
+                else if (*c) { words += 1; if (*c == 'l' || *c == 'h') c++; }
+                if (*c) c++;
+            }
             for (int w = 1; w <= words && w <= 6 && 11 + k + 1 <= 80 - 4 * w; w++)
-                used += snprintf(val + used, sizeof(val) - used, " %x",
+            {
+                int n = snprintf(val + used, sizeof(val) - (size_t)used, " %x",
                                  (unsigned)*(volatile uint32_t *)(slot + 80u - 4u * (uint32_t)w));
+                if (n > 0)
+                {
+                    int rem = (int)sizeof(val) - 1 - used;
+                    used += (n < rem) ? n : rem;
+                }
+            }
             dm_printf(f, "%d: %d.%03d c=%d l=%d %s%s%s\n",
                        (int)seq, (int)(ts_us / 1000u), (int)(ts_us % 1000u),
                        (int)cls, (int)lvl, msg, words ? " |" : "", val);
@@ -638,14 +654,17 @@ static void r8_dump_switches(FILE *f)
         dm_printf(f, "=== CPU%d: task, started ... us before the assert ===\n", core);
         const char *name;
         uint32_t us;
-        for (uint32_t i = 0; r8_switch_get(core, i, &name, &us) && us < 100000u; i++)
+        for (uint32_t i = 0; r8_switch_get(core, i, &name, &us); i++)
         {
+            int post = (us >= 0x80000u);
+            if (!post && us >= 100000u) break;
             /* Canon's names are in ROM or RAM, not always aligned */
             uint32_t a = (uint32_t)name;
             int ok = (a >= 0x1000u && a < 0x40000000u) || (a >= 0xE0000000u && a < 0xF0000000u);
             char txt[21] = "?";         /* Canon's snprintf doesn't know %.20s */
             for (int k = 0; ok && k < 20; k++) { txt[k] = name[k]; txt[k + 1] = 0; if (!name[k]) break; }
-            dm_printf(f, "%d %s\n", (int)us, txt);
+            if (post) dm_printf(f, "+%d %s\n", (int)(0x100000u - us), txt);
+            else      dm_printf(f, "%d %s\n", (int)us, txt);
         }
     }
 }
@@ -663,7 +682,7 @@ static void r8_save_crash_dm_log(int log_number)
     FILE *df = FIO_CreateFile(dm_filename);
     if (df)
     {
-        dm_printf(df, "dm_obj=0x%x en=%d task=0x%x isr=0x%x sub_t=%d sub_i=%d\n",
+        dm_printf(df, "dm_obj=0x%x en=%d task=0x%x isr=0x%x sub_t=%d sub_i=%d (vals: last-first)\n",
                    (unsigned)dm_obj,
                    (int)*(volatile uint32_t *)(dm_obj + 12u),
                    (unsigned)*(volatile uint32_t *)(dm_obj + 16u),
@@ -696,7 +715,10 @@ static void save_crash_log()
     FILE* f = FIO_CreateFile(log_filename);
     if (f)
     {
-        my_fprintf(f, "%s\n", get_assert_msg());
+        const char *am = get_assert_msg();
+        size_t am_len = strlen(am);
+        if (am_len) FIO_WriteFile(f, am, am_len);
+        my_fprintf(f, "\n");
         my_fprintf(f, "%s\n", get_assert_more());
         my_fprintf(f,
             "UNOFFICIAL EOS R8 build (NOT official Magic Lantern)\n"

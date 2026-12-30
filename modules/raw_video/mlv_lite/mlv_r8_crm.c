@@ -57,12 +57,28 @@ void crm_close_file(FILE **pf)
     if (*pf)
     {
         /* a failed write may have left something after the last frame */
-        int64_t end = FIO_SeekSkipFile(*pf, 0, SEEK_CUR);
-        if (!crm_rec_finish(*pf, MAX(end, written_chunk[0])))
+        int64_t end = 0;
+        if (clip_file_is_sc())
         {
-            DBG_REASON("crm_rec_finish failed");
+            *pf = reopen_clip_for_header(*pf, chunk_filename[0]);
+            if (*pf) end = FIO_SeekSkipFile(*pf, 0, SEEK_END);
         }
-        FIO_CloseFile(*pf);
+        else
+        {
+            end = FIO_SeekSkipFile(*pf, 0, SEEK_CUR);
+        }
+        if (*pf)
+        {
+            if (!crm_rec_finish(*pf, MAX(end, written_chunk[0])))
+            {
+                DBG_REASON("crm_rec_finish failed");
+            }
+            FIO_CloseFile(*pf);
+        }
+        else
+        {
+            DBG_REASON("file not opened again, no CRM header");
+        }
     }
     else
     {
@@ -101,7 +117,7 @@ int crm_next_file(FILE **pf)
     snprintf(chunk_filename[0], sizeof(chunk_filename[0]), "%s", get_next_raw_movie_file_name());
     snprintf(raw_movie_filename, sizeof(first), "%s", first);       /* the same static buffer */
 
-    FILE * f = FIO_CreateFile(chunk_filename[0]);
+    FILE * f = create_clip_file(chunk_filename[0]);
     if (!f) return 0;
 
     written_chunk[0] = crm_rec_open(f);
@@ -141,7 +157,7 @@ int64_t crm_write(FILE **pf, void *ptr, int dram_ch, int size, int is_sound)
     }
 
     int64_t offset = written_chunk[0];
-    if (write_buffer(*pf, ptr, dram_ch, size) == size)
+    if (write_buffer(*pf, ptr, dram_ch, size, !is_sound) == size)
     {
         written_chunk[0] += size;
         written_total[0] += size;

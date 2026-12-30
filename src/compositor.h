@@ -5,6 +5,7 @@
 #include "bmp.h"
 
 int compositor_layer_setup();
+void compositor_set_layer_size(uint16_t w, uint16_t h);
 
 /**
  * Really D8, DX -> 6, D7 -> 8, D6 -> either 7 or 8 depending on Zico fw.

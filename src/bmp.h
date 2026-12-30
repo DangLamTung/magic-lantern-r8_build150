@@ -173,6 +173,14 @@ void bmp_set_palette_rgba(uint8_t idx, uint32_t argb);
     #define CANON_GUI_PITCH     2048
     #define CANON_GUI_X0        190
     #define CANON_GUI_Y0        37
+    /* EVF1 LiveView window is 1024x682 (3:2) inside the 1024x768 EVF OLED;
+     * RAM 0x00015178 holds Canon's display type from 0xE1371308 (0=LCD, 5=EVF). */
+    #define DISPLAY_EVF_W       1024
+    #define DISPLAY_EVF_H       682
+    #define DISPLAY_MAX_W       1024
+    #define DISPLAY_MAX_H       684
+    #define R8_DISP_TYPE_ADDR   0x00015178u
+    #define R8_DISP_TYPE_EVF    5u
     #endif
 
     #if defined(CONFIG_DIGIC_X) && !defined(CONFIG_COMPOSITOR_DEDICATED_LAYER) && !defined(DISPLAY_W)

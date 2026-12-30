@@ -70,6 +70,7 @@ static volatile int fsg_lv_last_rc;
 static volatile int fsg_lv_eat_unpress_mfn;
 static volatile int fsg_lv_eat_unpress_sc;
 static volatile int fsg_lv_bar_active;
+static volatile int fsg_lv_need_init;
 static void        *fsg_lv_stack;
 static char         fsg_lv_status[48];
 static fs_spring_t  fsg_lv_spring;
@@ -85,20 +86,38 @@ static volatile uint8_t fsg_lv_keys[40];
 static volatile int     fsg_lv_key_n;
 static volatile int     fsg_lv_odd_key = -1;
 
-/* Canon's camera data in RAM (*0x128CC) holds the "Customize buttons" job of each cross
- * key, twice: the getters 0xE064D96A.. choose the set. With the job 0x89 the look-up
- * (0xE064C2D6 -> 0xE0406D5A) always hands the key to the GUI, and so to ML. The Canon
- * setting itself is a property and is not touched: this is only the copy in RAM. */
-#define LV_CAMDATA_PTR    0x128CC
-#define LV_JOB_TO_GUI     0x89
-#define LV_JOB_MAX        0xB3        /* the look-up's own limit, 0xE064C362 */
+/* Canon's camera data in RAM (*0x128CC, same pointer as *0x12924) holds the
+ * "Customize buttons" job of each cross key twice (getters 0xE064D96A.. choose
+ * the set). With job 0x89 the look-up (0xE064C2D6 -> 0xE0406D5A) hands the key
+ * to the GUI and so to ML.
+ *
+ * For dials in LiveView IDLE, Canon's cCStateTableSTILL routes Main Dial (0x35),
+ * Quick Control Dial 2 / Top2Dial (0x36), and Lens Control Ring (0x37) through
+ * 0xE033D8E6 -> 0xE033DDBC, which first asks OpeMemLib (0xE03DD444 -> 0xE02D99DC).
+ * While OpeMemLib's init flag *(uint32_t *)0x1D224 is non-zero (checked by
+ * 0xE02D99B8), it returns its own Av/Tv/ISO/EC assignments and skips 0xE033D7CA.
+ * Clearing 0x1D224 makes OpeMemLib cleanly return 0/29 (no asserts), so
+ * 0xE033DDBC falls back to 0xE033D7CA, reading the real dial offsets below.
+ * Setting those jobs to 0x89 causes 0xE0734C5E to skip 0xE03B4B8A (exposure) and
+ * route the tick to GUI via 0xE02BF328 -> 0xE030BF10 -> SwMain/Sub/LensRing.
+ * Only RAM copies are borrowed while the bar is open; Canon properties are untouched. */
+#define LV_CAMDATA_PTR     0x128CC
+#define LV_OPEMEM_INIT_PTR 0x1D224
+#define LV_JOB_TO_GUI      0x89
+#define LV_JOB_MAX         0xB3       /* the look-up's own limit, 0xE064C362 */
 
-static const uint16_t lv_cross_off[8] = {
-    0x1D4, 0x1CC, 0x1C4, 0x1BC,       /* LEFT, RIGHT, DOWN, UP */
-    0x384, 0x37C, 0x374, 0x36C,
+static const uint16_t lv_cross_off[16] = {
+    0x1D4, 0x1CC, 0x1C4, 0x1BC,       /* LEFT, RIGHT, DOWN, UP (set A) */
+    0x384, 0x37C, 0x374, 0x36C,       /* LEFT, RIGHT, DOWN, UP (set B) */
+    0x194, 0x344,                     /* Main Dial 0x35 (set A, B) */
+    0x19C, 0x34C,                     /* Quick Control Dial 2 / Top2Dial 0x36 (set A, B) */
+    0x1A4, 0x354,                     /* Lens Control Ring 0x37 (set A, B) */
+    0x214, 0x3C4,                     /* Dial 4 / Zoom 0x64 (set A, B) */
 };
-static uint32_t lv_cross_job[8];      /* Canon's value */
-static uint8_t  lv_cross_lent[8];
+static uint32_t lv_cross_job[16];     /* Canon's value */
+static uint8_t  lv_cross_lent[16];
+static uint32_t lv_opemem_saved;      /* *(uint32_t *)0x1D224 while lent */
+static uint8_t  lv_opemem_lent;
 
 static volatile uint32_t *lv_cross_word(int i)
 {
@@ -110,7 +129,15 @@ static volatile uint32_t *lv_cross_word(int i)
 /* Called on every pass while the bar is open: Canon may refresh its copy. */
 static void lv_cross_take(void)
 {
-    for (int i = 0; i < 8; i++)
+    uint32_t old = cli();
+    volatile uint32_t *op = (volatile uint32_t *)LV_OPEMEM_INIT_PTR;
+    if (*op)
+    {
+        lv_opemem_saved = *op;
+        lv_opemem_lent = 1;
+        *op = 0;
+    }
+    for (int i = 0; i < (int)COUNT(lv_cross_off); i++)
     {
         volatile uint32_t *w = lv_cross_word(i);
         if (!w || *w == LV_JOB_TO_GUI || *w >= LV_JOB_MAX) continue;
@@ -118,16 +145,22 @@ static void lv_cross_take(void)
         lv_cross_lent[i] = 1;
         *w = LV_JOB_TO_GUI;
     }
+    sei(old);
 }
 
 static void lv_cross_give_back(void)
 {
-    for (int i = 0; i < 8; i++)
+    uint32_t old = cli();
+    volatile uint32_t *op = (volatile uint32_t *)LV_OPEMEM_INIT_PTR;
+    if (lv_opemem_lent && *op == 0) *op = lv_opemem_saved;
+    lv_opemem_lent = 0;
+    for (int i = 0; i < (int)COUNT(lv_cross_off); i++)
     {
         volatile uint32_t *w = lv_cross_word(i);
         if (lv_cross_lent[i] && w && *w == LV_JOB_TO_GUI) *w = lv_cross_job[i];
         lv_cross_lent[i] = 0;
     }
+    sei(old);
 }
 
 typedef struct {
@@ -979,6 +1012,13 @@ void fsgui_lv_open(int tab)
     fsg_lv_drag_active = 0;
     fsg_lv_drag_px = 0;
     fsg_lv_open_full_req = 0;
+    if (fsg_shelf.count > 0)
+        fsg_lv_sel = (fsg_active_idx >= 0 && fsg_active_idx < fsg_shelf.count)
+                     ? fsg_active_idx : fsg_shelf.count;
+    fsg_lv_captured_inputs = 1;
+    ml_ui_capture_inputs = 1;
+    lv_cross_take();
+    fsg_lv_need_init = 1;
     fsg_lv_dirty = 1;
     fsg_lv_open = 1;
     fsgui_lv_ensure_task();
@@ -1000,6 +1040,12 @@ void fsgui_lv_close(void)
     fsg_lv_drag_px = 0;
     fsg_lv_apply_pending = 0;
     fsg_lv_wb_dirty = 0;
+    lv_cross_give_back();
+    if (fsg_lv_captured_inputs)
+    {
+        fsg_lv_captured_inputs = 0;
+        if (!fsg_run) ml_ui_capture_inputs = 0;
+    }
     fsgui_touch_mark_close();
 }
 
@@ -1054,13 +1100,13 @@ unsigned int fsgui_lv_keypress_raw(struct event *ev)
     if (fsg_lv_tab == 0)
     {
         if (p == 0x3E || p == 0x79 || p == 0x7D || p == 0x7B ||
-            p == 0x08 || p == 0x01 || p == 0x02 || p == 0x05)
+            p == 0x08 || p == 0x01 || p == 0x02 || p == 0x05 || p == 0x06)
         {
             fsgui_lv_step(-1, 220);
             return FSGUI_KEY_EATEN;
         }
         if (p == 0x3C || p == 0x78 || p == 0x7C || p == 0x77 ||
-            p == 0x09 || p == 0x00 || p == 0x03 || p == 0x04)
+            p == 0x09 || p == 0x00 || p == 0x03 || p == 0x04 || p == 0x07)
         {
             fsgui_lv_step(1, 220);
             return FSGUI_KEY_EATEN;
@@ -1113,11 +1159,12 @@ unsigned int fsgui_lv_keypress_raw(struct event *ev)
             fsgui_lv_schedule_wb(120);
             return FSGUI_KEY_EATEN;
         }
-        if (p == 0x08 || p == 0x09)
+        if (p == 0x08 || p == 0x09 || p == 0x06 || p == 0x07)
         {
             int k = (fsg_wb.kelvin >= FSG_WB_K_MIN && fsg_wb.kelvin <= FSG_WB_K_MAX)
                     ? fsg_wb.kelvin : 5500;
-            k = lv_clamp(k + ((p == 0x09) ? FSG_WB_K_STEP : -FSG_WB_K_STEP),
+            int up = (p == 0x09 || p == 0x07);
+            k = lv_clamp(k + (up ? FSG_WB_K_STEP : -FSG_WB_K_STEP),
                          FSG_WB_K_MIN, FSG_WB_K_MAX);
             fsg_wb.kelvin = k;
             fsg_wb.wb_mode = FSG_WB_MODE_KELVIN;
@@ -1177,9 +1224,12 @@ static void lv_save_state(void)
         n += snprintf(b + n, sizeof(b) - (size_t)n, " %02X", fsg_lv_keys[i]);
     if (fsg_lv_changed) fsgui_cfg_save();
     fsgui_log_line("BAR: %s, keys%s\n", fsg_active_name[0] ? fsg_active_name : "no film", b);
-    fsgui_log_line("BAR: Canon jobs L/R/D/U %x %x %x %x, %x %x %x %x\n",
+    fsgui_log_line("BAR: Canon jobs L/R/D/U %x %x %x %x, %x %x %x %x | dials M:%x/%x S:%x/%x R:%x/%x Z:%x/%x opemem:%x\n",
                    lv_cross_job[0], lv_cross_job[1], lv_cross_job[2], lv_cross_job[3],
-                   lv_cross_job[4], lv_cross_job[5], lv_cross_job[6], lv_cross_job[7]);
+                   lv_cross_job[4], lv_cross_job[5], lv_cross_job[6], lv_cross_job[7],
+                   lv_cross_job[8], lv_cross_job[9], lv_cross_job[10], lv_cross_job[11],
+                   lv_cross_job[12], lv_cross_job[13], lv_cross_job[14], lv_cross_job[15],
+                   lv_opemem_saved);
     fsg_lv_changed = 0;
     fsg_lv_key_n = 0;
 }
@@ -1247,9 +1297,10 @@ static void fsg_lv_task(void *unused)
                 continue;
             }
 
-            if (!fsg_lv_bar_active)
+            if (!fsg_lv_bar_active || fsg_lv_need_init)
             {
                 fsg_lv_bar_active = 1;
+                fsg_lv_need_init = 0;
                 fsg_lv_captured_inputs = 1;
                 ml_ui_capture_inputs = 1;
                 fsg_lv_last_rc = 0;
