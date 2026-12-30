@@ -120,11 +120,6 @@ static CONFIG_INT("audiose.half_id", audiose_half_id, 0);
 
 /* Play the startup chime on first clock tick after boot (1 = on by default). */
 static CONFIG_INT("audiose.startup", audiose_startup, 1);
-/* 1 = read STARTUP.WAV at module init even while LiveView streams. Default 0
- * because synchronous FAT32 I/O during LV 50fps has been the documented cause of
- * SensorDriverState.c:2858 (INT-10h) crashes; with 0 the chime is skipped
- * entirely when the body boots straight into LiveView (the R8 always does). */
-static CONFIG_INT("audiose.startup_lv", audiose_startup_lv, 0);
 /* Play the armed custom clip on half-shutter press (BGMT_PRESS_HALFSHUTTER). */
 static CONFIG_INT("audiose.halfshutter", audiose_halfshutter, 0);
 /* Verification hook: play once from MODULE_INIT when ML/SOUNDS/TEST.PLAY is on
@@ -133,7 +128,7 @@ static CONFIG_INT("audiose.selftest", audiose_selftest, 0);
 
 /* ---- clip list ---------------------------------------------------------
  * Every .WAV in ML/SOUNDS/ (24 kHz / 16-bit / mono) can be chosen. Listing the folder is
- * SD I/O, so it only runs while LiveView is off, or on an explicit "Rescan". Until then
+ * SD I/O, so it is done once, on the first clock tick, and again on "Rescan". Until then
  * the menu shows no names: a list from anywhere else would have other positions.
  */
 #define AUDIOSE_MAX_SCAN 24
@@ -495,6 +490,7 @@ static int wav_payload(const uint8_t *d, uint32_t n, uint32_t *off, uint32_t *le
     return -4;
 }
 
+#define AUDIOSE_BUSY (-6)          /* the lock was taken: worth another try */
 static int audiose_load_to(const char *path, void **pbuf, uint32_t *plen);
 static int audiose_load(const char *path)
 {
@@ -557,7 +553,7 @@ static int audiose_load_to(const char *path, void **pbuf, uint32_t *plen)
     if (!audiose_lock_take())
     {
         fio_free(raw);
-        return -6;                       /* busy: never run the swap unprotected */
+        return AUDIOSE_BUSY;             /* never run the swap unprotected */
     }
     audiose_disarm_locked();
     audiose_armed_ok = 0;
@@ -754,21 +750,21 @@ static int _is_movie_mode_for_audiose(void) { return is_movie_mode() ? 1 : 0; }
 /* Playback                                                            */
 /* ------------------------------------------------------------------ */
 
-static int audiose_play_from(uint32_t slot, void *buf, uint32_t len);
+static int audiose_play_from(uint32_t slot, void **pbuf, uint32_t *plen);
 
 static int audiose_play(uint32_t slot)
 {
-    return audiose_play_from(slot, pcm_buf, pcm_len);
+    return audiose_play_from(slot, &pcm_buf, &pcm_len);
 }
 
-/* Same as audiose_play() but for an arbitrary PCM buffer (per-category sound). */
-static int audiose_play_from(uint32_t slot, void *buf, uint32_t len)
+/* Same as audiose_play() but for any of the clip buffers (per-category sound). The buffer
+ * is looked up under the lock: a load in another task may be replacing it. */
+static int audiose_play_from(uint32_t slot, void **pbuf, uint32_t *plen)
 {
     typedef int (*beep_start_t)(int);
     int se_id, rc;
 
     if (!ctx_base()) return -1;
-    if (!buf || !len) return -2;
 
     /* AudioSE_GetDataInfo() takes an SE id, not a WAV slot index. */
     se_id = se_id_for_slot(slot);
@@ -777,14 +773,15 @@ static int audiose_play_from(uint32_t slot, void *buf, uint32_t len)
     if (!audiose_lock_take()) { rc = -5; goto out; }
 
     /* Point the slot at this PCM before Canon resolves (ptr, len) from it. */
-    if (audiose_arm_from_locked(buf, len)) { rc = -3; goto out_unlock; }
+    if (!*pbuf || !*plen) { rc = -2; goto out_unlock; }
+    if (audiose_arm_from_locked(*pbuf, *plen)) { rc = -3; goto out_unlock; }
 
     /* SE_BeepStart() re-reads the slot, queues a type-1 (PCM WAV) job on the
      * ABeepObject task and returns immediately. The buffer stays armed because
      * the speaker DMA reads it asynchronously. */
     rc = ((beep_start_t)AUDIOSE_BEEP_START)(se_id);
     audiose_last_play_ms = get_ms_clock();
-    audiose_armed_ok = (buf == pcm_buf);
+    audiose_armed_ok = (pbuf == &pcm_buf);
 out_unlock:
     audiose_lock_give();
 out:
@@ -797,26 +794,20 @@ out:
 
 /* Startup chime + shutter arming + selftest driven by CBR_SECONDS_CLOCK
  * (ZERO task_create() in MODULE_INIT!).
- *   boot_phase 0 (tick 1, ~0.5-1s after boot): play STARTUP.WAV if enabled
- *   boot_phase 1 (tick 2, ~1s later): arm shutter clip into Canon AudioSE RAM
- *   boot_phase 2: idle (except selftest if configured) */
+ *   boot_phase 0: read and play the startup clip, if enabled
+ *   boot_phase 2: done; the ticks after it read the shutter and half-press clips */
 static int audiose_boot_phase;
 /* 1 when pcm_buf holds the shutter clip (not the one-shot startup chime). */
 static int audiose_clip_loaded;
 
-/* Startup chime state. The chime is READ in MODULE_INIT (the only SD-safe
- * window) but PLAYED from the first CBR tick, because at MODULE_INIT the module
- * cfg has not been parsed yet (audiose_startup was always its default there -
- * documented failure mode in analysis/R8_MENU_CLEANUP_PLAN.md 7.1) and because
- * Canon's ABeepObject may not be ready that early. Every decision is logged to
- * ML/AUDIOSE.LOG so a silent boot can be diagnosed instead of guessed. */
+/* Startup chime state. It is read and played from the clock tick: in MODULE_INIT the
+ * module cfg has not been parsed yet, and Canon's ABeepObject may not be ready. Every
+ * decision is logged to ML/AUDIOSE.LOG so a silent boot can be diagnosed. */
 static int audiose_have_startup;    /* STARTUP.WAV exists and was loaded      */
 static int audiose_startup_tries;   /* play attempts so far                   */
 
-/* One line of startup diagnostics, kept in RAM. Writing it to the card from a
- * CBR while LiveView streams is exactly the FAT32 stall that makes Canon miss
- * the INT-10h deadline (SensorDriverState.c:2858), so the SD write only happens
- * on a tick where LiveView is off. */
+/* Startup diagnostics, kept in RAM and written to the card from the clock tick, never
+ * during a recording. */
 static char audiose_log_ring[3][192];
 static int  audiose_log_slot;
 static int  audiose_log_pending;
@@ -827,7 +818,7 @@ static void audiose_log_flush(void)
     int i, n = 0;
     char out[3 * 192];
 
-    if (!audiose_log_pending || lv) return;
+    if (!audiose_log_pending || RECORDING) return;
     /* Rewrite the file with the last three lines instead of only the newest one:
      * the boot decision sequence (init -> first tick -> arm) is what makes a
      * silent boot diagnosable, and FIO_CreateFile truncates. */
@@ -853,7 +844,6 @@ static void audiose_log_line(const char *txt)
     snprintf(audiose_log_ring[audiose_log_slot], sizeof(audiose_log_ring[0]), "%s", txt);
     audiose_log_slot = (audiose_log_slot + 1) % 3;
     audiose_log_pending = 1;
-    audiose_log_flush();
 }
 
 static void audiose_log_pending_txt(const char *txt)
@@ -903,55 +893,104 @@ static int audiose_load_chime(void)
     return rc;
 }
 
-static unsigned int audiose_tick_cbr(unsigned int ctx)
+/* Startup chime: one shot. Returns 1 when it used the card. */
+static int audiose_tick_chime(void)
 {
-    static int seen;
+    uint32_t ssz = 0;
+    const char *sp;
+    int prc;
 
-    (void)ctx;
+    if (!audiose_startup || RECORDING)
+    {
+        audiose_log_startup(RECORDING ? "skip_rec" : "cfg_off", 0, 0, 0);
+        audiose_boot_phase = 2;
+        return 0;
+    }
+    if (!audiose_have_startup)
+    {
+        sp = audiose_startup_path();
+        if (FIO_GetFileSize(sp, &ssz) != 0 || ssz <= 44 || audiose_load_chime() != 0)
+        {
+            audiose_log_startup("no_file", 0, (int)ssz, 0);
+            audiose_boot_phase = 2;
+            return 1;
+        }
+        audiose_have_startup = 1;
+        audiose_log_startup("loaded", (int)ssz, 0, 0);
+    }
+    prc = audiose_play_from(audiose_slot_value(), &chime_buf, &chime_len);
+    if (prc == 0 || ++audiose_startup_tries >= 5)
+    {
+        audiose_log_startup(prc ? "play_fail" : "played", prc, audiose_startup_tries, 0);
+        audiose_have_startup = 0;
+        audiose_boot_phase = 2;
+    }
+    return 1;
+}
 
-    /* No SD card I/O in this CBR: a 26 kB WAV read (open+read+close) stalls
-     * Canon's FAT32 driver for ~20-30 ms, which makes SensorDriverState miss the
-     * INT-10h deadline and ASSERT (CRASH77/78). The startup chime is loaded and
-     * played from audiose_init() instead, where R8 boot has fps=0 (no LV yet). */
-    audiose_log_flush();
+/* Reads the shutter or half-press clip if another one was chosen (or none is loaded
+ * yet). Returns 1 when it used the card. A file that can't be read is not tried again
+ * until the choice changes. */
+static int audiose_tick_load(void)
+{
+    static char bad_clip[48], bad_half[48];
 
-    /* One-shot scan on the first tick where LiveView is off. It comes before any clip
-     * is loaded, because only then the chosen clips have a position and a path. */
-    if (!snd_scanned && !lv) audiose_scan_clips();
-
-    /* AU6: if the configured half clip changed, drop the cached PCM so the next
-     * press/preview loads the new file (SD read only happens when !lv). */
-    if (audiose_halfshutter && !lv)
+    if (audiose_enabled)
+    {
+        const char *cp = audiose_clip_path();
+        if (!audiose_clip_is_current() && strcmp(cp, bad_clip) != 0)
+        {
+            int err = audiose_load_clip();
+            snprintf(bad_clip, sizeof(bad_clip), "%s", (err && err != AUDIOSE_BUSY) ? cp : "");
+            return 1;
+        }
+    }
+    if (audiose_halfshutter)
     {
         const char *hp = audiose_half_path();
-        static char bad[48];            /* do not retry a missing file every second */
-        if ((!half_loaded || strcmp(hp, audiose_half_loaded_path) != 0) && strcmp(hp, bad) != 0)
+        if ((!half_loaded || strcmp(hp, audiose_half_loaded_path) != 0) && strcmp(hp, bad_half) != 0)
         {
-            if (audiose_load_to(hp, &half_buf, &half_len) == 0)
+            int err = audiose_load_to(hp, &half_buf, &half_len);
+            if (!err)
             {
                 half_loaded = 1;
                 snprintf(audiose_half_loaded_path, sizeof(audiose_half_loaded_path), "%s", hp);
             }
-            else snprintf(bad, sizeof(bad), "%s", hp);
+            snprintf(bad_half, sizeof(bad_half), "%s", (err && err != AUDIOSE_BUSY) ? hp : "");
+            return 1;
         }
     }
+    return 0;
+}
 
-    /* Arm the shutter clip as soon as it can be loaded, independently of the
-     * chime: the chime may have to wait for LiveView to stop (its WAV cannot be
-     * read while LV streams), and that must not delay the shutter sound. */
+/* Runs in ML's clock task, about once a second. The clips are read here in LiveView too:
+ * the R8 starts in LiveView, so waiting for it to end meant no sounds and an empty clip
+ * list until the user had opened Canon's menu or Play once. The modules themselves
+ * (hundreds of KB) are read during LiveView as well. To keep each stop of this task
+ * short, one tick reads one clip at most, and nothing is read during a recording. */
+static unsigned int audiose_tick_cbr(unsigned int ctx)
+{
+    static int seen;
+    /* A load or an arm writes to the buffer a short clip plays from (24 KB = 0.51 s) */
+    int quiet = get_ms_clock() - audiose_last_play_ms > 700;
+
+    (void)ctx;
+
+    /* The list comes before any clip: only then the chosen ones have a path. */
+    if (!snd_scanned && !RECORDING) audiose_scan_clips();
+
+    if (audiose_boot_phase == 0)
+    {
+        if (audiose_tick_chime()) return 0;
+    }
+    else if (snd_scanned && quiet && !RECORDING)
+    {
+        if (audiose_tick_load()) return 0;
+    }
+
     if (audiose_enabled)
     {
-        static char bad[48];            /* do not retry a missing file every second */
-        const char *cp = audiose_clip_path();
-
-        if (!lv && !audiose_clip_is_current() && strcmp(cp, bad) != 0 &&
-            audiose_load_clip() != 0)
-            snprintf(bad, sizeof(bad), "%s", cp);
-
-        /* Arming copies into the buffer a short clip may still be playing from
-         * (24 KB = 0.51 s), so wait until the last sound is over. */
-        if (!audiose_armed_ok && audiose_clip_loaded && pcm_buf && pcm_len &&
-            get_ms_clock() - audiose_last_play_ms > 700)
+        if (!audiose_armed_ok && audiose_clip_loaded && pcm_buf && pcm_len && quiet)
             audiose_armed_ok = (audiose_arm() == 0);
     }
     else if (audiose_armed_ok)
@@ -960,65 +999,9 @@ static unsigned int audiose_tick_cbr(unsigned int ctx)
         audiose_armed_ok = 0;
     }
 
-    /* Startup chime: one shot, on the first tick where the WAV can be read.
-     * MODULE_INIT often runs with LiveView already streaming, so the file is
-     * loaded late here (only when !lv) and played in the same tick; if LV never
-     * stops within ~60 s the chime is skipped with a logged reason. */
-    if (audiose_boot_phase == 0)
-    {
-        if (!audiose_startup)
-        {
-            audiose_log_startup("cfg_off", 0, 0, 0);
-            audiose_boot_phase = 2;
-        }
-        else if (!audiose_have_startup)
-        {
-            if (!lv)
-            {
-                uint32_t ssz = 0;
-                const char *sp = audiose_startup_path();
-                if (FIO_GetFileSize(sp, &ssz) == 0 && ssz > 44 &&
-                    audiose_load_chime() == 0)
-                {
-                    audiose_have_startup = 1;
-                    audiose_log_startup("loaded_late", (int)ssz, 0, 0);
-                }
-                else
-                {
-                    audiose_log_startup("no_file", 0, (int)ssz, 0);
-                    audiose_boot_phase = 2;
-                }
-            }
-            else
-            {
-                if (audiose_startup_tries == 0) audiose_log_startup("wait_lv", 0, 0, 0);
-                if (++audiose_startup_tries > 60)     /* ~60 s at 1 Hz */
-                {
-                    audiose_log_startup("giveup_lv", audiose_startup_tries, 0, 0);
-                    audiose_boot_phase = 2;
-                }
-            }
-        }
-        if (audiose_boot_phase == 0 && audiose_have_startup && chime_buf && chime_len)
-        {
-            int prc = audiose_play_from(audiose_slot_value(), chime_buf, chime_len);
-            if (prc == 0)
-            {
-                audiose_have_startup = 0;      /* one-shot; a later tick re-arms */
-                audiose_boot_phase = 2;
-                audiose_log_startup("played", prc, 0, 0);
-            }
-            else if (++audiose_startup_tries >= 5)
-            {
-                audiose_have_startup = 0;
-                audiose_boot_phase = 2;
-                audiose_log_startup("play_fail", prc, audiose_startup_tries, 0);
-            }
-        }
-    }
+    audiose_log_flush();
 
-
-    if (!audiose_selftest || lv) return 0;
+    if (!audiose_selftest || RECORDING) return 0;
     if (++seen < (int)audiose_selftest) return 0;
 
     if (!audiose_clip_loaded)
@@ -1052,7 +1035,7 @@ static unsigned int audiose_keypress_raw_cbr(unsigned int ctx)
     last_ms = now;
 
     if (half_loaded && half_buf && half_len)
-        audiose_play_from(audiose_slot_value(), half_buf, half_len);
+        audiose_play_from(audiose_slot_value(), &half_buf, &half_len);
     else
         audiose_play(audiose_slot_value());
     return 1;
@@ -1067,9 +1050,9 @@ static void audiose_load_shutter(void *priv, int delta)
     (void)priv; (void)delta;
     int err;
 
-    if (lv && !audiose_clip_is_current())
+    if (RECORDING && !audiose_clip_is_current())
     {
-        NotifyBox(2500, "Dang LiveView: tat LV roi Load & arm\n(tranh INT-10h)");
+        NotifyBox(2500, "AudioSE: stop recording first");
         return;
     }
     err = audiose_clip_is_current() ? 0 : audiose_load_clip();
@@ -1139,12 +1122,9 @@ static void audiose_rescan(void *priv, int delta)
 {
     (void)priv; (void)delta;
     int was = snd_count;
-    /* A directory walk is synchronous FAT32 I/O. While LiveView streams that can
-     * make Canon miss the INT-10h deadline (SensorDriverState.c:2858), so refuse
-     * and let the automatic !lv scan pick it up instead. */
-    if (lv)
+    if (RECORDING)
     {
-        NotifyBox(2500, "Dang LiveView: hay tat LV roi Rescan\n(hoac reboot - tu quet khi !lv)");
+        NotifyBox(2500, "AudioSE: stop recording first");
         return;
     }
     audiose_scan_clips();
@@ -1184,7 +1164,7 @@ static MENU_UPDATE_FUNC(audiose_pick_update)
     if (snd_count <= 0)
     {
         /* one choice, and the saved value stays as it is */
-        none[0] = snd_scanned ? "no .WAV in ML/SOUNDS" : "exit LiveView once";
+        none[0] = snd_scanned ? "no .WAV in ML/SOUNDS" : "reading ML/SOUNDS...";
         entry->choices = none;
         entry->min = entry->max = *val;
         return;
@@ -1209,11 +1189,11 @@ static void audiose_preview_startup(void *priv, int delta)
     if (!(chime_buf && chime_len) ||
         strcmp(audiose_startup_path(), audiose_chime_loaded_path) != 0)
     {
-        if (lv) { NotifyBox(2500, "Exit LiveView before Preview\n(avoids INT-10h)"); return; }
+        if (RECORDING) { NotifyBox(2000, "AudioSE: stop recording first"); return; }
         if (audiose_load_chime() != 0)
         { NotifyBox(2000, "AudioSE: cannot read startup clip"); return; }
     }
-    audiose_play_from(audiose_slot_value(), chime_buf, chime_len);
+    audiose_play_from(audiose_slot_value(), &chime_buf, &chime_len);
     NotifyBox(1200, "AudioSE: startup %d ms", (int)(chime_len / 2 / 24));
 }
 
@@ -1222,7 +1202,7 @@ static void audiose_preview_shutter(void *priv, int delta)
     (void)priv; (void)delta;
     if (!audiose_clip_is_current())
     {
-        if (lv) { NotifyBox(2500, "Exit LiveView before Preview\n(avoids INT-10h)"); return; }
+        if (RECORDING) { NotifyBox(2000, "AudioSE: stop recording first"); return; }
         if (audiose_load_clip() != 0) { NotifyBox(2000, "AudioSE: cannot read clip"); return; }
     }
     audiose_play(audiose_slot_value());
@@ -1236,7 +1216,7 @@ static void audiose_preview_half(void *priv, int delta)
     if (!(half_loaded && half_buf && half_len) ||
         strcmp(hp, audiose_half_loaded_path) != 0)
     {
-        if (lv) { NotifyBox(2500, "Exit LiveView before Preview\n(avoids INT-10h)"); return; }
+        if (RECORDING) { NotifyBox(2000, "AudioSE: stop recording first"); return; }
         if (audiose_load_to(hp, &half_buf, &half_len) == 0)
         {
             half_loaded = 1;
@@ -1245,7 +1225,7 @@ static void audiose_preview_half(void *priv, int delta)
     }
     if (half_loaded && half_buf && half_len)
     {
-        audiose_play_from(audiose_slot_value(), half_buf, half_len);
+        audiose_play_from(audiose_slot_value(), &half_buf, &half_len);
         NotifyBox(1500, "AudioSE: half %s", hp);
     }
     else
@@ -1347,14 +1327,8 @@ static void aud_selftest_at_init(void)
 
 static unsigned int audiose_init(void)
 {
-    /* ZERO task_create() in MODULE_INIT (prevents SensorDriverState INT-10h race).
-     * Timeline now:
-     *   init      : load + play STARTUP.WAV - safe SD I/O window (R8 boot has fps=0,
-     *               LiveView not streaming yet, so no INT-10h deadline to miss).
-     *   tick 1..  : arm the shutter clip (SD I/O only while !lv).
-     */
-    /* Lock only. ZERO SD I/O in MODULE_INIT;
-     * clip scanning & WAV preloading are deferred to CBR_SECONDS_CLOCK when !lv && !RECORDING. */
+    /* No task_create() and no card access here: the clip list and the WAVs are read later,
+     * in audiose_tick_cbr(). */
     audiose_lock_init();
     audiose_boot_phase = 0;
     audiose_have_startup = 0;
@@ -1396,7 +1370,6 @@ MODULE_CONFIGS_START()
     MODULE_CONFIG(audiose_startup_id)
     MODULE_CONFIG(audiose_half_id)
     MODULE_CONFIG(audiose_startup)
-    MODULE_CONFIG(audiose_startup_lv)
     MODULE_CONFIG(audiose_halfshutter)
     MODULE_CONFIG(audiose_selftest)
 MODULE_CONFIGS_END()

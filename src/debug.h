@@ -128,5 +128,7 @@ msleep(100); dmstop(); call("dumpf"); }
 
 /* return the message from last ASSERT call */
 const char* get_assert_msg();
+const char* get_assert_more();     /* what followed the assert in get_assert_msg() */
+void assert_saved();                /* its crash log is on the card */
 
 #endif

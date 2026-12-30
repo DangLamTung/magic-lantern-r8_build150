@@ -4126,7 +4126,7 @@ livev_hipriority_task( void* unused )
         int raw_needed = 0;
 
         /* if picture quality is raw, switch the LiveView to raw mode (photo, zoom 1x) */
-        int raw = pic_quality & 0x60000;
+        int raw = PICQ_HAS_RAW(pic_quality);
         if (raw && lv_dispsize == 1 && !is_movie_mode())
         {
             /* only raw zebras, raw histogram and raw spotmeter are working in LV raw mode */

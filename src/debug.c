@@ -548,13 +548,35 @@ static int r8_ram_ptr_ok(uint32_t p)
     return p >= 0x1000u && p < 0x40000000u && (p & 3u) == 0u;
 }
 
+/* The log is collected and written in large pieces. Line by line it took 4 s, and the log of
+ * 2026-12-27 22:31 is cut off because the camera was switched off before that. */
+#define DM_BUF_SIZE 16384
+static char *dm_buf;
+static int dm_used;
+
+static void dm_flush(FILE *f)
+{
+    if (dm_used) FIO_WriteFile(f, dm_buf, dm_used);
+    dm_used = 0;
+}
+
+static void dm_printf(FILE *f, const char *fmt, ...)
+{
+    if (dm_used > DM_BUF_SIZE - 256) dm_flush(f);
+    va_list ap;
+    va_start(ap, fmt);
+    int n = vsnprintf(dm_buf + dm_used, 255, fmt, ap);
+    va_end(ap);
+    dm_used += COERCE(n, 0, 254);
+}
+
 static void r8_dump_dm_ring(FILE *f, const char *label, uint32_t ring)
 {
     if (!r8_ram_ptr_ok(ring)) return;
     uint32_t magic = *(volatile uint32_t *)ring;
     if (magic != 0x4157554Bu)
     {
-        my_fprintf(f, "=== %s invalid magic=0x%x ===\n", label, (unsigned)magic);
+        dm_printf(f, "=== %s invalid magic=0x%x ===\n", label, (unsigned)magic);
         return;
     }
     for (uint32_t sub_idx = 0; sub_idx < 2u; sub_idx++)
@@ -564,7 +586,7 @@ static void r8_dump_dm_ring(FILE *f, const char *label, uint32_t ring)
         uint32_t cap     = *(volatile uint32_t *)(sub + 8u);
         uint32_t start   = *(volatile uint32_t *)(sub + 12u);
         uint32_t cnt     = *(volatile uint32_t *)(sub + 16u);
-        my_fprintf(f, "=== %s sub%d cap=%d start=%d cnt=%d ===\n",
+        dm_printf(f, "=== %s sub%d cap=%d start=%d cnt=%d ===\n",
                    label, (int)sub_idx, (int)cap, (int)start, (int)cnt);
         if (cap == 0u || cap > 32768u || cnt == 0u || buf_ofs >= 0x10000000u)
             continue;
@@ -590,9 +612,40 @@ static void r8_dump_dm_ring(FILE *f, const char *label, uint32_t ring)
                 msg[k] = (c >= 0x20u && c <= 0x7Eu) ? (char)c : ' ';
             }
             msg[k] = '\0';
-            my_fprintf(f, "%d: %d.%03d c=%d l=%d %s\n",
+            /* The values of the message, last one first is how they are stored: 4 bytes each
+             * (8 for %ll, so two words) from the end of the entry backwards. */
+            char val[60];
+            int words = 0, used = 0;
+            val[0] = '\0';
+            for (const char *c = strchr(msg, '%'); c; c = strchr(c + 1, '%'))
+                words += (c[1] == 'l' && c[2] == 'l') || strncmp(c + 1, "#llx", 4) == 0 ? 2 : 1;
+            for (int w = 1; w <= words && w <= 6 && 11 + k + 1 <= 80 - 4 * w; w++)
+                used += snprintf(val + used, sizeof(val) - used, " %x",
+                                 (unsigned)*(volatile uint32_t *)(slot + 80u - 4u * (uint32_t)w));
+            dm_printf(f, "%d: %d.%03d c=%d l=%d %s%s%s\n",
                        (int)seq, (int)(ts_us / 1000u), (int)(ts_us % 1000u),
-                       (int)cls, (int)lvl, msg);
+                       (int)cls, (int)lvl, msg, words ? " |" : "", val);
+        }
+    }
+}
+
+/* Which task ran when, newest first, back to 100 ms before the assert. */
+static void r8_dump_switches(FILE *f)
+{
+    extern int r8_switch_get(int core, uint32_t i, const char **name, uint32_t *us_before);
+    for (int core = 0; core < 2; core++)
+    {
+        dm_printf(f, "=== CPU%d: task, started ... us before the assert ===\n", core);
+        const char *name;
+        uint32_t us;
+        for (uint32_t i = 0; r8_switch_get(core, i, &name, &us) && us < 100000u; i++)
+        {
+            /* Canon's names are in ROM or RAM, not always aligned */
+            uint32_t a = (uint32_t)name;
+            int ok = (a >= 0x1000u && a < 0x40000000u) || (a >= 0xE0000000u && a < 0xF0000000u);
+            char txt[21] = "?";         /* Canon's snprintf doesn't know %.20s */
+            for (int k = 0; ok && k < 20; k++) { txt[k] = name[k]; txt[k + 1] = 0; if (!name[k]) break; }
+            dm_printf(f, "%d %s\n", (int)us, txt);
         }
     }
 }
@@ -604,10 +657,13 @@ static void r8_save_crash_dm_log(int log_number)
     *(volatile uint32_t *)(dm_obj + 12u) = 0u;
     static char dm_filename[32];
     snprintf(dm_filename, sizeof(dm_filename), "CRDM%02d.LOG", log_number);
+    dm_buf = fio_malloc(DM_BUF_SIZE);
+    if (!dm_buf) return;
+    dm_used = 0;
     FILE *df = FIO_CreateFile(dm_filename);
     if (df)
     {
-        my_fprintf(df, "dm_obj=0x%x en=%d task=0x%x isr=0x%x sub_t=%d sub_i=%d\n",
+        dm_printf(df, "dm_obj=0x%x en=%d task=0x%x isr=0x%x sub_t=%d sub_i=%d\n",
                    (unsigned)dm_obj,
                    (int)*(volatile uint32_t *)(dm_obj + 12u),
                    (unsigned)*(volatile uint32_t *)(dm_obj + 16u),
@@ -616,8 +672,11 @@ static void r8_save_crash_dm_log(int log_number)
                    (int)*(volatile uint32_t *)(dm_obj + 44u));
         r8_dump_dm_ring(df, "TASK", *(volatile uint32_t *)(dm_obj + 16u));
         r8_dump_dm_ring(df, "ISR",  *(volatile uint32_t *)(dm_obj + 20u));
+        r8_dump_switches(df);
+        dm_flush(df);
         FIO_CloseFile(df);
     }
+    fio_free(dm_buf);
 }
 #endif
 
@@ -638,6 +697,7 @@ static void save_crash_log()
     if (f)
     {
         my_fprintf(f, "%s\n", get_assert_msg());
+        my_fprintf(f, "%s\n", get_assert_more());
         my_fprintf(f,
             "UNOFFICIAL EOS R8 build (NOT official Magic Lantern)\n"
             "Report issues ONLY to: https://github.com/DangLamTung/magic-lantern-r8_build150/issues\n"
@@ -694,6 +754,7 @@ static void crash_log_step()
         //~ beep();
         save_crash_log();
         crash_log_requested = 0;
+        assert_saved();
         msleep(2000);
     }
 

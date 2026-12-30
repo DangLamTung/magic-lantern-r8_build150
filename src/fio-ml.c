@@ -937,6 +937,7 @@ my_fprintf(
     va_start( ap, fmt );
     len = vsnprintf( buf, maxlen-1, fmt, ap );
     va_end( ap );
+    if (len > maxlen - 2) len = maxlen - 2;     /* vsnprintf returns the uncut length */
     FIO_WriteFile( file, buf, len );
     
     return len;
