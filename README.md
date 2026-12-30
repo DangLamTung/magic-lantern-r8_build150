@@ -13,7 +13,7 @@
 
 **Native XPan / multi-aspect** · **Film Simulation (Film Shelf + PF3)** · **Open Gate 3:2 & cinema aspects** · **6K / 4K 12-bit RAW video** · **Realtime 3D LUT & CLog2 R&D**
 
-[Features](#feature-matrix) · [Quick start](#quick-start) · [6K RAW](#6k-and-4k-raw-video-on-the-card) · [XPan](#native-xpan--multi-aspect) · [Film Sim](#film-simulation) · [Open Gate](#open-gate-4k--aspect-ratios) · [Gyro](#gyro-log-for-gyroflow) · [RAW & CRX](#raw--c-raw--canon-crx-encoder) · [LUT / CLog2](#realtime-lut--clog2-research) · [Evidence](#evidence) · [Demo videos (YouTube)](https://www.youtube.com/@lamtungang8749/videos) · [Companion QEMU](https://github.com/DangLamTung/qemu-canon-r8)
+[Features](#feature-matrix) · [Quick start](#quick-start) · [6K RAW](#6k-and-4k-raw-video-on-the-card) · [XPan](#native-xpan--multi-aspect) · [Film Sim](#film-simulation) · [Open Gate](#open-gate-4k--aspect-ratios) · [Gyro](#gyro-log-for-gyroflow) · [Menu](#canon-style-menu) · [RAW & CRX](#raw--c-raw--canon-crx-encoder) · [LUT / CLog2](#realtime-lut--clog2-research) · [Evidence](#evidence) · [Demo videos (YouTube)](https://www.youtube.com/@lamtungang8749/videos) · [Companion QEMU](https://github.com/DangLamTung/qemu-canon-r8)
 
 </div>
 
@@ -28,6 +28,7 @@
 | Feature | Module(s) | Status | Where |
 |---|---|---|---|
 | Core ML port: boot, menu, tasks, modules, FIO, `XCM[2]` compositor, Global Draw, **XPan 2.71:1 cropmark** | core, `platform/R8.150` | ✅ real R8 | [§ Core](#core--global-draw) |
+| **Canon-style menu** — the ML menu laid out like the R8's own: colour tabs, numbered pages, touch. Also Sidebar, Touch and Classic | core (`src/menu_sidebar_r.c`) | 🟡 Canon style in use on a real R8; Canon's own letters and icons need a file made from your ROM | [§ Menu](#canon-style-menu) |
 | **Native XPan / Multi-Aspect** — native still JPEG + native LiveView letterbox | `xpan_mmu` | ✅ stills 65:24, 2.39:1, 2.35:1 verified on R8; 2.00/1.85/3:1 presets | [§ XPan](#native-xpan--multi-aspect) |
 | **Film Simulation** — Film Shelf, PF3/User Def 1, Colour Creator, WB Shift, grain/halation | `fsgui`, `fspost`, `fshook` | ✅ PF3 → LiveView switching on R8; Film Shelf/creator QEMU-verified; `fspost`/`yuvhook` optional/experimental | [§ Film Sim](#film-simulation) |
 | **Open Gate 4K** — 3:2 `3840×2560`, 4K50 10-bit HEVC, cinema aspect presets | `ogate` | ✅ 8-bit 50p, 10-bit 25p, 10-bit 50p (continuous, card-limited) on R8; 1.90/2.00/2.39/2.70 presets. Known issue: autofocus is slower than stock and hunts | [§ Open Gate](#open-gate-4k--aspect-ratios) |
@@ -314,6 +315,43 @@ flowchart LR
 ```
 
 Full details: **[docs/REALTIME_LUT_CLOG2.md](docs/REALTIME_LUT_CLOG2.md)** · companion research: [CLOG2_ON_R8.md](https://github.com/DangLamTung/qemu-canon-r8/blob/main/analysis/CLOG2_ON_R8.md), [R8_CRX_LOSSLESS_RE.md](https://github.com/DangLamTung/qemu-canon-r8/blob/main/analysis/R8_CRX_LOSSLESS_RE.md) — plus the `analysis/LUT_TEST_SET.md`, `PF3_RE_AND_LOAD_COMPARE.md` notes in the research tree.
+
+---
+
+## Canon-style menu
+
+The ML menu can look and work like the R8's own menu: `Prefs ▸ Menu style ▸ Canon`. A new install starts in `Sidebar`. The entries and settings are the same in every style.
+
+<table>
+<tr>
+<td width="50%" align="center"><img src="docs/img/menu_canon_overlay.png" alt="Canon style, Overlay tab"><br><sub><b>Canon</b>: the Overlay tab</sub></td>
+<td width="50%" align="center"><img src="docs/img/menu_canon_choices.png" alt="Canon style, list of choices"><br><sub><b>Canon</b>: choosing a value</sub></td>
+</tr>
+<tr>
+<td width="50%" align="center"><img src="docs/img/menu_sidebar.png" alt="Sidebar style"><br><sub><b>Sidebar</b>: tab names on the left, help at the bottom</sub></td>
+<td width="50%" align="center"><img src="docs/img/menu_touch.png" alt="Touch style"><br><sub><b>Touch</b>: bigger rows, switches and buttons</sub></td>
+</tr>
+</table>
+
+*Emulator screenshots with ML's own font and icons.*
+
+- **Tabs:** icons along the top, in the colours of Canon's menu: red for shooting, movie and RAW, magenta for focus and overlay, blue for film and display, gold for settings, orange for modules, green for the rest.
+- **Pages:** seven rows per page, with the page numbers under the tabs.
+- **Values:** entries with several choices show them all on one screen. Numbers are changed in the row, with − and + buttons.
+- **Warnings:** entries that can't be used now are grey, and a line at the bottom says why. `INFO` opens the help text.
+
+| To do | Buttons | Touch (Canon style) |
+|---|---|---|
+| Change the tab | ◄ ► or top dial | tap the icon |
+| Change the row | ▲ ▼ or rear dial | tap the row |
+| Change the page | go past the last row | tap the number, or swipe left or right |
+| Change the value | `SET` | tap the row |
+| Open the submenu (small arrow in the row) | `PLAY` | tap the arrow |
+| Go back | `MENU` | tap `Back` or `Done` |
+
+While the ML menu is open, Canon doesn't get the touches, so they can't focus or take a picture. `Prefs ▸ Touch in menu` turns touch off. `Prefs ▸ Menu colours` is for Sidebar and Touch; in the Canon style only `Night red` has an effect.
+
+**Canon's letters and icons** are optional and not in this repository, because they are Canon's. `tools/make_canon_menu_font.py` makes the file from your own ROM dump, see [Prepare the SD card](#2-prepare-the-sd-card). Without it the menu looks as in the pictures.
 
 ---
 
