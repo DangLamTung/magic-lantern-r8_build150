@@ -166,12 +166,15 @@ int write_slots_now(FILE **pf, int first, int end, int group_size, int num_frame
     int64_t offset = crm_write(pf, slots[slot].ptr, slots[slot].dram_ch, group_size, 0);
     if (offset < 0) return 0;
 
+    int file_started = chunk_frame_count[0] > 0;
     for (int i = first; i != end; INC_MOD(i, COUNT(writing_queue)))
     {
         slot = writing_queue[i];
         if (slot < 0) continue;
         if (!slots[slot].is_meta)
         {
+            if (!file_started) gyro_raw_file(chunk_filename[0], slots[slot].frame_number - 1);
+            file_started = 1;
             crm_rec_add_frame(slots[slot].frame_number - 1, offset, slot_crx_bytes[slot]);
         }
         offset += slots[slot].size;

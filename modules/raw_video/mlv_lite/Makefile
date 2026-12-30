@@ -9,7 +9,8 @@ MODULE_OBJS = $(BUILD_DIR)/mlv_lite.o \
               $(BUILD_DIR)/r8_audio.o \
               $(BUILD_DIR)/mlv_r8_repair.o \
               $(BUILD_DIR)/mlv_r8_crx.o \
-              $(BUILD_DIR)/mlv_r8_crm.o
+              $(BUILD_DIR)/mlv_r8_crm.o \
+              $(BUILD_DIR)/mlv_r8_gyro.o
 TOP_DIR = ../../..
 
 # include modules environment
