@@ -14,6 +14,7 @@
 
 /* the config stores the position in this list: only add at the end */
 #define CRX_SIZE_4K_FULL    5       /* not a crop: the whole sensor width, shrunk by the camera, see f4k.h */
+#define CRX_SIZE_OPEN_GATE  8       /* needs the 6192x4120 readout of the ogate module */
 
 static const struct { short w, h; } crx_sizes[] = {
     { 1920, 1080 },
@@ -24,10 +25,11 @@ static const struct { short w, h; } crx_sizes[] = {
     { 4016, 2256 },     /* CRX_SIZE_4K_FULL */
     { 3840, 2560 },     /* 3:2, center crop of the stock 4K readout; the ogate module is not needed */
     { 3840, 2160 },     /* center crop, 1.6x */
+    { 6016, 4000 },     /* CRX_SIZE_OPEN_GATE: the whole 3:2 sensor */
 };
 
 #define CRX_SIZE_COUNT  ((int) (sizeof(crx_sizes) / sizeof(crx_sizes[0])))
-#define CRX_SIZE_CHOICES CHOICES("1920x1080", "2560x1440", "3520x1980", "6016x3400 16:9", "6016x2516 2.39:1", "4016x2256 full width", "3840x2560 3:2 crop", "3840x2160 crop")
+#define CRX_SIZE_CHOICES CHOICES("1920x1080", "2560x1440", "3520x1980", "6016x3400 16:9", "6016x2516 2.39:1", "4016x2256 full width", "3840x2560 3:2 crop", "3840x2160 crop", "6016x4000 Open Gate")
 
 /* a value from a damaged config file, or from a later version: smallest size */
 static int crx_size_valid(int index)

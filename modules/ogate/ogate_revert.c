@@ -527,6 +527,14 @@ int ogate_anything_applied(void) {
          og_hfr_flag_applied;
 }
 
+/* For mlv_lite: the 3:2 readout (6192x4120) at 24-30p is set up and stays, so
+ * RAW video may start. */
+int ogate_raw_ready(void) {
+  return og_applied_th > 2160 && (og_slot_applied || og_sblob_applied) &&
+         !og_allow_hfr && !og_apply_pending && !og_slot_pending &&
+         !og_sblob_pending && !og_defer_revert && !og_mode_changed;
+}
+
 /* For mlv_lite: RAW video and Open Gate use the same sensor path. */
 int ogate_is_active(void) {
   return ogate_anything_applied() || og_apply_pending || og_slot_pending ||
@@ -988,9 +996,6 @@ static int ogate_pre_reserve_mmu(int want_og, int want_sblob) {
   return rc_res;
 }
 
-/* from mlv_lite, if that module is loaded */
-extern WEAK_FUNC(ret_0) int raw_video_is_on(void);
-
 /* 1-click enable: applies the verified Open Gate / Video Aspect groups,
  * then logs full verification to ML/LOGS/OGATE.LOG. */
 void ogate_enable_all(void *priv, int delta) {
@@ -1014,15 +1019,13 @@ void ogate_enable_all(void *priv, int delta) {
     NotifyBox(4000, "OG: turn Native Aspect (XPan) OFF first");
     return;
   }
-  /* Mutual exclusion with MLV RAW video (raw_lv_request holds LiveView RAW
-   * DMA
-   * + RAM). */
+  /* RAW video was refused above; its stream may still be stopping, or belong
+   * to another feature. RAW video can be turned on after Open Gate. */
   {
     extern int raw_lv_is_enabled(void);
-    /* the stream is off outside LiveView, but comes back with it */
-    if (raw_lv_is_enabled() || raw_video_is_on()) {
+    if (raw_lv_is_enabled()) {
       og_apply_pending = 0;
-      ogate_log("enable-all: refused - RAW video (mlv_lite) is active\n");
+      ogate_log("enable-all: refused - RAW stream is active\n");
       NotifyBox(4000, "OG: turn RAW video OFF first");
       return;
     }

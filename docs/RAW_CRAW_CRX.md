@@ -43,6 +43,7 @@ CRX and CRM use Canon's own encoder, the one behind `.CR3`; Movie CRM uses Canon
 | 5 (default) | `4016x2256 full width` | 16:9 | about 1.03× |
 | 6 | `3840x2560 3:2 crop` | 3:2 | 1.57×, not the whole 3:2 sensor |
 | 7 | `3840x2160 crop` | 16:9 | 1.57× |
+| 8 | `6016x4000 Open Gate` | 3:2, the whole sensor | 1.00×, with the `ogate` module |
 
 - Sizes above 1920×1080 need the 1:1 readout (section 2). If a size does not fit, REC is refused with the reason.
 - 6016 is the widest crop: the active area is columns 154 to 6180, and a crop starts and ends at multiples of 32.
@@ -61,6 +62,18 @@ In 4K the camera crops the readout to 6024×3388 and shrinks it in hardware, sti
   movie size and back to 4K.
 - Without a clip the patches change nothing in Canon's frames.
 
+### `6016x4000 Open Gate`
+
+**Not tried on the camera yet.** Order: Canon 4K 24/25/30p, *RAW video* off, *Movie > Open Gate > Enable Open Gate (24-30p)*,
+then *RAW video* on. To leave Open Gate, turn RAW video off first: the readout must not change under the RAW stream.
+
+- Canon's RAW stream takes its size from the same table that `ogate` patches (`0xE1F64724`), so it writes 6192×4120.
+  Checked by running that part of the ROM (`0xE03900AC`, `0xE0366DDE`) on a computer; the encoder set-up for 6016×4000 also.
+- One 12-bit frame takes 36.5 MiB. If the largest memory block has no room for the `.CRM` header after it, the header goes
+  to another block. Without memory for a second frame, REC is refused.
+- With *Movie CRM* the data rate is the same as at 6016×3400, so each pixel gets 15 % less.
+- The other crop sizes also work from this readout, `4016x2256 full width` does not. Gyro files are not aligned.
+
 ## 2. Sensor readouts
 
 The camera has four readouts for RAW, chosen by the Canon movie mode and by *Standby low res*. None of them bins 2×2.
@@ -70,10 +83,10 @@ The camera has four readouts for RAW, chosen by the Canon movie mode and by *Sta
 | 3×6 | 2064×688 | squeezed 2×, stretch in post (`RAWC` has the factor) | *Standby low res* ON |
 | 3×3 | 2064×1168 | square | FHD, *Standby low res* OFF |
 | **1:1** | 6192×3496 | square, no binning | 4K or FHD crop, *Standby low res* OFF |
-| 1:1 zoom | 6192×4120 | square, no binning | LiveView zoom 5× or 10× |
+| 1:1, 3:2 | 6192×4120 | square, no binning | LiveView zoom 5× or 10×, or Open Gate 24-30p |
 
 50/60p is refused: Canon's `SensorDriverState` asserts when RAW is on at 50p.
-RAW video switches itself off when the camera is changed to 50/60p, and while Open Gate is on.
+RAW video switches itself off when the camera is changed to 50/60p.
 
 ## 3. What has been recorded
 
