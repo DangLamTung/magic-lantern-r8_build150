@@ -214,12 +214,14 @@ static CONFIG_INT("raw.sync_beep", sync_beep, 1);
 CONFIG_INT("raw.audio", mlv_audio, 0);
 
 CONFIG_INT("raw.output_format", output_format, 3);
+CONFIG_INT("raw.crm_bitrate", crm_bitrate_idx, 3);
+const int crm_bitrates[] = { 172, 210, 250, 287, 344, 420 };    /* Mbps, all from Canon's table */
 /* mirror of Canon's "Standby: Low res." movie setting */
 static CONFIG_INT("raw.standby_low_res", standby_low_res, 1);
 CONFIG_INT("raw.crx_status_lcd", crx_status_lcd, 0);
 static CONFIG_INT("raw.speed_class", speed_class, 0);   /* R8: Canon CreateSC / VSC file mode, see r8_card.c */
 /* container BPP (variable for uncompressed and CRX, always 14 for lossless JPEG) */
-const int bpp_container[] = { 14, 12, 10, 14, 14, 14, 14, 12, 10, 12 };
+const int bpp_container[] = { 14, 12, 10, 14, 14, 14, 14, 12, 10, 12, 12 };
 
 /* "fake" lower bit depths using digital gain (for lossless JPEG) */
 //static const int bpp_digi_gain[] = { 14, 14, 14, 14, 12, 11, 10,  9,  8 };
@@ -978,6 +980,7 @@ static int get_estimated_compression_ratio()
             return 45;
         /* the R6 port writes 65 MB/s at 4352x2448 25p: about 2 bits per pixel */
         case OUTPUT_12BIT_CRM:
+        case OUTPUT_12BIT_MOVIE_CRM:
             return 14;
         default:
             /* handle possible overflows from old config */
@@ -1447,6 +1450,7 @@ static void size_menus_update()
     raw_menu_entry_by_priv(raw_format_menu, &resolution_index_x)->shidden = OUTPUT_CRX;
     raw_menu_entry_by_priv(raw_format_menu, &max_area_mode)->shidden      = OUTPUT_CRX;
     raw_menu_entry_by_priv(raw_format_menu, &aspect_ratio_index)->shidden = OUTPUT_CRX;
+    raw_menu_entry_by_priv(raw_format_menu, &crm_bitrate_idx)->shidden    = !OUTPUT_MOVIE_CRM;
 }
 
 /* Cameras with CRX have no lossless JPEG. Uncompressed 12/10-bit is left out too (CRX saves the
@@ -1902,7 +1906,7 @@ void alloc_dram3()
 REQUIRES(settings_sem)
 void free_buffers()
 {
-    if (crx_stuck) return;      /* the encoder or the DMA may still write to them */
+    if (crx_stuck || movie_crm_stuck()) return;     /* the encoder or the DMA may still use them */
 
     /* invalidate current buffers */
     configured_max_frame_size = 0;
@@ -1945,7 +1949,7 @@ REQUIRES(settings_sem)
 void realloc_buffers()
 {
     /* reallocate all memory from Canon */
-    if (crx_stuck) return;
+    if (crx_stuck || movie_crm_stuck()) return;
     info_led_on();
     free_buffers();
 
@@ -3530,6 +3534,7 @@ void process_frame(int next_fullsize_buffer_pos)
     {
         /* okay */
         slots[capture_slot].frame_number = frame_count;
+        slots[capture_slot].crm_number = frame_count - 1 + crx_stat.slow;
         slots[capture_slot].status = SLOT_CAPTURING;
         frame_add_checks(capture_slot);
 
@@ -4949,6 +4954,7 @@ cleanup:
         if (crm_clip && dbg_frames_written)
         {
             int lost, frames = crm_rec_frames(&lost);
+            lost = MAX(lost - crx_stat.slow, 0);
             const char * gyro = gyro_raw_result();
             NotifyBox(10000, "%s.CRM: %d frames, %d lost\n%d KB/frame, %s\n%s%s%s", clip_name(), frames, lost,
                       (int)(crx_stat.size_sum / MAX(crx_stat.frames, 1) / 1024),
@@ -5175,7 +5181,7 @@ static struct menu_entry raw_format_menu[] =
     {
         .name       = "Data format",
         .priv       = &output_format,
-        .max        = OUTPUT_12BIT_CRM,
+        .max        = OUTPUT_12BIT_MOVIE_CRM,
         .select     = output_format_select,
         .update     = output_format_update,
         .choices    = CHOICES(
@@ -5189,6 +5195,7 @@ static struct menu_entry raw_format_menu[] =
                         "12-bit CRX lossless",
                         "10-bit CRX lossless",
                         "12-bit CRM (lossy)",
+                        "12-bit Movie CRM (CBR)",
                       ),
         .help       = "Choose the output format (bit depth, compression) for the raw stream:",
         .help2      = "14-bit: native uncompressed format used in Canon firmware.\n"
@@ -5201,6 +5208,22 @@ static struct menu_entry raw_format_menu[] =
                       "2 LSB trimmed by the sensor DMA, then lossless CR3.\n"
                       "4 LSB trimmed by the sensor DMA, then lossless CR3.\n"
                       "Lossy CR3 in a .CRM file (Cinema RAW Light), 12-bit sensor data.\n"
+                      "The same with a fixed bitrate, from Canon's movie encoder.\n"
+    },
+    {
+        .name       = "CRM bitrate",
+        .priv       = &crm_bitrate_idx,
+        .max        = COUNT(crm_bitrates) - 1,
+        .choices    = CHOICES(
+                        "172 Mbps (22 MB/s)",
+                        "210 Mbps (26 MB/s)",
+                        "250 Mbps (31 MB/s)",
+                        "287 Mbps (36 MB/s)",
+                        "344 Mbps (43 MB/s)",
+                        "420 Mbps (53 MB/s)",
+                      ),
+        .help       = "Bitrate of 12-bit Movie CRM. Only 287 Mbps was tried on the camera.",
+        .shidden    = 1,   /* R8 only, Movie CRM only, see size_menus_update */
     },
     MENU_EOL,
 };
@@ -5791,9 +5814,10 @@ static unsigned int raw_rec_init()
     if (sc) sc->shidden = !crx_supported;
     sc = raw_menu_entry_by_priv(raw_debug_menu, &crx_status_lcd);
     if (sc) sc->shidden = !crx_supported;
+    if (crm_bitrate_idx < 0 || crm_bitrate_idx >= COUNT(crm_bitrates)) crm_bitrate_idx = 3;
     audio_supported = is_camera("R8", "1.5.0");     /* ROM addresses in r8_audio.c */
     output_format_max =
-        crx_supported ? OUTPUT_12BIT_CRM :
+        crx_supported ? OUTPUT_12BIT_MOVIE_CRM :
         version == 5  ? OUTPUT_AUTO_BIT_LOSSLESS :  // so far, only Digic 5 has working lossless JPEG
                         OUTPUT_10BIT_UNCOMPRESSED;
 
@@ -5876,6 +5900,7 @@ MODULE_CONFIGS_START()
     MODULE_CONFIG(sync_beep)
     MODULE_CONFIG(mlv_audio)
     MODULE_CONFIG(output_format)
+    MODULE_CONFIG(crm_bitrate_idx)
     MODULE_CONFIG(standby_low_res)
     MODULE_CONFIG(h264_proxy_menu)
 MODULE_CONFIGS_END()
