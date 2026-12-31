@@ -1121,6 +1121,10 @@ void ogate_enable_all(void *priv, int delta) {
       ogate_enable_abort("scaler");
       return;
     }
+    if (!og_postdev_applied)
+      ogate_postdev_apply(0, 0);
+    if (!og_canvas_applied)
+      ogate_canvas_apply(0, 0);
     if (!og_slot_applied)
       ogate_slot0_apply(0, 0);
     if (!ogate_sensor_check())
@@ -1129,7 +1133,7 @@ void ogate_enable_all(void *priv, int delta) {
     og_applied_layout = ogate_layout_id();
     ogate_arm_mode_snapshot();
     ogate_verify(0, 0);
-    if (og_slot_applied && og_imgh_applied && og_scaler_applied)
+    if (og_slot_applied && og_imgh_applied && og_scaler_applied && og_postdev_applied)
       NotifyBox(4000, "OG 50p RAW-only ON: 6192x4120");
     else if (!og_slot_pending)
       NotifyBox(3500, "OG RAW-only partial - check OGATE.LOG");

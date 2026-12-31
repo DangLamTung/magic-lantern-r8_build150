@@ -828,7 +828,7 @@ void ogate_postdev_apply(void *priv, int delta) {
     ogate_clean_ram_u32(og_post_slots[i]);
   }
   og_postdev_applied = 1;
-  ogate_lv_win_apply(th);
+  ogate_lv_win_apply(og_raw_only ? 2560u : th);
   snprintf(b, sizeof(b),
            "postdev apply OK: th=%d dis=%d inH=%d ratio=%d:%d crop_y=%d "
            "ofs_y=%d (5 slots, 0 ROM)\n",

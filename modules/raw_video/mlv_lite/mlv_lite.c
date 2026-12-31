@@ -5106,6 +5106,8 @@ abort_and_check_early_stop:
     
     /* done, this will stop the vsync CBR and the copying task */
     raw_recording_state = RAW_FINISHING;
+    if (card_index == 0 && OUTPUT_CRX)
+        NotifyBox(4000, "Saving clip... DO NOT power off");
     if (card_index == 0) rec_step(REC_STEP_END);
     if (card_index == 0)
     {
@@ -5113,14 +5115,23 @@ abort_and_check_early_stop:
     }
     mlv_rec_call_cbr(MLV_REC_EVENT_STOPPING, NULL);
 
-    /* wait until the other tasks calm down */
-    wait_lv_frames(2);
+    /* wait until the other tasks calm down (at 50p 6K ml_lv_tick may be starved) */
+    if (OUTPUT_CRX) msleep(60);
+    else wait_lv_frames(2);
     if (card_index == 0) gyro_raw_stop();
 
     /* signal end of recording to the compression task */
     msg_queue_post(compress_mq, INT_MIN);
 
     set_recording_custom(CUSTOM_RECORDING_NOT_RECORDING);
+
+    /* Unhook RAWP_DONE_CBR and restore RAWP_BASE64 off WorkMem ring BEFORE PauseLiveView()
+     * so Canon does not tear down LiveView while DMA still points at our ring. */
+    if (card_index == 0 && OUTPUT_CRX && crx_sync_on)
+    {
+        for (int i = 0; i < 150 && edmac_active; i++) msleep(10);
+        crx_sync_stop();
+    }
 
     /* not if the encoder or the RAW frames stopped: Canon may wait for the same thing, and
      * the frames that are already in memory would never be saved */

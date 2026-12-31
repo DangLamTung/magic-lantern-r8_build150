@@ -708,6 +708,20 @@ void crx_status_task(void * unused)
             crx_stuck = edmac_active;
             raw_recording_state = RAW_FINISHING;
         }
+        if (clip && RAW_IS_FINISHING && !gui_menu_shown())
+        {
+            int left = (writing_queue_tail - writing_queue_head + (MLV_MAX_SLOTS + 1)) % (MLV_MAX_SLOTS + 1);
+            bmp_printf(FONT_MED, 30, 110,
+                       "SAVING... %d frames left (%d written) - WAIT   ",
+                       left, dbg_frames_written);
+        }
+        else if (clip && RAW_IS_RECORDING && video_mode_fps > 30 && !crx_status_lcd && !gui_menu_shown())
+        {
+            bmp_printf(FONT_MED, 30, 60,
+                       "REC %ds | %d fr | free %d | late %d   ",
+                       (now - write_log.start_ms) / 1000, crx_stat.frames,
+                       count_free_slots(), crx_stat.late);
+        }
         if (!clip || gui_menu_shown() || !crx_status_lcd) continue;
 
         bmp_printf(FONT_MED, 30, 60, "%ds DMA %d enc %d written %d free %d late %d bad %d  ",
