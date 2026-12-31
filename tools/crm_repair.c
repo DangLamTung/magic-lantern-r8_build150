@@ -23,6 +23,7 @@
 #define ABS(a) ((a) > 0 ? (a) : -(a))
 #define COERCE(x,lo,hi) MAX(MIN(x, hi), lo)
 static int FIO_WriteFile(FILE *f, const void *p, size_t n) { return fwrite(p, 1, n, f); }
+static int FIO_ReadFile(FILE *f, void *p, size_t n) { return fread(p, 1, n, f); }
 static int64_t FIO_SeekSkipFile(FILE *f, int64_t pos, int whence) { return fseeko(f, pos, whence) ? -1 : ftello(f); }
 #include "../modules/raw_video/mlv_lite/crm_rec.c"
 

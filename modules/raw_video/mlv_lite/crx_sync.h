@@ -40,6 +40,7 @@ struct crx_sync
     volatile uint32_t busy_seq;             /* seq of the frame in work */
     volatile int waiting;                   /* complete, the next one to work on, -1 = none */
     uint32_t waiting_seq;
+    volatile uint32_t done_us[CRX_SYNC_MAX];    /* DIGIC timer when the frame in work or waiting was complete */
     int waited;                             /* frames saved that way */
     int now, next;                          /* the address was used for the next frame / one later */
     int dropped;                            /* complete, but the previous one was in work */
@@ -61,7 +62,7 @@ static inline void crx_sync_init(struct crx_sync *s, int n, int target)
 
 /* From the interrupt at the end of a RAW frame. Sets s->target, the buffer to program next.
  * Returns the buffer that is complete and now in work (until s->busy = -1), or -1. */
-static inline int crx_sync_frame_done(struct crx_sync *s, int accept)
+static inline int crx_sync_frame_done(struct crx_sync *s, int accept, uint32_t now_us)
 {
     int last = s->target;
     int done = -1;
@@ -89,11 +90,13 @@ static inline int crx_sync_frame_done(struct crx_sync *s, int accept)
         s->torn = 0;
         s->busy_seq = s->seq;
         s->busy = done;
+        s->done_us[done] = now_us;
     }
     else if (done >= 0 && accept && s->waiting < 0 && s->n > 3)
     {
         s->waiting_seq = s->seq;
         s->waiting = done;
+        s->done_us[done] = now_us;
         s->waited++;
         done = -1;
     }

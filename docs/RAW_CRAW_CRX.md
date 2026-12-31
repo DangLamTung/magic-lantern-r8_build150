@@ -1,14 +1,15 @@
 # RAW, CRX and .CRM recording on the EOS R8
 
-The module **`raw_video/mlv_lite`** records sensor data in three ways, all at 24, 25 or 30p:
+The module **`raw_video/mlv_lite`** records sensor data in four ways, all at 24, 25 or 30p:
 
 | | Compression | File |
 |---|---|---|
 | **Lossless** | lossless, no compression, 14 bits (12 and 10 through the config file) | `.MLV` |
 | **CRX** | lossless, compressed, 14, 12 or 10 bits | `.MLV` |
-| **CRM** | lossy, 12 bits | `.CRM` (Cinema RAW Light) |
+| **CRM** | lossy, 12 bits, the scene decides the size | `.CRM` (Cinema RAW Light) |
+| **Movie CRM** | lossy, 12 bits, fixed bitrate | `.CRM` |
 
-CRX and CRM use Canon's own encoder, the one behind `.CR3`. How it works: [CRX_RESEARCH.md](CRX_RESEARCH.md).
+CRX and CRM use Canon's own encoder, the one behind `.CR3`; Movie CRM uses Canon's movie encoder. How it works: [CRX_RESEARCH.md](CRX_RESEARCH.md).
 
 ## 1. Recording a clip
 
@@ -25,7 +26,8 @@ CRX and CRM use Canon's own encoder, the one behind `.CR3`. How it works: [CRX_R
 |---|---|---|
 | 0 | 14-bit | uncompressed; 1 and 2 (12 and 10 bits) work from the config file |
 | 6, 7, 8 | 14-, 12-, 10-bit CRX lossless | the sensor DMA packs 14, 12 or 10 bits, CRX keeps all of them |
-| 9 | 12-bit CRM (lossy) | value 10 in test builds before 2026-12-24 evening |
+| 9 | 12-bit CRM (lossy) | the still picture encoder, codec 13 |
+| 10 | 12-bit Movie CRM (CBR) | the movie encoder, codec 16; *CRM bitrate* sets 172 to 420 Mbps, 287 is the default |
 
 3 to 5 are lossless JPEG, which DIGIC X does not have.
 
@@ -41,6 +43,7 @@ CRX and CRM use Canon's own encoder, the one behind `.CR3`. How it works: [CRX_R
 | 5 (default) | `4016x2256 full width` | 16:9 | about 1.03× |
 | 6 | `3840x2560 3:2 crop` | 3:2 | 1.57×, not the whole 3:2 sensor |
 | 7 | `3840x2160 crop` | 16:9 | 1.57× |
+| 8 | `6016x4000 Open Gate` | 3:2, the whole sensor | 1.00×, with the `ogate` module |
 
 - Sizes above 1920×1080 need the 1:1 readout (section 2). If a size does not fit, REC is refused with the reason.
 - 6016 is the widest crop: the active area is columns 154 to 6180, and a crop starts and ends at multiples of 32.
@@ -59,6 +62,18 @@ In 4K the camera crops the readout to 6024×3388 and shrinks it in hardware, sti
   movie size and back to 4K.
 - Without a clip the patches change nothing in Canon's frames.
 
+### `6016x4000 Open Gate`
+
+**Not tried on the camera yet.** Order: Canon 4K 24/25/30p, *RAW video* off, *Movie > Open Gate > Enable Open Gate (24-30p)*,
+then *RAW video* on. To leave Open Gate, turn RAW video off first: the readout must not change under the RAW stream.
+
+- Canon's RAW stream takes its size from the same table that `ogate` patches (`0xE1F64724`), so it writes 6192×4120.
+  Checked by running that part of the ROM (`0xE03900AC`, `0xE0366DDE`) on a computer; the encoder set-up for 6016×4000 also.
+- One 12-bit frame takes 36.5 MiB. If the largest memory block has no room for the `.CRM` header after it, the header goes
+  to another block. Without memory for a second frame, REC is refused.
+- With *Movie CRM* the data rate is the same as at 6016×3400, so each pixel gets 15 % less.
+- The other crop sizes also work from this readout, `4016x2256 full width` does not. Gyro files are not aligned.
+
 ## 2. Sensor readouts
 
 The camera has four readouts for RAW, chosen by the Canon movie mode and by *Standby low res*. None of them bins 2×2.
@@ -68,7 +83,7 @@ The camera has four readouts for RAW, chosen by the Canon movie mode and by *Sta
 | 3×6 | 2064×688 | squeezed 2×, stretch in post (`RAWC` has the factor) | *Standby low res* ON |
 | 3×3 | 2064×1168 | square | FHD, *Standby low res* OFF |
 | **1:1** | 6192×3496 | square, no binning | 4K or FHD crop, *Standby low res* OFF |
-| 1:1 zoom | 6192×4120 | square, no binning | LiveView zoom 5× or 10× |
+| 1:1, 3:2 | 6192×4120 | square, no binning | LiveView zoom 5× or 10×, or Open Gate 24-30p |
 
 50/60p is experimental. FHD 50p works (`M30-2129`, 1920x1080 CRM, 960 frames, none lost). Full width at 4K 50p needs the
 RAW stream on DRAM Ch1: in Canon's own buffer on Ch2 the sensor's buffer overflows and the camera crashes. With four frame buffers on Ch1,
@@ -84,7 +99,10 @@ its own areas 0xC5..0xC7: both end in an assert. Not
 lost frame (`M31-0159`, `M31-0150`, `M31-0158`), and 10-bit CRX at 25p 363 frames (`M31-0152`). 14 bits and `4016x2256 full width` still use Canon's
 buffer. The buffer has room for the 4120 rows of the LiveView zoom, which was not tried.
 
-RAW video switches itself off when the frame rate is changed, and while Open Gate is on.
+RAW video switches itself off when the frame rate is changed. At 50/60p it does not work with Open Gate or with Movie CRM.
+
+At 24/25/30p, Movie CRM and Open Gate RAW keep Canon's buffer on Ch2. Movie CRM needs the areas 0xDC and 0xDD on Ch1 for its own output, and the
+stream on Ch1 would take 0xDD. Neither was tried on the R8 where the other formats crashed with Canon's buffer.
 
 ## 3. What has been recorded
 
@@ -92,7 +110,7 @@ All on an EOS R8 at 25p. "Lost" means missing in the file. The test card (64 GB,
 
 ### CRM
 
-There is no fixed bitrate, the scene decides: noise, fine detail and light make the files bigger.
+The bitrate is not fixed, the scene decides: noise, fine detail and light make the files bigger.
 
 | Size | Clip | Frames / length | Per frame | Bits/pixel | How it ended |
 |---|---|---|---|---|---|
@@ -112,8 +130,7 @@ There is no fixed bitrate, the scene decides: noise, fine detail and light make 
 - In a dim room 4K sizes fit on this card with room to spare, and 6016×3400 runs 43 s until the memory is full. Daylight
   with fine detail, or high ISO, makes the frames about three times as large: 6016×3400 at 25p then needs 204 MB/s and
   stopped after 7 s. With as many bits per pixel, 4016×2256 would need about 90 MB/s, also more than this card writes.
-- At 4 GB the clip now goes on in a new file. Tested on a computer, not on the camera yet; the two clips above were made
-  before that.
+- At 4 GB the clip goes on in a new file; the two clips above were made before that.
 - Every frame decoded, none damaged: `M24-1048` (1920×1080, 134 frames), `M24-1115` (3520×1980, 1,906) and `M24-1118` and
   `M24-1119` (6016×2516, 143 and 6).
 - Samples only so far for the other clips; for 6016×3400 that is 6 to 11 frames from the start to the end of each clip.
@@ -121,6 +138,17 @@ There is no fixed bitrate, the scene decides: noise, fine detail and light make 
 ![6016x3400 CRM frame](img/crm_6k_lantern.jpg)
 
 One frame of `M24-1750.CRM` (6016×3400, 3.1 MB), brightened by 3 stops, denoised on a computer and scaled to 2400 pixels.
+
+### Movie CRM
+
+| Size | Bitrate | Clip | Frames / length | Per frame | Bits/pixel | Lost |
+|---|---|---|---|---|---|---|
+| **6016×3400** | 287 Mbps | `M30-2247`, `2249`, `2251` (one clip, three files) | **7,551 / 5 min** | 1.38 to 1.51 MB | 0.57 | 0 |
+
+- 26 frames of this clip were decoded, none damaged. The encoder needs 7 ms per frame, 11 at most.
+- It needs 36.3 MB/s; the test card was busy 280 of 287 s with it. The other bitrates and sizes and 24/30p have not been tried.
+- In the darkest parts of a night scene fine grain is smoothed away, and next to clipped lamps there are pixels below
+  black. The two encoders have not been compared on one scene yet.
 
 ### CRX
 
@@ -149,13 +177,17 @@ Canon's MP4 of the same minute). Whether RAW gets brighter with Canon Log off ha
 ## 5. `.CRM` files
 
 - **The header is written when the clip ends.** After a crash or a pulled battery, `tools/crm_repair.c` writes it on a
-  computer.
+  computer, for the first file of a CRM clip. It does not know Movie CRM yet.
 - **Lost frames** are replaced by the previous one, so picture and sound keep the same length. The message after REC and the
   clip log give the number.
+- **Slow shutter**: at 1/13 s the sensor delivers 12.5 frames per second. Each frame is then shown for as long as it lasted.
+- **Files after the first one**: sound is written as it comes, but frames wait in memory. The sound that is ahead at
+  the end of a file is copied into the next one.
 - **Refused**: a squeezed readout, frame rates other than 23.976, 24, 25 and 29.97, card spanning, pre-record, rec trigger.
 - **Metadata**: size, rate, date, shutter, aperture, focal length and lens are the clip's. Camera model, colour matrices and
-  white balance are those of the R6 template. ISO is wrong with Auto ISO.
-- **Sound** (*Sound in MLV*): no clip has sound yet, see [R8_MLV_AUDIO.md](R8_MLV_AUDIO.md).
+  white balance are those of the R6 template. ISO, shutter and aperture are stored for every frame; the file header has those of its
+  first frame.
+- **Sound** (*Sound in MLV*): see [R8_MLV_AUDIO.md](R8_MLV_AUDIO.md).
 - The camera cannot play the files.
 
 Layout: 16 MiB for the header, then frames on 512-byte sectors. A frame is its number (4 bytes, big-endian), 4 zero bytes, 34,836
@@ -205,7 +237,7 @@ Speeds are in MiB/s (2^20 bytes), also where the menu says MB/s.
 
 ## 7. Open
 
-- On the camera: the change to the next file at 4 GB; sound; `4016x2256 full width` against a Canon 4K clip (field of view, brightness), and Canon's
+- On the camera: sound at the change to the next file, slow shutter and ISO per frame (all tested on a computer only); `4016x2256 full width` against a Canon 4K clip (field of view, brightness), and Canon's
   own 4K MP4 while the patches are in place.
 - Three early CRM clips stopped at or soon after the start (`M24-1118`, `M24-1119`, `M24-1215`). Cause not known, not seen since.
 - 1920×1080 CRM without lost frames, 1920×1080 10-bit CRX since the fix, the binned readouts, 24p and 30p.
@@ -213,10 +245,10 @@ Speeds are in MiB/s (2^20 bytes), also where the menu says MB/s.
 
 ## 8. Sources
 
-- `modules/raw_video/mlv_lite/`: `mlv_lite.c` (menu, slots, writer), `craw_crx.c` (encoder), `crx_size.h` (sizes), `crx_sync.h`
+- `modules/raw_video/mlv_lite/`: `mlv_lite.c` (menu, slots, writer), `craw_crx.c` and `movie_crm.c` (encoder), `crx_size.h` (sizes), `crx_sync.h`
   (complete frames), `f4k.c` and `f4k_sync.h` (full-width 4K), `crm_rec.c` and `crm/` (`.CRM`), `crx_status.h` (status, watchdog, speed log).
 - `crm/` is from `modules/crmraw` of [simoneluconi/magiclantern-eosr](https://github.com/simoneluconi/magiclantern-eosr) (d0727d5), a port of
   Lucian Paraian's EOS R6 CRM recorder (GPL). `crm_writer.h` is changed, and the tables are files now.
 - The encoder calls follow the EOS R port by riz ([magiclantern-eosr](https://github.com/rizmarino/magiclantern-eosr), `src/crxtest_r.c`). The
   R8 addresses and the descriptor were read from the R8 ROM.
-- Tests on a computer: `tools/host_tests/test_crx_size.c`, `test_f4k_sync.c`.
+- Tests on a computer: `tools/host_tests/test_crx_size.c`, `test_f4k_sync.c`, `test_crm_cmp1.c`, `test_crm_sound.c`.

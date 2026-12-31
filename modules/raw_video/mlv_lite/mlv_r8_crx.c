@@ -210,7 +210,11 @@ static int crm_store_frame(int slot_index, const struct craw_crx_frame *f, int l
         return CRAW_CRX_BAD_FRAME;
     }
 
-    const void * prefix = crm_rec_prefix(slots[slot_index].frame_number - 1);
+    /* shutter, ISO and aperture may change during the clip */
+    static mlv_expo_hdr_t e;
+    mlv_fill_expo(&e, 0);
+    struct crm_expo expo = { e.isoValue, (int) e.shutterValue, lens_info.aperture * 10 };
+    const void * prefix = crm_rec_prefix(slots[slot_index].crm_number, &expo);
     int ok = crx_copy_checked(slot_index, 0, limit, exmem_cpu_to_ibus(prefix), CRM_FRAME_CRX);
     int offset = CRM_FRAME_CRX;
     for (int i = 0; ok && i < f->n; i++)
@@ -373,6 +377,8 @@ static void (*crx_sync_next_cbr)(void *);
 static uint32_t crx_sync_seen;              /* seq of the last frame that was processed */
 static uint32_t crx_sync_check_seq;         /* for crx_sync_check */
 static int crx_sync_check_ms;
+static struct crx_pace crx_pace;
+static int crx_pace_on;                     /* the clip has a frame */
 static uint32_t crx_frame_us;               /* when the frame in work was complete */
 const char * crx_sync_why = "not used";
 
@@ -388,6 +394,7 @@ void f4k_frame_ready(int buffer)
 static uint64_t crx_source_buffer(int i)    { return f4k_on ? exmem_cpu_to_ibus(f4k_buffer(i)) : crx_sync_ibus[i]; }
 static uint32_t crx_source_frames()         { return f4k_on ? f4k_frames() : crx_sync.seq; }
 static uint32_t crx_source_number(int i)    { return f4k_on ? f4k_number(i) : crx_sync.busy_seq; }
+static uint32_t crx_source_us(int i)        { return f4k_on ? f4k_time_us(i) : crx_sync.done_us[i]; }
 
 void crx_source_release(int i)
 {
@@ -413,7 +420,7 @@ void crx_frame_done_cbr(void * arg)
         }
         else if (crx_sync_accept)
         {
-            int done = crx_sync_frame_done(&crx_sync, crx_sync_on && RAW_IS_RECORDING && !buffer_full);
+            int done = crx_sync_frame_done(&crx_sync, crx_sync_on && RAW_IS_RECORDING && !buffer_full, GET_DIGIC_TIMER());
             crx_sync_base = crx_sync_ibus[crx_sync.target];
             RAWP_BASE64 = crx_sync_base;
             gyro_raw_event(crx_sync.seq);
@@ -572,11 +579,19 @@ void crx_sync_process(int fullsize_index)
             frame_count += lost;
             crx_stat.late += lost;
         }
+        if (crm_clip)
+        {
+            uint32_t us = crx_source_us(fullsize_index);
+            if (crx_pace_on) crx_pace_frame(&crx_pace, us, lost, crm_rec_period_us());
+            else crx_pace_start(&crx_pace, us);
+            crx_stat.slow = crx_pace.extra;
+        }
 
         crx_frame_us = get_us_clock();
         process_frame(fullsize_index);
         if (edmac_active)
         {
+            crx_pace_on = 1;
             gyro_raw_saved(frame_count - 2, number);    /* frameNumber in the file, from 0 */
             return;     /* the slot follows as the next message */
         }
@@ -730,6 +745,8 @@ int crx_clip_start()
         return crx_refuse("camera not supported");
     if (crx_stuck)
         return crx_refuse("restart the camera");
+    if (movie_crm_stuck())
+        return crx_refuse("encoder stuck, remove the battery");
     if (full_4k && !crx_size_fits)
         return crx_refuse(BPP != 12 ? "4K full width needs a 12-bit format" : f4k_why());
     if (!crx_size_fits)
@@ -749,7 +766,11 @@ int crx_clip_start()
         return crx_refuse("sensor data has another bit depth");
 
     crx_clip_active = 1;
-    if (craw_crx_start(res_x, res_y, BPP, full_4k ? F4K_WIDTH : raw_info.width, OUTPUT_CRM) != 0)
+    int line_px = full_4k ? F4K_WIDTH : raw_info.width;
+    int period = crm_rec_period_us();       /* the exact one, set by crm_clip_init() */
+    if ((OUTPUT_MOVIE_CRM
+         ? craw_crx_start_movie(res_x, res_y, BPP, line_px, crm_bitrates[crm_bitrate_idx], (100000000 + period / 2) / period)
+         : craw_crx_start(res_x, res_y, BPP, line_px, OUTPUT_CRM)) != 0)
         return crx_refuse(craw_crx_error());
 
     uint64_t first = exmem_cpu_to_ibus(fullsize_buffers[1]);    /* the frame for the test */
@@ -765,6 +786,7 @@ int crx_clip_start()
     crx_cpu_copy = 0;
     crx_verify_all = crm_clip;
     slots[0].frame_number = 1;
+    slots[0].crm_number = 0;
     int size = crx_compress_frame(0, first, 5000);
     /* Too large, although slots hold 55% for .CRM (85% for lossless) of an uncompressed frame:
      * seen once, a minute after a failed try to start Open Gate. Perhaps the buffer held no picture yet. */
@@ -785,6 +807,7 @@ int crx_clip_start()
         if (slots[i].dram_ch && slots[i].status == SLOT_FREE)
         {
             slots[i].frame_number = 1;
+            slots[i].crm_number = 0;
             size = crx_compress_frame(i, first, 5000);
             break;
         }
@@ -793,6 +816,7 @@ int crx_clip_start()
     if (size < 0)
         return crx_refuse(crx_error);
 
+    crx_pace_on = 0;
     /* statistics are for the recorded frames */
     memset(&crx_stat, 0, sizeof(crx_stat));
     if (full_4k)
@@ -838,12 +862,12 @@ void crx_clip_stop()
     int bpp100 = (int64_t) avg * 800 / (res_x * res_y);
     int len = snprintf(log, sizeof(log),
         "CRX %dx%d %d-bit, raw %dx%d, crop %d,%d; %d KB/frame, %d.%02d bits/pixel\n"
-        "frames %d, bad %d, too big %d, late %d; first bad: %d %s; last error: %s\n"
+        "frames %d, bad %d, too big %d, late %d, slow shutter: %d periods without a frame; first bad: %d %s; last error: %s\n"
         "copy errors: EDMAC %d, wrong data %d, repaired %d, not verified %d\n%s"
         "ms: frame complete to stored max %d of %d, copy avg %d max %d, ",
         res_x, res_y, BPP, f4k_used ? F4K_WIDTH : raw_info.width, f4k_used ? F4K_HEIGHT : raw_info.height, crop_x(), crop_y(),
         avg / 1024, bpp100 / 100, bpp100 % 100,
-        crx_stat.frames, crx_stat.bad, crx_stat.too_big, crx_stat.late,
+        crx_stat.frames, crx_stat.bad, crx_stat.too_big, crx_stat.late, crx_stat.slow,
         crx_stat.bad_frame, crx_stat.bad_reason ? crx_stat.bad_reason : "none", crx_error,
         crx_stat.copy_failed[0], crx_stat.copy_failed[1], crx_stat.copy_recovered, crx_stat.unverified, crx_copy_error,
         crx_stat.total_ms_max, 1000000 / MAX(fps_get_current_x1000(), 1),
