@@ -358,7 +358,8 @@ GUARDED_BY(settings_sem) struct memSuite * shoot_mem_suite = 0;  /* memory suite
 GUARDED_BY(settings_sem) struct memSuite * srm_mem_suite = 0;
 GUARDED_BY(settings_sem) const struct dram3_mem * dram3_mem = 0;   /* DRAM Ch3, held while recording */
 
-GUARDED_BY(settings_sem) void * fullsize_buffers[3];         /* original image, before cropping, double-buffered; [2] only with crx_sync */
+void * raw_hfr_ring[3];                /* 4K 50/60p: up to three more of them, only while recording */
+GUARDED_BY(settings_sem) void * fullsize_buffers[4];         /* original image, before cropping, double-buffered; [2] and [3] only with crx_sync */
 
 /* FULL_4K: these buffers replace fullsize_buffers. They are at the start of several blocks of memory. */
 GUARDED_BY(settings_sem) void * full_4k_buffer[F4K_MAX_BUFFERS];
@@ -1109,6 +1110,30 @@ void setup_bit_depth_digital_gain(int force_off)
     }
 }
 
+/* The RAW stream was started at 50/60p. The 6192x3496 readout is faster there than at 25p (1060
+ * lines instead of 1174, ROM table 0xE138D518), and 14 bits per pixel, Canon's default, are more
+ * than the RAW DMA can write: "HEAD ERROR >>> BUFFER FULL ERROR", then an assert
+ * (SensorDriverCommon.c:862), 19 ms after the start (3 of 3 tries). With 12 bits the same after 169 and
+ * 222 ms (2 of 2), with 10 bits after 1.5 s (1 of 1). That was Canon's buffer on DRAM Ch2; see
+ * raw_hfr_place() for 4K. FHD uses 12 bits, 4K the depth of the chosen format. */
+static int raw_hfr_stream = 0;      /* bits per pixel, 0: no 50/60p stream */
+
+#define RAW_BPP_IDLE (raw_hfr_stream ? raw_hfr_stream : 14)
+
+/* raw.c returns 0 at anything but 14 bits, only to turn its overlays off */
+static int raw_params_ok()
+{
+    if (raw_update_params()) return 1;
+    if (!raw_hfr_stream || raw_info.bits_per_pixel == 14 || !raw_info.buffer) return 0;
+    if (raw_info.width != *(volatile int *) 0x160D0 || raw_info.height != *(volatile int *) 0x160D4 ||
+        raw_info.active_area.x2 <= raw_info.active_area.x1 || raw_info.active_area.y2 <= raw_info.active_area.y1) return 0;
+
+    /* these are only measured at 14 bits */
+    if (!raw_info.black_level) raw_info.black_level = 2047;
+    if (raw_info.white_level < 4096) raw_info.white_level = 16200;
+    return 1;
+}
+
 /* called when starting to record */
 REQUIRES(settings_sem)
 void setup_bit_depth()
@@ -1121,7 +1146,7 @@ void setup_bit_depth()
 REQUIRES(settings_sem)
 void restore_bit_depth()
 {
-    raw_lv_request_bpp(14);
+    raw_lv_request_bpp(RAW_BPP_IDLE);
     setup_bit_depth_digital_gain(1);
 }
 
@@ -1178,7 +1203,7 @@ void refresh_raw_settings(int force)
     static int aux2 = INT_MIN;
     if (force || should_run_polling_action(250, &aux))
     {
-        if (raw_update_params())
+        if (raw_params_ok())
         {
             update_resolution_params();
             setup_buffers();
@@ -1250,11 +1275,277 @@ int raw_f4k_unpatch(void)
     return 0;
 }
 
+/* RAW at 50/60p is experimental. RAW video is off at every power-on, so a crash can't come back. */
+void free_buffers();
+static void raw_hfr_ring_free(void);
+static const char *raw_refused = 0; /* for RAWHFR.LOG */
+static int raw_stream_fps = 0;      /* the movie mode in which the RAW stream was turned on */
+
+/* Canon's Mem1WritePath fills these in when LiveView starts, also while the RAW stream is off
+ * (0xE0366DDE), so they can be checked before the stream is turned on. */
+#define MM1W(ofs)           (*(volatile uint32_t *)(0x16078 + (ofs)))
+#define MM1W_STARTED        0x00
+#define MM1W_NOT_ALLOWED    0x08    /* this movie mode has no memory for the RAW stream */
+#define MM1W_AREA           0x10
+#define MM1W_BPP            0x54    /* used when the stream starts; 14 after every LiveView start */
+#define MM1W_WIDTH          0x58
+#define MM1W_HEIGHT         0x5C
+#define MM1W_MAX_FRAME      (57709 * 1024)  /* Canon's buffer, one 14-bit frame has to fit */
+
+#define RAW_HFR_4K          (video_mode_fps > 30 && MM1W(MM1W_WIDTH) > 4096)
+
+/* 24/25/30p with the 1:1 readout: the 14-bit stream in Canon's buffer on DRAM Ch2 ends in "BUFFER FULL" at REC
+ * (6016x3400, 3 of 3). These formats get the stream of 4K 50/60p, with the bit depth of the format.
+ * Not Movie CRM, whose output buffer is in the same Ch1 areas (movie_crm.c), and not Open Gate: both keep Canon's buffer. */
+#ifndef RAW_SLOW_CH2
+#define RAW_SLOW_CH2 0      /* only for tests: 1 = the bit depth of the format, but Canon's buffer */
+#endif
+static int raw_slow_4k(void)
+{
+    return crx_supported && video_mode_fps <= 30 && MM1W(MM1W_WIDTH) > 4096 && OUTPUT_CRX && BPP != 14 && !FULL_4K &&
+           !OUTPUT_MOVIE_CRM && !ogate_is_active();
+}
+
+static int output_format_hidden();
+
+static const char *raw_hfr_not_now(void)
+{
+    if (!crx_supported) return "RAW video needs 24/25/30p, not 50p/60p.";
+    if (video_mode_fps > 60) return "RAW video: 60p is the limit.";
+    if (!OUTPUT_CRX || BPP == 14) return "50/60p RAW: select a 12- or 10-bit CRX or CRM format.";
+    if (OUTPUT_MOVIE_CRM) return "Movie CRM needs 24/25/30p, select another format.";
+    if (FULL_4K) return "50/60p RAW: not with size 4016x2256, select another.";
+    if (RAW_HFR_4K && (output_format_hidden() || (raw_hfr_stream && raw_hfr_stream != BPP)))
+        return "Other bit depth: turn RAW video on again.";
+    if (raw_lv_is_enabled())
+        return raw_stream_fps == video_mode_fps ? NULL : "Frame rate changed: turn RAW video on again.";
+
+    if (!lv || !is_movie_mode()) return "50/60p RAW: only in movie LiveView.";
+    if (MM1W(MM1W_NOT_ALLOWED)) return "50/60p RAW: Canon has no RAW buffer in this mode.";
+    if (MM1W(MM1W_STARTED) != 1) return "50/60p RAW: LiveView is not ready, try again.";
+
+    uint32_t w = MM1W(MM1W_WIDTH), h = MM1W(MM1W_HEIGHT);
+    if (!w || !h || w > 8192 || h > 8192 || w * h / 8 * 14 > MM1W_MAX_FRAME)
+        return "50/60p RAW: unexpected sensor readout.";
+    if (h < 1080) return "50/60p RAW: set Standby low res to OFF first.";
+    return NULL;
+}
+
+/* On the card before the stream starts: if the camera freezes, this is all there is. */
+static void raw_hfr_log(const char *what)
+{
+    char line[224];
+    int n = snprintf(line, sizeof(line) - 1,
+        "%s | %dp: readout %dx%d, area 0x%x, started %d, not allowed %d, format %d, size %d\n",
+        what, video_mode_fps, MM1W(MM1W_WIDTH), MM1W(MM1W_HEIGHT), MM1W(MM1W_AREA),
+        MM1W(MM1W_STARTED), MM1W(MM1W_NOT_ALLOWED), output_format, crx_size_index);
+    log_append("ML/LOGS/RAWHFR.LOG", line, MIN(n, (int) sizeof(line) - 2));
+    msleep(500);    /* Canon's image schedule is known to fail close to a card access */
+}
+
+/* Bit depth of the RAW stream, in RAM and only while RAW video is on at 50/60p.
+ * 0xE0366DF4 movs r2, #14: what Mem1WritePath gets when LiveView starts again with the stream on
+ * (Canon menu, playback). Its start code (0xE0366D36) knows 12, 14 and 16 bits and asserts on 10, though
+ * the pack unit has that mode (type 3 in 0xE0848504), so its 12-bit case is made the 10-bit one:
+ * 0xE0366D72 cmp r0, #12 -> #10 and 0xE0366DCE movs r0, #4 -> #3. */
+#define RAW_BPP_PATCH(a, o, n) { .addr = (uint8_t *) (a), .old_value = (o), .new_value = (n), .size = 4, \
+    .is_instruction = 1, .keep_rom_memtype = 1, .description = "mlv_lite: RAW stream at 50/60p" }
+static struct patch raw_12bit_patch[] = {
+    RAW_BPP_PATCH(0xE0366DF4, 0x2600220E, 0x2600220C),
+};
+static struct patch raw_10bit_patch[] = {
+    RAW_BPP_PATCH(0xE0366D70, 0x280C6D60, 0x280A6D60),
+    RAW_BPP_PATCH(0xE0366DCC, 0x2004BD10, 0x2003BD10),
+    RAW_BPP_PATCH(0xE0366DF4, 0x2600220E, 0x2600220A),
+};
+
+extern WEAK_FUNC(ret_0) int mmu_reserve_pages_for_patches(const struct patch *patches, uint32_t count);
+
+/* Where the 4K 50/60p stream goes. Canon's buffer is in DRAM Ch2, and there the RAW DMA can't keep up: the
+ * same 10-bit stream ends after about a second in any block of Ch2, but runs on Ch1 and on Ch3 (22 s each,
+ * stopped by hand). So it gets a block of Ch1, which raw.c can still read. Canon's allocator (0xE0366E8A) does nothing when an address is already there, and
+ * Canon frees only what it allocated itself (+0x34). */
+#define MM1W_CHUNK          0x38
+#define MM1W_BASE64         (*(volatile uint64_t *)(0x16078 + 0x80))
+#define MM1W_NEXT64         (*(volatile uint64_t *)(0x16078 + 0x88))
+
+int raw_hfr_placed = 0;                 /* the stream writes to our memory: don't free it */
+static uint32_t raw_hfr_block = 0;      /* CPU address of the chunk with the buffer */
+static uint32_t raw_hfr_block_used = 0; /* bytes of it that are taken */
+static uint32_t raw_hfr_frame = 0;      /* bytes for one frame without zoom, with some room */
+
+/* Up to three more frames for the time of a clip. Canon's encoder reads with bus master 233, which may not use DRAM Ch3
+ * ("pid(233) is not registered in DRAM-Ch3", then an assert), so they have to be on Ch1 too. The WorkMem areas
+ * 0xD9..0xDD are blocks of 42.6 MB there, nothing in them changes at 4K 50p. But 0xDB and 0xDC overlap the areas
+ * 0xC5..0xC7 of the encoder: without those it works on Ch3 and asserts ("pid(238) is not registered"). WorkMem_Alloc answers at once if an
+ * area is free, and later if Canon has it: then it goes back at once, as in exmem_dram3_alloc(). */
+struct hfr_area { uint32_t id, count, cpu, unk; uint64_t ibus; uint32_t size; };
+enum { HFR_IDLE, HFR_ASKED, HFR_HELD, HFR_LATE };
+static void (*const workmem_alloc)(uint32_t id, void (*cbr)(void *ctx, void *handle), void *ctx) = (void *) 0xE084C6FF;
+static void (*const workmem_free)(void *handle, void (*cbr)(void *ctx), void *ctx) = (void *) 0xE084C75D;
+static const uint16_t hfr_area_id[] = { 0xD9, 0xDA, 0xDD };
+static struct hfr_area * volatile hfr_area[COUNT(hfr_area_id)];
+static volatile int hfr_state[COUNT(hfr_area_id)];
+
+static void hfr_freed_cbr(void *ctx)
+{
+    hfr_area[(int) ctx] = 0;
+    hfr_state[(int) ctx] = HFR_IDLE;
+}
+
+static void hfr_alloc_cbr(void *ctx, void *handle)
+{
+    int i = (int) ctx;
+    hfr_area[i] = handle;
+    uint32_t old = cli();
+    int late = hfr_state[i] == HFR_LATE;
+    if (!late) hfr_state[i] = HFR_HELD;
+    sei(old);
+    if (late) workmem_free(handle, hfr_freed_cbr, ctx);
+}
+
+/* before a clip; the buffers count only if there are at least two of them */
+REQUIRES(settings_sem)
+static void raw_hfr_ring_alloc(void)
+{
+    int n = 0;
+    memset(raw_hfr_ring, 0, sizeof(raw_hfr_ring));
+    for (int i = 0; raw_hfr_placed && n < COUNT(raw_hfr_ring) && i < COUNT(hfr_area_id); i++)
+    {
+        if (hfr_state[i] != HFR_IDLE) continue;
+        hfr_state[i] = HFR_ASKED;
+        workmem_alloc(hfr_area_id[i], hfr_alloc_cbr, (void *) i);
+        for (int t = 0; t < 10 && hfr_state[i] == HFR_ASKED; t++) msleep(10);
+
+        uint32_t old = cli();
+        if (hfr_state[i] == HFR_ASKED) hfr_state[i] = HFR_LATE;
+        sei(old);
+        if (hfr_state[i] != HFR_HELD) continue;
+
+        /* Ch1, below 512 MB: the CPU sees it at the same address, uncached at + 1 GB */
+        uint64_t base = (hfr_area[i]->ibus + 0xFFF) & ~0xFFFull;
+        void *cpu = (void *) ((uint32_t) base | 0x40000000);
+        if ((base >> 29) == (1ull << 32 >> 29) && hfr_area[i]->size >= raw_hfr_frame + CRM_REC_MEM + 0x2000 &&
+            exmem_cpu_to_ibus(cpu) == base)
+            raw_hfr_ring[n++] = cpu;
+    }
+    if (n < 2) memset(raw_hfr_ring, 0, sizeof(raw_hfr_ring));
+    configured_max_frame_size = 0;
+}
+
+/* after the clip, when the DMA is back in the first buffer */
+REQUIRES(settings_sem)
+static void raw_hfr_ring_free(void)
+{
+    memset(raw_hfr_ring, 0, sizeof(raw_hfr_ring));
+    for (int i = 0; i < COUNT(hfr_area_id); i++)
+        if (hfr_state[i] == HFR_HELD)
+        {
+            hfr_state[i] = HFR_ASKED;       /* until hfr_freed_cbr */
+            workmem_free(hfr_area[i], hfr_freed_cbr, (void *) i);
+        }
+}
+
+/* the stream has stopped; the memory goes back with free_buffers() */
+static void raw_hfr_unplace(void)
+{
+    if (!raw_hfr_placed) return;
+    MM1W_BASE64 = 0;
+    MM1W_NEXT64 = 0;
+    raw_hfr_placed = 0;
+}
+
+static uint32_t raw_hfr_size(int rows, int bpp)
+{
+    return (MM1W(MM1W_WIDTH) * rows / 8 * bpp + 64 * 1024 + 0xFFF) & ~0xFFF;
+}
+
+/* LiveView zoom reads out 6192x4120, and Canon starts the stream again at the same address (0xE0366E4E) */
+#define RAW_ZOOM_ROWS       4120
+
+/* returns 0 if there is no block that is large enough */
+EXCLUDES(settings_sem)
+static int raw_hfr_place(int bpp)
+{
+    if (MM1W_BASE64) return 0;          /* Canon's own buffer is still there */
+    if (crx_stuck || movie_crm_stuck()) return 0;       /* free_buffers() keeps the memory */
+
+    uint32_t frame = raw_hfr_size(MAX((int) MM1W(MM1W_HEIGHT), RAW_ZOOM_ROWS), bpp);
+
+    gui_uilock(UILOCK_EVERYTHING);
+    take_semaphore(settings_sem, 0);
+    free_buffers();
+    shoot_mem_suite = shoot_malloc_suite(0);
+
+    struct memChunk *chunk = shoot_mem_suite ? GetFirstChunkFromSuite(shoot_mem_suite) : 0;
+    for (; chunk; chunk = GetNextMemoryChunk(shoot_mem_suite, chunk))
+    {
+        uint32_t block = (uint32_t) GetMemoryAddressOfMemoryChunk(chunk);
+        uint32_t base = (block + 0xFFF) & ~0xFFF;
+        uint64_t ibus = exmem_cpu_to_ibus((void *) base);
+        if ((ibus >> 32) != 1 || base - block + frame > (uint32_t) GetSizeOfMemoryChunk(chunk)) continue;
+
+        raw_hfr_block = block;
+        raw_hfr_block_used = base - block + frame;
+        raw_hfr_frame = raw_hfr_size(MM1W(MM1W_HEIGHT), bpp);
+        MM1W(MM1W_CHUNK) = frame;
+        MM1W_BASE64 = ibus;
+        raw_hfr_placed = 1;
+        break;
+    }
+    give_semaphore(settings_sem);
+    gui_uilock(UILOCK_NONE);
+    return raw_hfr_placed;
+}
+
+/* before the stream starts; returns 0 if it must not start */
+static int raw_hfr_begin(void)
+{
+    int place = RAW_HFR_4K || (raw_slow_4k() && !RAW_SLOW_CH2);
+    int bpp = RAW_HFR_4K || raw_slow_4k() ? BPP : 12;
+    struct patch *p = bpp == 10 ? raw_10bit_patch : raw_12bit_patch;
+    int count = bpp == 10 ? COUNT(raw_10bit_patch) : COUNT(raw_12bit_patch);
+
+    for (int i = 0; i < count; i++)
+        if (*(volatile uint32_t *) p[i].addr != p[i].old_value) return 0;
+    if (place && !raw_hfr_place(bpp)) return 0;
+    if (mmu_reserve_pages_for_patches(p, count) || apply_patches(p, count))
+    {
+        raw_hfr_unplace();
+        return 0;
+    }
+    MM1W(MM1W_BPP) = bpp;
+    raw_hfr_stream = bpp;
+    return 1;
+}
+
+/* after the stream has stopped */
+static void raw_hfr_end(void)
+{
+    msleep(100);
+    unpatch_memory(0xE0366DF4);
+    MM1W(MM1W_BPP) = 14;
+    if (raw_hfr_stream == 10)
+    {
+        unpatch_memory(0xE0366D70);
+        unpatch_memory(0xE0366DCC);
+    }
+    raw_hfr_stream = 0;
+    raw_hfr_unplace();
+}
+
 /* Why RAW video can't be on now, or NULL. */
 static const char *raw_not_now(void)
 {
-    if (video_mode_fps > 30) return "RAW video needs 24/25/30p, not 50p/60p.";
+    if (ogate_is_active() && video_mode_fps > 30) return "50/60p RAW: turn Open Gate off first.";
+    if (ogate_is_active() && FULL_4K) return "4K full width: turn Open Gate off first.";
     if (ogate_is_active() && !ogate_raw_ready()) return "RAW video: needs Open Gate 24-30p, or Open Gate off.";
+    if (raw_hfr_stream && video_mode_fps != raw_stream_fps) return "Frame rate changed: turn RAW video on again.";
+    if (video_mode_fps > 30) return raw_hfr_not_now();
+    if (raw_lv_is_enabled() ? raw_hfr_stream != (raw_slow_4k() ? BPP : 0) : 0)
+        return "Other format: turn RAW video on again.";
+    if (!raw_lv_is_enabled() && raw_slow_4k() && lv && is_movie_mode() && MM1W(MM1W_STARTED) != 1)
+        return "LiveView is not ready, try again.";
     return NULL;
 }
 
@@ -1265,7 +1556,7 @@ static MENU_UPDATE_FUNC(raw_main_update)
 
     const char *why = raw_video_enabled ? raw_not_now() : NULL;
 
-    /* 50p/60p is not supported by this port's raw tap.
+    /* 50p/60p is experimental, see raw_hfr_not_now().
      *
      * Evidence (CRASH01.LOG): enabling RAW at fps=50 asserts in Canon's image
      * scheduler - "ASSERT: nullptr at Prima::SensorDriverState.c:2841, ImgSche",
@@ -1276,6 +1567,8 @@ static MENU_UPDATE_FUNC(raw_main_update)
     if (why && RAW_IS_IDLE)
     {
         raw_video_enabled = 0;
+        raw_refused = why;
+        NotifyBox(6000, "%s", why);
         MENU_SET_WARNING(MENU_WARN_NOT_WORKING, "%s", why);
         MENU_SET_VALUE("OFF");
         return;
@@ -1475,6 +1768,10 @@ static void size_menus_update()
  * same data in less space); it still works when set in the config file. */
 static int output_format_hidden()
 {
+    /* 14 bits need more memory than there is for the 4K 50/60p buffers, lossless 12 bits are too much data */
+    if (crx_supported && RAW_HFR_4K) return output_format != OUTPUT_10BIT_CRX && output_format != OUTPUT_12BIT_CRM;
+    if (crx_supported && video_mode_fps > 30 && (output_format < OUTPUT_12BIT_CRX || OUTPUT_MOVIE_CRM)) return 1;
+
     return crx_supported && output_format != OUTPUT_14BIT_NATIVE &&
            output_format < OUTPUT_14BIT_CRX;
 }
@@ -1491,6 +1788,30 @@ static MENU_SELECT_FUNC(output_format_select)
 
     /* measured at another bit depth */
     measured_compression_ratio = 0;
+}
+
+/* At 50/60p only some formats and sizes can work: start with the lightest one. */
+static MENU_SELECT_FUNC(raw_video_select)
+{
+    if (!RAW_IS_IDLE) return;
+    raw_video_enabled = !raw_video_enabled;
+
+    if (raw_video_enabled && crx_supported && RAW_HFR_4K && (output_format_hidden() || FULL_4K))
+    {
+        output_format = OUTPUT_12BIT_CRM;
+        if (FULL_4K) crx_size_index = 0;
+        size_menus_update();
+        measured_compression_ratio = 0;
+        NotifyBox(4000, "4K 50/60p RAW: 12-bit CRM");
+    }
+    else if (raw_video_enabled && crx_supported && video_mode_fps > 30 && (!OUTPUT_CRX || BPP == 14 || FULL_4K || OUTPUT_MOVIE_CRM))
+    {
+        output_format = OUTPUT_12BIT_CRM;
+        crx_size_index = 0;
+        size_menus_update();
+        measured_compression_ratio = 0;
+        NotifyBox(4000, "50/60p RAW: 12-bit CRM, 1920x1080");
+    }
 }
 
 static MENU_UPDATE_FUNC(output_format_update)
@@ -1514,7 +1835,7 @@ static MENU_UPDATE_FUNC(output_format_update)
 
     if (OUTPUT_CRX)
     {
-        if (video_mode_fps > 30)
+        if (video_mode_fps > 30 && !crx_supported)
         {
             MENU_SET_WARNING(MENU_WARN_NOT_WORKING, "RAW needs 24/25/30p on this camera.");
         }
@@ -1856,7 +2177,12 @@ int add_mem_suite(struct memSuite * mem_suite, int chunk_index, int max_frame_si
             intptr_t ptr = (intptr_t) GetMemoryAddressOfMemoryChunk(chunk);
 
             /* already used for a full-size buffer? */
-            if ((void*)ptr == fullsize_buffers[0])
+            if (raw_hfr_placed && (uint32_t) ptr == raw_hfr_block)
+            {
+                ptr += raw_hfr_block_used;
+                size -= raw_hfr_block_used;
+            }
+            else if ((void*)ptr == fullsize_buffers[0])
             {
                 ptr += fullres_buf_size;
                 size -= fullres_buf_size;
@@ -1945,9 +2271,9 @@ void free_buffers()
     {
         ASSERT(fullsize_buffers[1] == UNCACHEABLE(raw_info.buffer));
     }
-    fullsize_buffers[1] = fullsize_buffers[2] = 0;
+    fullsize_buffers[1] = fullsize_buffers[2] = fullsize_buffers[3] = 0;
 
-    if (shoot_mem_suite)
+    if (shoot_mem_suite && !raw_hfr_placed)
     {
         shoot_free_suite(shoot_mem_suite);
         shoot_mem_suite = 0;
@@ -1962,6 +2288,7 @@ void free_buffers()
         exmem_dram3_free();
         dram3_mem = 0;
     }
+    raw_hfr_ring_free();
 }
 
 REQUIRES(settings_sem)
@@ -2042,13 +2369,19 @@ int setup_buffers()
     printf("fullres size %s)\n", format_memory_size(fullres_buf_size));
 
     /* discard old full-size buffers */
-    fullsize_buffers[0] = fullsize_buffers[1] = fullsize_buffers[2] = 0;
+    fullsize_buffers[0] = fullsize_buffers[1] = fullsize_buffers[2] = fullsize_buffers[3] = 0;
     crm_mem = 0;
     spare_mem = 0;
     spare_mem_size = 0;
     full_4k_buffers = 0;
     full_4k_largest = 0;
     memset(full_4k_used, 0, sizeof(full_4k_used));
+
+    if (raw_hfr_placed)
+    {
+        /* the second one only while recording; [2] follows in crx_sync_start() */
+        fullsize_buffers[0] = raw_hfr_ring[0] ? raw_hfr_ring[0] : UNCACHEABLE(raw_info.buffer);
+    }
 
     if (full_4k)
     {
@@ -2266,6 +2599,9 @@ void raw_video_enable()
 
     /* toggle the lv_save_raw flag from raw.c */
     raw_lv_request();
+
+    /* raw.c still has the bit depth of the last stream; the camera already runs with this one */
+    if (raw_lv_bpp() != RAW_BPP_IDLE) raw_lv_request_bpp(RAW_BPP_IDLE);
     
     msleep(50);
 
@@ -2278,6 +2614,7 @@ void raw_video_disable()
     take_semaphore(settings_sem, 0);
     restore_bit_depth();
     raw_lv_release();
+    if (raw_hfr_stream) raw_hfr_end();
     give_semaphore(settings_sem);
 }
 
@@ -2290,6 +2627,21 @@ void raw_lv_request_update()
     {
         if (!raw_lv_requested)
         {
+            if ((video_mode_fps > 30 && crx_supported) || raw_slow_4k())
+            {
+                raw_hfr_log("starting");
+                /* the mode may have changed meanwhile; the next poll reports why */
+                if (!lv || !is_movie_mode() || raw_not_now()) return;
+                if (!raw_hfr_begin())
+                {
+                    raw_video_enabled = 0;
+                    raw_refused = RAW_HFR_4K || raw_slow_4k() ? "no free memory, restart the camera" : "bit depth patch failed";
+                    NotifyBox(6000, "RAW video: %s", raw_refused);
+                    return;
+                }
+                raw_hfr_log(raw_hfr_stream == 10 ? "10-bit set" : "12-bit set");
+            }
+            raw_stream_fps = video_mode_fps;
             raw_video_enable();
             raw_lv_requested = 1;
         }
@@ -2667,8 +3019,16 @@ unsigned int raw_rec_polling_cbr(unsigned int unused)
         if (why)
         {
             raw_video_enabled = 0;
+            raw_refused = why;
             NotifyBox(6000, "RAW video is off now\n%s", why);
         }
+    }
+
+    if (raw_refused)
+    {
+        const char *why = raw_refused;
+        raw_refused = 0;
+        raw_hfr_log(why);
     }
 
     if (raw_video_enabled && lv && is_movie_mode()) f4k_prepare();
@@ -2722,6 +3082,7 @@ unsigned int raw_rec_polling_cbr(unsigned int unused)
     {
         realloc = 1;
     }
+    if (raw_hfr_placed) realloc = 0;    /* raw_hfr_place() did it, and the stream is in there */
 
     /* Only allow realloc in RAW_PREPARING while waiting for H.264 proxy suite change;
      * otherwise Canon DMA may already be writing into fullsize/full_4k buffers. */
@@ -4289,7 +4650,7 @@ void raw_video_rec_task(uint32_t card_index)
 
         /* detect raw parameters (geometry, black level etc) */
         raw_set_dirty();
-        if (!raw_update_params())
+        if (!raw_params_ok())
         {
             DBG_REASON("raw_update_params() failed (Raw detect error)");
             NotifyBox(5000, "Raw detect error");
@@ -4298,6 +4659,7 @@ void raw_video_rec_task(uint32_t card_index)
         take_semaphore(settings_sem, 0);
         update_resolution_params();
         alloc_dram3();          /* DIGIC X: only held while recording */
+        raw_hfr_ring_alloc();
         setup_buffers();
         setup_bit_depth();
         crm_clip = OUTPUT_CRM;
@@ -5442,6 +5804,7 @@ static struct menu_entry raw_video_menu[] =
         .name = "RAW video",
         .priv = &raw_video_enabled,
         .max = 1,
+        .select = raw_video_select,
         .update = raw_main_update,
         .depends_on = DEP_LIVEVIEW | DEP_MOVIE_MODE,
         .help = "Record RAW video (MLV format, basic metadata). Sound: see RAW setting.",
