@@ -41,6 +41,18 @@ CRX and CRM use Canon's own encoder, the one behind `.CR3`. How it works: [CRX_R
 | 5 (default) | `4016x2256 full width` | 16:9 | about 1.03× |
 | 6 | `3840x2560 3:2 crop` | 3:2 | 1.57×, not the whole 3:2 sensor |
 | 7 | `3840x2160 crop` | 16:9 | 1.57× |
+| 8 | `5120x2880 crop` | 16:9 | 1.18× |
+| 9 | `6016x3172 1.90:1` | 1.897:1 | 1.00× |
+| 10 | `4512x3384 4:3` | 4:3 | 1.33×, for anamorphic lenses |
+| 11 | `3392x3392 1:1` | 1:1 | 1.77× |
+| 12 | `4096x2160 crop` | 1.896:1 | 1.47× |
+
+8 (`M31-0125`) and 10 (`M31-0123`) are tested at 50p, 9, 11 and 12 not yet.
+
+**CRM quality** (`raw.crm_quality`): `Best` is Canon's default. `High`, `Medium` and `Low` round the fine detail 2, 4 and 8 times as much, for
+smaller files. See [CRX_RESEARCH.md](CRX_RESEARCH.md#no-bitrate-control-in-this-mode).
+Tested in a dark scene at 50p: `High` needs 39 % of the data of `Best` (`M31-0115`, `M31-0117`), and 6016x3400 at 50p recorded
+665 frames without losing one, with the card keeping up (`M31-0121`). Not tested: bright, detailed scenes and long clips.
 
 - Sizes above 1920×1080 need the 1:1 readout (section 2). If a size does not fit, REC is refused with the reason.
 - 6016 is the widest crop: the active area is columns 154 to 6180, and a crop starts and ends at multiples of 32.

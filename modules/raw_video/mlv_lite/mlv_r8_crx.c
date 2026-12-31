@@ -735,7 +735,7 @@ int crx_clip_start()
         return crx_refuse("sensor data has another bit depth");
 
     crx_clip_active = 1;
-    if (craw_crx_start(res_x, res_y, BPP, full_4k ? F4K_WIDTH : raw_info.width, OUTPUT_CRM) != 0)
+    if (craw_crx_start(res_x, res_y, BPP, full_4k ? F4K_WIDTH : raw_info.width, OUTPUT_CRM, crm_quality) != 0)
         return crx_refuse(craw_crx_error());
 
     void * first = fullsize_buffers[1];     /* the frame for the test */

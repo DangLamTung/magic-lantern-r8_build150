@@ -76,7 +76,11 @@ values; one step of the 12-bit sensor data is 4 of them. Step 1 means no roundin
   (`0xE0881D5E`). The setup used by modes 0 to 13 (`0xE088280C`) never reads one. [V]
 - Canon's movie modes accept 56 fixed rates; any other value asserts (`AlgsMgrExec.c`, line 0x47D). [V] They have never
   produced a frame for us on the R8.
-- Where the ROM keeps QP 22 and 25 is not known. That would be the place to make files smaller or better. [U]
+- The base QP is `max(18, s * 4 / 3 - 24)` (`0xE089C392`, `0xE089C3EC`). `s` is bits 15:8 of descriptor word 16, handed over with
+  every frame (`0xE08822C6`, `0xE0890708`, `0xE089D336`); 0 gives 18. A table (`0xE2269B18`) adds 4 below the brightness 2252 and 7 above:
+  22 and 25. Canon's code, run in an emulator, gives base 24, 30 and 36 for `s` = 36, 41 and 45. [V] The camera recorded
+  clips with all three, and they decode (`M31-0117`, `M31-0123`, `M31-0125`). [V]
+- 18 is the lowest base, so this value can only make files smaller, not better. [V]
 
 ### Data rate
 
@@ -142,5 +146,4 @@ pieces, each padded to 64 bytes. The MLV has `videoClass = 0x1001` (`RAW`, and `
 - The brightness rule for QP was read from one 4K frame; other scenes were not checked block by block.
 - The visible loss: no lossless and lossy recording of the same still scene has been compared yet. Such a pair (tripod, fixed
   exposure) would give the error in numbers.
-- Where QP 22 and 25 come from in the ROM.
 - The meaning of profile 5, and whether another profile works with mode 13.

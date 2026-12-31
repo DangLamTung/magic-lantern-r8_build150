@@ -178,6 +178,7 @@ static CONFIG_INT("raw.aspect.ratio", aspect_ratio_index, 10);
 
 /* CRX: one of the fixed sizes in crx_size.h, instead of the settings above */
 CONFIG_INT("raw.crx_size", crx_size_index, CRX_SIZE_4K_FULL);
+CONFIG_INT("raw.crm_quality", crm_quality, 0);
 #define FULL_4K (OUTPUT_CRX && crx_size_index == CRX_SIZE_4K_FULL)      /* selected; see full_4k */
 
 static CONFIG_INT("raw.write.speed", measured_write_speed, 0);
@@ -1444,6 +1445,7 @@ static struct menu_entry * raw_menu_entry_by_priv(struct menu_entry *arr, void *
 static void size_menus_update()
 {
     raw_menu_entry_by_priv(raw_format_menu, &crx_size_index)->shidden     = !OUTPUT_CRX;
+    raw_menu_entry_by_priv(raw_format_menu, &crm_quality)->shidden        = !OUTPUT_CRM;
     raw_menu_entry_by_priv(raw_format_menu, &resolution_index_x)->shidden = OUTPUT_CRX;
     raw_menu_entry_by_priv(raw_format_menu, &max_area_mode)->shidden      = OUTPUT_CRX;
     raw_menu_entry_by_priv(raw_format_menu, &aspect_ratio_index)->shidden = OUTPUT_CRX;
@@ -5155,7 +5157,12 @@ static struct menu_entry raw_format_menu[] =
                  "CinemaScope, short bursts. Canon 4K, Standby low res OFF.\n"
                  "Same view as Canon 4K, needs a 12-bit format. Canon 4K, no crop.\n"
                  "3:2 from the middle of the sensor. Canon 4K, Standby low res OFF.\n"
-                 "4K UHD from the middle of the sensor, 1.6x crop. Canon 4K.\n",
+                 "4K UHD from the middle of the sensor, 1.6x crop. Canon 4K.\n"
+                 "5K 16:9 from the middle of the sensor, 1.2x crop. Canon 4K.\n"
+                 "Full sensor width, 1.90:1. Canon 4K, Standby low res OFF.\n"
+                 "For anamorphic lenses. Canon 4K, Standby low res OFF.\n"
+                 "Square. Canon 4K, Standby low res OFF.\n"
+                 "DCI 4K from the middle of the sensor. Canon 4K.\n",
     },
     {
         .name = "Max area",
@@ -5201,6 +5208,17 @@ static struct menu_entry raw_format_menu[] =
                       "2 LSB trimmed by the sensor DMA, then lossless CR3.\n"
                       "4 LSB trimmed by the sensor DMA, then lossless CR3.\n"
                       "Lossy CR3 in a .CRM file (Cinema RAW Light), 12-bit sensor data.\n"
+    },
+    {
+        .name    = "CRM quality",
+        .priv    = &crm_quality,
+        .max     = CRAW_CRX_QUALITY_MAX,
+        .choices = CHOICES("Best", "High", "Medium", "Low"),
+        .help    = "Lower: smaller files and longer clips, less fine detail.",
+        .help2   = "Canon's finest setting.\n"
+                   "Fine detail is rounded 2 times as much as with Best.\n"
+                   "Fine detail is rounded 4 times as much as with Best.\n"
+                   "Fine detail is rounded 8 times as much as with Best.\n",
     },
     MENU_EOL,
 };
@@ -5806,6 +5824,7 @@ static unsigned int raw_rec_init()
     if (df) df->max = output_format_max;
 
     crx_size_index = crx_size_valid(crx_size_index);
+    crm_quality = COERCE(crm_quality, 0, CRAW_CRX_QUALITY_MAX);
     size_menus_update();
 
     /* f4k_patch() is deferred out of MODULE_INIT into f4k_prepare(). */
@@ -5861,6 +5880,7 @@ MODULE_CONFIGS_START()
     MODULE_CONFIG(max_area_mode)
     MODULE_CONFIG(aspect_ratio_index)
     MODULE_CONFIG(crx_size_index)
+    MODULE_CONFIG(crm_quality)
     MODULE_CONFIG(measured_write_speed)
     MODULE_CONFIG(pre_record)
     MODULE_CONFIG(rec_trigger)
