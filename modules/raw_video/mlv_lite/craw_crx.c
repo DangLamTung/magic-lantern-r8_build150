@@ -64,6 +64,11 @@
 #define CODEC_MOVIE_CRM     16              /* runs in movie mode, see movie_crm.c */
 #define ENCODER_MOVIE_CRM   27
 
+/* Descriptor word 16, bits 15:8: compression strength s of the lossy encoder. algsmgr hands it over with
+ * every frame (0xE08822C6, 0xE0890708), and the encoder makes its base QP from it (0xE089C392):
+ * max(18, s * 4 / 3 - 24). Dark blocks get base + 4, bright ones base + 7. */
+#define DESC_STRENGTH       16
+
 #define CRX_DESC_WORDS      22
 #define CRX_MAX_CHUNK       (64u * 1024u * 1024u)
 #define CRX_MAX_RING        128             /* sanity limit, with unused entries */
@@ -114,7 +119,7 @@ static uint32_t crx_flag_old;
 static uint32_t crx_header_addr;            /* size of the main header that Canon keeps */
 static uint32_t crx_header_old;
 static uint32_t crx_work_old, crx_work_new; /* workspace cursor before and after our init */
-static int      crx_w, crx_h, crx_bpp, crx_line_px, crx_codec;
+static int      crx_w, crx_h, crx_bpp, crx_line_px, crx_codec, crx_strength;
 static int      crx_mbps, crx_fps_x100;     /* movie CRM only */
 
 static const char *crx_error = "none";
@@ -324,13 +329,18 @@ static int crx_start(int w, int h, int bpp, int line_px, int codec, int encoder)
     return 0;
 }
 
-int craw_crx_start(int w, int h, int bpp, int line_px, int lossy)
+int craw_crx_start(int w, int h, int bpp, int line_px, int lossy, int quality)
 {
+    /* base QP 18, 24, 30, 36 */
+    static const uint8_t strengths[CRAW_CRX_QUALITY_MAX + 1] = { 0, 36, 41, 45 };
+
+    crx_strength = lossy && quality > 0 && quality <= CRAW_CRX_QUALITY_MAX ? strengths[quality] : 0;
     return crx_start(w, h, bpp, line_px, lossy ? CODEC_LOSSY : CODEC_LOSSLESS, lossy ? ENCODER_LOSSY : ENCODER_LOSSLESS);
 }
 
 int craw_crx_start_movie(int w, int h, int bpp, int line_px, int mbps, int fps_x100)
 {
+    crx_strength = 0;       /* the bitrate decides */
     crx_mbps = mbps;
     crx_fps_x100 = fps_x100;
     return crx_start(w, h, bpp, line_px, CODEC_MOVIE_CRM, ENCODER_MOVIE_CRM);
@@ -475,6 +485,7 @@ int craw_crx_encode(uint64_t src_ibus, struct craw_crx_frame *out, int timeout_m
     desc[6] = IBUS_LO(src_ibus);
     desc[7] = IBUS_DRAM_CH(src_ibus);
     desc[8] = crx_line_px;
+    desc[DESC_STRENGTH] = crx_strength << 8;
     if (crx_codec == CODEC_MOVIE_CRM)
     {
         desc[10] = crx_mbps;
@@ -566,10 +577,10 @@ int craw_crx_report(char *buf, int size)
     if (!buf || size <= 1) return 0;
     int len = snprintf(buf, (size_t)size - 1, "codec %d, %d Mbps (0: not fixed); encode avg %d max %d; "
                        "encoder buffers: not freed %d, late %d, lost %d; "
-                       "workspace: clip %d, left %d\n",
+                       "workspace: clip %d, left %d; strength %d\n",
                        crx_codec, crx_codec == CODEC_MOVIE_CRM ? crx_mbps : 0,
                        crx_stat.ms_sum / MAX(crx_stat.ok - 1, 1), crx_stat.ms_max,
                        crx_stat.free_timeouts, crx_stat.orphans, crx_stat.orphans_lost,
-                       crx_stat.work_clip, crx_stat.work_left);
+                       crx_stat.work_clip, crx_stat.work_left, crx_strength);
     return (len > 0) ? MIN(len, size - 2) : 0;
 }

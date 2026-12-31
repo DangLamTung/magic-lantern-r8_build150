@@ -149,14 +149,14 @@ const char *crm_rec_init(void *mem, const struct crm_rec_info *info)
     if (info->fps_x1000 <= 0) return "unknown frame rate";
 
     /* the exact rate Canon uses, nearest to the one that was measured (25.003 for 25p) */
-    static const int periods[] = { 41708, 41667, 40000, 33367 };
+    static const int periods[] = { 41708, 41667, 40000, 33367, 20000, 16683 };
     int measured = 1000000000 / info->fps_x1000;
     int best = 0;
-    for (int i = 1; i < 4; i++)
+    for (int i = 1; i < (int) (sizeof(periods) / sizeof(periods[0])); i++)
         if (ABS(measured - periods[i]) < ABS(measured - periods[best])) best = i;
     period_us = periods[best];
     if (ABS(measured - periods[best]) > 100 || !crm_rate_for_period(period_us, &movie.rate))
-        return "CRM needs 24, 25 or 30p";
+        return "CRM needs 24, 25, 30, 50 or 60p";
 
     uint8_t *p = mem;
     prefix = p;         p += PREFIX_SIZE;

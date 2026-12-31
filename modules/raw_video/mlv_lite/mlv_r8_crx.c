@@ -231,14 +231,13 @@ static int crm_store_frame(int slot_index, const struct craw_crx_frame *f, int l
 
 /* Compress the frame from a full-size buffer into a slot.
  * Returns the size of the CRXV record, or CRAW_CRX_BAD_FRAME / CRAW_CRX_DEAD. */
-int crx_compress_frame(int slot_index, void * fullsize_buffer, int timeout_ms)
+int crx_compress_frame(int slot_index, uint64_t src, int timeout_ms)
 {
     /* static: too big for the stack of compress_task. The other caller is crx_clip_start,
      * before the clip, when compress_task has nothing to do. */
     static struct craw_crx_frame f;
     int limit = slots[slot_index].size - 4;     /* room for the EDMAC check */
 
-    uint64_t src = exmem_cpu_to_ibus(fullsize_buffer);
     if (!src)
     {
         crx_error = "raw buffer address";
@@ -380,7 +379,6 @@ static uint32_t crx_sync_check_seq;         /* for crx_sync_check */
 static int crx_sync_check_ms;
 static struct crx_pace crx_pace;
 static int crx_pace_on;                     /* the clip has a frame */
-static volatile uint32_t crx_sync_done_us;  /* DIGIC timer at the interrupt of the frame in work */
 static uint32_t crx_frame_us;               /* when the frame in work was complete */
 const char * crx_sync_why = "not used";
 
@@ -393,15 +391,22 @@ void f4k_frame_ready(int buffer)
     msg_queue_post(compress_mq, CRX_MSG_FRAME | buffer);
 }
 
-static void * crx_source_buffer(int i)      { return f4k_on ? f4k_buffer(i) : fullsize_buffers[i]; }
+static uint64_t crx_source_buffer(int i)    { return f4k_on ? exmem_cpu_to_ibus(f4k_buffer(i)) : crx_sync_ibus[i]; }
 static uint32_t crx_source_frames()         { return f4k_on ? f4k_frames() : crx_sync.seq; }
 static uint32_t crx_source_number(int i)    { return f4k_on ? f4k_number(i) : crx_sync.busy_seq; }
-static uint32_t crx_source_us(int i)        { return f4k_on ? f4k_time_us(i) : crx_sync_done_us; }
+static uint32_t crx_source_us(int i)        { return f4k_on ? f4k_time_us(i) : crx_sync.done_us[i]; }
 
 void crx_source_release(int i)
 {
-    if (f4k_on) f4k_release(i);
-    else crx_sync.busy = -1;
+    if (f4k_on)
+    {
+        f4k_release(i);
+        return;
+    }
+    uint32_t old_int = cli();
+    int next = crx_sync_release(&crx_sync);
+    sei(old_int);
+    if (next >= 0) msg_queue_post(compress_mq, CRX_MSG_FRAME | next);
 }
 
 /* interrupt context */
@@ -415,13 +420,12 @@ void crx_frame_done_cbr(void * arg)
         }
         else if (crx_sync_accept)
         {
-            int done = crx_sync_frame_done(&crx_sync, crx_sync_on && RAW_IS_RECORDING && !buffer_full);
+            int done = crx_sync_frame_done(&crx_sync, crx_sync_on && RAW_IS_RECORDING && !buffer_full, GET_DIGIC_TIMER());
             crx_sync_base = crx_sync_ibus[crx_sync.target];
             RAWP_BASE64 = crx_sync_base;
             gyro_raw_event(crx_sync.seq);
             if (done >= 0)
             {
-                crx_sync_done_us = GET_DIGIC_TIMER();
                 msg_queue_post(compress_mq, CRX_MSG_FRAME | done);
             }
         }
@@ -487,7 +491,7 @@ static int crx_sync_start()
     crx_sync_on = crx_sync_accept = crx_sync_lost = 0;
     crx_sync_seen = 0;
     crx_sync_check_ms = 0;
-    fullsize_buffers[2] = 0;
+    fullsize_buffers[2] = fullsize_buffers[3] = 0;
     crx_sync_init(&crx_sync, n, 1);
 
     if (fullsize_buffers[0] == fullsize_buffers[1])
@@ -507,7 +511,15 @@ static int crx_sync_start()
     /* the rest of Canon's memory, if there is room for another frame */
     int offset = (frame_size + 2 * raw_info.pitch + 63) & ~63;
     uint64_t third = exmem_cpu_to_ibus(canon + offset);
-    if (offset + frame_size <= (int) RAWP(RAWP_CHUNK_SIZE) &&
+    if (raw_hfr_placed)
+    {
+        for (int i = 1; i < COUNT(raw_hfr_ring) && raw_hfr_ring[i]; i++)
+        {
+            fullsize_buffers[n] = raw_hfr_ring[i];
+            crx_sync_ibus[n++] = exmem_cpu_to_ibus(raw_hfr_ring[i]);
+        }
+    }
+    else if (offset + frame_size <= (int) RAWP(RAWP_CHUNK_SIZE) &&
         third == crx_sync_ibus[1] + offset &&
         exmem_cpu_to_ibus(canon + offset + frame_size - 1) == third + frame_size - 1)
     {
@@ -696,6 +708,20 @@ void crx_status_task(void * unused)
             crx_stuck = edmac_active;
             raw_recording_state = RAW_FINISHING;
         }
+        if (clip && RAW_IS_FINISHING && !gui_menu_shown())
+        {
+            int left = (writing_queue_tail - writing_queue_head + (MLV_MAX_SLOTS + 1)) % (MLV_MAX_SLOTS + 1);
+            bmp_printf(FONT_MED, 30, 110,
+                       "SAVING... %d frames left (%d written) - WAIT   ",
+                       left, dbg_frames_written);
+        }
+        else if (clip && RAW_IS_RECORDING && video_mode_fps > 30 && !crx_status_lcd && !gui_menu_shown())
+        {
+            bmp_printf(FONT_MED, 30, 60,
+                       "REC %ds | %d fr | free %d | late %d   ",
+                       (now - write_log.start_ms) / 1000, crx_stat.frames,
+                       count_free_slots(), crx_stat.late);
+        }
         if (!clip || gui_menu_shown() || !crx_status_lcd) continue;
 
         bmp_printf(FONT_MED, 30, 60, "%ds DMA %d enc %d written %d free %d late %d bad %d  ",
@@ -760,16 +786,16 @@ int crx_clip_start()
     int period = crm_rec_period_us();       /* the exact one, set by crm_clip_init() */
     if ((OUTPUT_MOVIE_CRM
          ? craw_crx_start_movie(res_x, res_y, BPP, line_px, crm_bitrates[crm_bitrate_idx], (100000000 + period / 2) / period)
-         : craw_crx_start(res_x, res_y, BPP, line_px, OUTPUT_CRM)) != 0)
+         : craw_crx_start(res_x, res_y, BPP, line_px, OUTPUT_CRM, crm_quality)) != 0)
         return crx_refuse(craw_crx_error());
 
-    void * first = fullsize_buffers[1];     /* the frame for the test */
+    uint64_t first = exmem_cpu_to_ibus(fullsize_buffers[1]);    /* the frame for the test */
     if (full_4k)
     {
         f4k_on = 1;
         int buffer = f4k_start(full_4k_buffer, full_4k_buffers);
         if (buffer < 0) return crx_refuse(f4k_why());
-        first = f4k_buffer(buffer);
+        first = exmem_cpu_to_ibus(f4k_buffer(buffer));
     }
 
     /* .CRM frames are copied to addresses that are only multiples of 8: does EDMAC do that? */
@@ -878,10 +904,10 @@ void crx_clip_stop()
     else
     {
         r8_sb_printf(&sb,
-            "\nRAW DMA interrupt: %s; %d buffers, %d frames, address used at once %d, one frame later %d, not written %d, dropped %d; "
+            "\nRAW DMA interrupt: %s; %d buffers, %d frames, address used at once %d, one frame later %d, not written %d, dropped %d, waited %d; "
             "Canon memory %d KB, state %d %d\n",
             synced ? "used" : crx_sync_why, crx_sync.n, crx_sync.seq, crx_sync.now, crx_sync.next,
-            crx_sync.missed, crx_sync.dropped, RAWP(RAWP_CHUNK_SIZE) >> 10, RAWP(RAWP_ACTIVE), RAWP(RAWP_RING));
+            crx_sync.missed, crx_sync.dropped, crx_sync.waited, RAWP(RAWP_CHUNK_SIZE) >> 10, RAWP(RAWP_ACTIVE), RAWP(RAWP_RING));
     }
     if (sb.cap - sb.len > 2)
     {
