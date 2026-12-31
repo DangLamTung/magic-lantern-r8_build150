@@ -17,17 +17,20 @@
  * With two buffers the second case leaves no free one: then the buffer in work is
  * chosen, and its frame counts as torn if it is still in work when the DMA gets there.
  *
+ * With four buffers a complete frame can wait while the encoder is busy, so that one slow
+ * frame does not cost the next one. crx_sync_release() then returns the waiting frame.
+ *
  * No camera calls in here.
  */
 
 #include <stdint.h>
 
 #define CRX_SYNC_MARK   0x5AC35AC3
-#define CRX_SYNC_MAX    3
+#define CRX_SYNC_MAX    4
 
 struct crx_sync
 {
-    int n;                                  /* buffers: 2 or 3 */
+    int n;                                  /* buffers: 2 to 4 */
     volatile uint32_t *mark[CRX_SYNC_MAX];  /* a word that every frame overwrites */
     int armed[CRX_SYNC_MAX];
     int target;                             /* the last choice */
@@ -35,6 +38,9 @@ struct crx_sync
     volatile int torn;                      /* ... and the DMA got there too early */
     volatile uint32_t seq;                  /* RAW frames since the start */
     volatile uint32_t busy_seq;             /* seq of the frame in work */
+    volatile int waiting;                   /* complete, the next one to work on, -1 = none */
+    uint32_t waiting_seq;
+    int waited;                             /* frames saved that way */
     int now, next;                          /* the address was used for the next frame / one later */
     int dropped;                            /* complete, but the previous one was in work */
     int missed;                             /* no buffer was written */
@@ -45,7 +51,8 @@ static inline void crx_sync_init(struct crx_sync *s, int n, int target)
 {
     s->n = n;
     s->target = target;
-    s->busy = -1;
+    s->busy = s->waiting = -1;
+    s->waited = 0;
     s->torn = 0;
     s->seq = s->busy_seq = 0;
     s->now = s->next = s->dropped = s->missed = 0;
@@ -83,6 +90,13 @@ static inline int crx_sync_frame_done(struct crx_sync *s, int accept)
         s->busy_seq = s->seq;
         s->busy = done;
     }
+    else if (done >= 0 && accept && s->waiting < 0 && s->n > 3)
+    {
+        s->waiting_seq = s->seq;
+        s->waiting = done;
+        s->waited++;
+        done = -1;
+    }
     else
     {
         if (done >= 0 && accept) s->dropped++;
@@ -92,7 +106,7 @@ static inline int crx_sync_frame_done(struct crx_sync *s, int accept)
     int target = -1;
     for (int i = 0; i < s->n; i++)
     {
-        if (i != last && (target < 0 || target == s->busy)) target = i;
+        if (i != last && i != s->waiting && (target < 0 || target == s->busy)) target = i;
     }
     if (target == s->busy && done_now)
     {
@@ -102,6 +116,16 @@ static inline int crx_sync_frame_done(struct crx_sync *s, int accept)
     s->armed[target] = 1;
     *s->mark[target] = CRX_SYNC_MARK;
     return done;
+}
+
+/* The buffer in work is free again. Interrupts off. Returns the frame that waited, now in work, or -1. */
+static inline int crx_sync_release(struct crx_sync *s)
+{
+    s->busy = s->waiting;
+    s->busy_seq = s->waiting_seq;
+    s->waiting = -1;
+    s->torn = 0;
+    return s->busy;
 }
 
 #endif /* _crx_sync_h_ */
