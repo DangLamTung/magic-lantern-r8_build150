@@ -235,4 +235,7 @@ void audio_finish(FILE **pf);
 void gyro_clip_start(void);
 void gyro_clip_finish(void);
 
+/* from the ogate module, if loaded */
+extern WEAK_FUNC(ret_0) int ogate_is_active(void);
+
 #endif

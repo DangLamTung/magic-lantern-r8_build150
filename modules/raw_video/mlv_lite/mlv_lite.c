@@ -846,7 +846,7 @@ void update_resolution_params()
         {
             res_x = F4K_WIDTH;
             res_y = F4K_HEIGHT;
-            crx_size_fits = BPP == 12 && f4k_ready();
+            crx_size_fits = BPP == 12 && !ogate_is_active() && f4k_ready();
         }
         else crx_size_fits = crx_size_fit(crx_size_index, max_res_x, max_res_y, squeeze_factor, &res_x, &res_y);
     }
@@ -1209,7 +1209,11 @@ static int calc_crop_factor()
 /* Does the selected CRX size fit in the current readout? Unknown outside LiveView. */
 static MENU_UPDATE_FUNC(crx_size_check)
 {
-    if (FULL_4K && (BPP != 12 || !f4k_patched()))
+    if (FULL_4K && ogate_is_active())
+    {
+        MENU_SET_WARNING(MENU_WARN_NOT_WORKING, "4K full width: turn Open Gate off, or pick 6016x4000 Open Gate.");
+    }
+    else if (FULL_4K && (BPP != 12 || !f4k_patched()))
     {
         MENU_SET_WARNING(MENU_WARN_NOT_WORKING, "%s", BPP != 12 ? "4K full width needs a 12-bit format." : f4k_why());
     }
@@ -1228,8 +1232,7 @@ static MENU_UPDATE_FUNC(crx_size_check)
     }
 }
 
-/* from the ogate module, if it is loaded: Open Gate is on, or about to be; the 3:2 sensor readout is set up */
-extern WEAK_FUNC(ret_0) int ogate_is_active(void);
+/* from the ogate module, if it is loaded: the 3:2 sensor readout is set up */
 extern WEAK_FUNC(ret_0) int ogate_raw_ready(void);
 
 /* for gyroprb and ogate: they stay away while RAW video is on */
@@ -1238,11 +1241,19 @@ int raw_video_is_on(void)
     return raw_video_enabled;
 }
 
+/* Called by ogate at a safe point (LiveView off) before pre-reserving MMU pages,
+ * so a prior 4K full-width session does not leave f4k patches/MMU pages behind. */
+int raw_f4k_unpatch(void)
+{
+    if (!raw_video_enabled && RAW_IS_IDLE && f4k_patched())
+        f4k_unpatch();
+    return 0;
+}
+
 /* Why RAW video can't be on now, or NULL. */
 static const char *raw_not_now(void)
 {
     if (video_mode_fps > 30) return "RAW video needs 24/25/30p, not 50p/60p.";
-    if (ogate_is_active() && FULL_4K) return "4K full width: turn Open Gate off first.";
     if (ogate_is_active() && !ogate_raw_ready()) return "RAW video: needs Open Gate 24-30p, or Open Gate off.";
     return NULL;
 }
@@ -2612,6 +2623,7 @@ void f4k_prepare()
 {
     static int tried = 0;
     if (!FULL_4K || !RAW_IS_IDLE || RECORDING || gui_menu_shown() || gui_state != GUISTATE_IDLE) return;
+    if (ogate_is_active()) return;
     if (!f4k_right_mode()) return;
     if (!f4k_patched())
     {
@@ -4221,6 +4233,8 @@ void raw_video_rec_task(uint32_t card_index)
         /* 50p/60p: Canon's image schedule asserts as soon as the raw path is live
          * (CRASH01.LOG, SensorDriverState.c:2841 ImgSche, row 6). */
         const char *why_not = raw_not_now();
+        if (!why_not && FULL_4K && ogate_is_active())
+            why_not = "4K full width: turn Open Gate off, or pick 6016x4000 Open Gate.";
         if (why_not)
         {
             DBG_REASON(why_not);

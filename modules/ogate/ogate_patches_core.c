@@ -1077,9 +1077,6 @@ int ogate_layout_id(void) {
   return og_hfr_10bit ? 4 : 3;
 }
 
-/* from mlv_lite, if that module is loaded */
-extern WEAK_FUNC(ret_0) int raw_video_is_on(void);
-
 /* ROM pages and encoder tables must not change under a running recording.
  * Call before touching any preset flag. */
 int ogate_refuse_recording(const char *what) {

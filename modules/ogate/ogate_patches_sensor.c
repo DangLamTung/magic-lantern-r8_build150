@@ -108,7 +108,7 @@ int ogate_safe_point(void) {
   /* Never apply 62 ROM/RAM patches + SGI CPU1 stops while Movie LiveView is
    * actively streaming (starves Prima::SensorDriverState INT-10h, miss=52).
    * Safe in Photo mode, PLAY mode, or Canon MENU (lv==0). */
-  return !RECORDING && !(is_movie_mode() && lv);
+  return !RECORDING && !raw_video_is_on() && !(is_movie_mode() && lv);
 }
 
 /* Only while Canon still uses the tables we wrote to: after they moved, the
