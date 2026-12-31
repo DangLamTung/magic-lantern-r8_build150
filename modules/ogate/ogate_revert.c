@@ -527,6 +527,15 @@ int ogate_anything_applied(void) {
          og_hfr_flag_applied;
 }
 
+/* For mlv_lite: the 3:2 readout (6192x4120) at 24-30p is set up and stays, so
+ * RAW video may start. */
+int ogate_raw_ready(void) {
+  return og_applied_th > 2160 && og_imgh_applied &&
+         (og_slot_applied || og_sblob_applied) &&
+         !og_allow_hfr && !og_apply_pending && !og_slot_pending &&
+         !og_sblob_pending && !og_defer_revert && !og_mode_changed;
+}
+
 /* For mlv_lite: RAW video and Open Gate use the same sensor path. */
 int ogate_is_active(void) {
   return ogate_anything_applied() || og_apply_pending || og_slot_pending ||
@@ -988,9 +997,6 @@ static int ogate_pre_reserve_mmu(int want_og, int want_sblob) {
   return rc_res;
 }
 
-/* from mlv_lite, if that module is loaded */
-extern WEAK_FUNC(ret_0) int raw_video_is_on(void);
-
 /* 1-click enable: applies the verified Open Gate / Video Aspect groups,
  * then logs full verification to ML/LOGS/OGATE.LOG. */
 void ogate_enable_all(void *priv, int delta) {
@@ -1014,18 +1020,30 @@ void ogate_enable_all(void *priv, int delta) {
     NotifyBox(4000, "OG: turn Native Aspect (XPan) OFF first");
     return;
   }
-  /* Mutual exclusion with MLV RAW video (raw_lv_request holds LiveView RAW
-   * DMA
-   * + RAM). */
+  /* RAW video was refused above; its stream may still be stopping, or belong
+   * to another feature. RAW video can be turned on after Open Gate. */
   {
     extern int raw_lv_is_enabled(void);
-    /* the stream is off outside LiveView, but comes back with it */
-    if (raw_lv_is_enabled() || raw_video_is_on()) {
+    if (raw_lv_is_enabled()) {
       og_apply_pending = 0;
-      ogate_log("enable-all: refused - RAW video (mlv_lite) is active\n");
+      ogate_log("enable-all: refused - RAW stream is active\n");
       NotifyBox(4000, "OG: turn RAW video OFF first");
       return;
     }
+  }
+  /* Open Gate 3:2 (4120 rows) stalls Canon's ISP/RawPro (miss=0x52 ->
+   * LiveViewCore::LvJob.c:387) in Movie Av (mode=2) / Auto modes.
+   * Require Movie M (3) or Tv (1) when enabling in Movie mode. */
+  if (og_th > 2160 && is_movie_mode() &&
+      shooting_mode != SHOOTMODE_M && shooting_mode != SHOOTMODE_TV) {
+    char b[112];
+    og_apply_pending = 0;
+    snprintf(b, sizeof(b),
+             "enable-all: refused - shooting_mode=%d (Open Gate needs Movie M or Tv)\n",
+             shooting_mode);
+    ogate_log(b);
+    NotifyBox(5000, "OG: switch Movie mode to M or Tv\n(Av/Auto is not supported)");
+    return;
   }
   /* Open Gate 4120-row sensor patch requires full 4K readout, not Standby:
    * Low res. (row=16 slot=9). Best-effort: try turning 0x800000D8 OFF via
@@ -1070,6 +1088,7 @@ void ogate_enable_all(void *priv, int delta) {
   }
   og_apply_pending = 0;
   ogate_log("enable-all: start\n");
+  raw_f4k_unpatch();
   if (ogate_pre_reserve_mmu(og_th > 2160, ogate_want_sblob()) != 0) {
     ogate_log("enable-all: refused - MMU pages/heap exhausted\n");
     NotifyBox(8000, "Open Gate: not enough memory\nFree %d KB, needs about 900 KB\n"

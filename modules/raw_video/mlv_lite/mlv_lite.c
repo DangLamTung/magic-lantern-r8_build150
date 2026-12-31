@@ -179,6 +179,7 @@ static CONFIG_INT("raw.aspect.ratio", aspect_ratio_index, 10);
 /* CRX: one of the fixed sizes in crx_size.h, instead of the settings above */
 CONFIG_INT("raw.crx_size", crx_size_index, CRX_SIZE_4K_FULL);
 #define FULL_4K (OUTPUT_CRX && crx_size_index == CRX_SIZE_4K_FULL)      /* selected; see full_4k */
+#define OPEN_GATE_6K (OUTPUT_CRX && crx_size_index == CRX_SIZE_OPEN_GATE)
 
 static CONFIG_INT("raw.write.speed", measured_write_speed, 0);
 static int measured_write_speeds[CARD_COUNT] = {0};
@@ -845,7 +846,7 @@ void update_resolution_params()
         {
             res_x = F4K_WIDTH;
             res_y = F4K_HEIGHT;
-            crx_size_fits = BPP == 12 && f4k_ready();
+            crx_size_fits = BPP == 12 && !ogate_is_active() && f4k_ready();
         }
         else crx_size_fits = crx_size_fit(crx_size_index, max_res_x, max_res_y, squeeze_factor, &res_x, &res_y);
     }
@@ -1208,13 +1209,21 @@ static int calc_crop_factor()
 /* Does the selected CRX size fit in the current readout? Unknown outside LiveView. */
 static MENU_UPDATE_FUNC(crx_size_check)
 {
-    if (FULL_4K && (BPP != 12 || !f4k_patched()))
+    if (FULL_4K && ogate_is_active())
+    {
+        MENU_SET_WARNING(MENU_WARN_NOT_WORKING, "4K full width: turn Open Gate off, or pick 6016x4000 Open Gate.");
+    }
+    else if (FULL_4K && (BPP != 12 || !f4k_patched()))
     {
         MENU_SET_WARNING(MENU_WARN_NOT_WORKING, "%s", BPP != 12 ? "4K full width needs a 12-bit format." : f4k_why());
     }
     else if (FULL_4K && raw_video_enabled && lv && !crx_size_fits)
     {
         MENU_SET_WARNING(MENU_WARN_NOT_WORKING, "%s", f4k_why());
+    }
+    else if (OPEN_GATE_6K && raw_video_enabled && lv && max_res_x > 0 && !crx_size_fits)
+    {
+        MENU_SET_WARNING(MENU_WARN_NOT_WORKING, "RAW video off, Open Gate 24-30p on, then RAW video on.");
     }
     else if (OUTPUT_CRX && raw_video_enabled && lv && max_res_x > 0 && !crx_size_fits)
     {
@@ -1223,8 +1232,8 @@ static MENU_UPDATE_FUNC(crx_size_check)
     }
 }
 
-/* from the ogate module, if it is loaded: Open Gate is on, or about to be */
-extern WEAK_FUNC(ret_0) int ogate_is_active(void);
+/* from the ogate module, if it is loaded: the 3:2 sensor readout is set up */
+extern WEAK_FUNC(ret_0) int ogate_raw_ready(void);
 
 /* for gyroprb and ogate: they stay away while RAW video is on */
 int raw_video_is_on(void)
@@ -1232,11 +1241,20 @@ int raw_video_is_on(void)
     return raw_video_enabled;
 }
 
+/* Called by ogate at a safe point (LiveView off) before pre-reserving MMU pages,
+ * so a prior 4K full-width session does not leave f4k patches/MMU pages behind. */
+int raw_f4k_unpatch(void)
+{
+    if (!raw_video_enabled && RAW_IS_IDLE && f4k_patched())
+        f4k_unpatch();
+    return 0;
+}
+
 /* Why RAW video can't be on now, or NULL. */
 static const char *raw_not_now(void)
 {
     if (video_mode_fps > 30) return "RAW video needs 24/25/30p, not 50p/60p.";
-    if (ogate_is_active()) return "RAW video: turn Open Gate off first.";
+    if (ogate_is_active() && !ogate_raw_ready()) return "RAW video: needs Open Gate 24-30p, or Open Gate off.";
     return NULL;
 }
 
@@ -1783,7 +1801,7 @@ void add_slots(intptr_t ptr, int size, int dram_ch, int max_frame_size)
     }
 }
 
-/* FULL_4K: take the buffers, and the memory for the .CRM header, from the start of the blocks */
+/* Take the buffers of FULL_4K, and the memory for the .CRM header, from the start of the blocks */
 REQUIRES(settings_sem)
 void full_4k_alloc(struct memSuite * mem_suite)
 {
@@ -1792,11 +1810,12 @@ void full_4k_alloc(struct memSuite * mem_suite)
     {
         intptr_t block = (intptr_t) GetMemoryAddressOfMemoryChunk(chunk);
         int size = GetSizeOfMemoryChunk(chunk);
+        if ((void *) block == fullsize_buffers[0]) continue;
         intptr_t ptr = (block + 63) & ~63;
         intptr_t end = block + size;
         full_4k_largest = MAX(full_4k_largest, size);
 
-        while (full_4k_buffers < F4K_MAX_BUFFERS && ptr + F4K_BUFFER <= end && f4k_usable((void *) ptr))
+        while (full_4k && full_4k_buffers < F4K_MAX_BUFFERS && ptr + F4K_BUFFER <= end && f4k_usable((void *) ptr))
         {
             full_4k_buffer[full_4k_buffers++] = (void *) ptr;
             ptr += F4K_BUFFER;
@@ -1843,7 +1862,7 @@ int add_mem_suite(struct memSuite * mem_suite, int chunk_index, int max_frame_si
                 size -= fullres_buf_size;
                 printf("%x: %s after full-res buffer.\n", ptr, format_memory_size(size));
             }
-            else if (full_4k)
+            else
             {
                 int used = full_4k_used_size((void*)ptr);
                 ptr += used;
@@ -1984,11 +2003,12 @@ int setup_buffers()
      * todo: double-check (for now, allocate a bit more, just in case)
      */
     int fullres_buf_size = raw_info.width * (raw_info.height + 2) * BPP/8;
+    int picture_size = (fullres_buf_size + 63) & ~63;
 
     if (OUTPUT_CRM)
     {
         /* the memory for the .CRM header is at the end of the full-size buffer */
-        fullres_buf_size = ((fullres_buf_size + 63) & ~63) + 64 + CRM_REC_MEM;
+        fullres_buf_size = picture_size + 64 + CRM_REC_MEM;
     }
 
     if (full_4k)
@@ -2056,6 +2076,19 @@ int setup_buffers()
         printf("Trying double buffering (SRM)...\n");
         fullsize_buffers[0] = alloc_fullsize_buffer(srm_mem_suite, fullres_buf_size);
     }
+    int buf_size = fullres_buf_size;
+    if (!fullsize_buffers[0] && OUTPUT_CRM)
+    {
+        /* Open Gate: 37 MB, and the largest block has 37 to 45. The .CRM header goes to another block. */
+        buf_size = picture_size;
+        fullsize_buffers[0] = alloc_fullsize_buffer(shoot_mem_suite, buf_size);
+        if (!fullsize_buffers[0]) fullsize_buffers[0] = alloc_fullsize_buffer(srm_mem_suite, buf_size);
+        if (fullsize_buffers[0])
+        {
+            full_4k_alloc(shoot_mem_suite);
+            full_4k_alloc(srm_mem_suite);
+        }
+    }
     if (!fullsize_buffers[0])
     {
         /* still unsuccessful? */
@@ -2074,7 +2107,7 @@ int setup_buffers()
         return 0;
     }
 
-    if (OUTPUT_CRM && fullsize_buffers[0] != fullsize_buffers[1])
+    if (OUTPUT_CRM && buf_size == fullres_buf_size && fullsize_buffers[0] != fullsize_buffers[1])
     {
         uint32_t end = (uint32_t) fullsize_buffers[0] + fullres_buf_size;
         crm_mem = UNCACHEABLE((end - CRM_REC_MEM) & ~63);
@@ -2082,9 +2115,9 @@ int setup_buffers()
 
     /* allocate frame slots from the two memory suites */
     int chunk_index = 0;
-    chunk_index = add_mem_suite(shoot_mem_suite, chunk_index, max_frame_size, fullres_buf_size);
+    chunk_index = add_mem_suite(shoot_mem_suite, chunk_index, max_frame_size, buf_size);
     printf("%d slots from shoot_malloc.\n", valid_slot_count);
-    chunk_index = add_mem_suite(srm_mem_suite, chunk_index, max_frame_size, fullres_buf_size);
+    chunk_index = add_mem_suite(srm_mem_suite, chunk_index, max_frame_size, buf_size);
     add_dram3_slots(max_frame_size);
 
     if (0)
@@ -2590,6 +2623,7 @@ void f4k_prepare()
 {
     static int tried = 0;
     if (!FULL_4K || !RAW_IS_IDLE || RECORDING || gui_menu_shown() || gui_state != GUISTATE_IDLE) return;
+    if (ogate_is_active()) return;
     if (!f4k_right_mode()) return;
     if (!f4k_patched())
     {
@@ -4199,6 +4233,8 @@ void raw_video_rec_task(uint32_t card_index)
         /* 50p/60p: Canon's image schedule asserts as soon as the raw path is live
          * (CRASH01.LOG, SensorDriverState.c:2841 ImgSche, row 6). */
         const char *why_not = raw_not_now();
+        if (!why_not && FULL_4K && ogate_is_active())
+            why_not = "4K full width: turn Open Gate off, or pick 6016x4000 Open Gate.";
         if (why_not)
         {
             DBG_REASON(why_not);
@@ -5161,7 +5197,8 @@ static struct menu_entry raw_format_menu[] =
                  "CinemaScope, short bursts. Canon 4K, Standby low res OFF.\n"
                  "Same view as Canon 4K, needs a 12-bit format. Canon 4K, no crop.\n"
                  "3:2 from the middle of the sensor. Canon 4K, Standby low res OFF.\n"
-                 "4K UHD from the middle of the sensor, 1.6x crop. Canon 4K.\n",
+                 "4K UHD from the middle of the sensor, 1.6x crop. Canon 4K.\n"
+                 "Whole 3:2 sensor. Open Gate 24-30p on first, then RAW video.\n",
     },
     {
         .name = "Max area",

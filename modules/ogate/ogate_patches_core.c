@@ -1081,11 +1081,15 @@ int ogate_layout_id(void) {
  * Call before touching any preset flag. */
 int ogate_refuse_recording(const char *what) {
   char b[64];
-  if (!RECORDING)
+  /* The RAW stream must not run while the sensor readout changes. */
+  int raw = !RECORDING && raw_video_is_on();
+  if (!RECORDING && !raw)
     return 0;
-  snprintf(b, sizeof(b), "%s: refused while RECORDING\n", what);
+  snprintf(b, sizeof(b), "%s: refused while %s\n", what,
+           raw ? "RAW video is on" : "RECORDING");
   ogate_log(b);
-  NotifyBox(3000, "OG: Stop recording first");
+  NotifyBox(4000, raw ? "OG: turn RAW video OFF first"
+                      : "OG: Stop recording first");
   return 1;
 }
 

@@ -224,6 +224,9 @@ void ogate_run_boot_hooks(void);
 
 #endif
 int ogate_safe_point(void);
+/* from mlv_lite, if that module is loaded */
+extern WEAK_FUNC(ret_0) int raw_video_is_on(void);
+extern WEAK_FUNC(ret_0) int raw_f4k_unpatch(void);
 void ogate_scaler_apply(void *priv, int delta);
 void ogate_scaler_upgrade_inh(void);
 void ogate_sensor_blob_apply(void *priv, int delta);
