@@ -375,6 +375,7 @@ The modules of the [feature matrix](#feature-matrix) are described in their own 
 | `fshook` | `Debug` | Read-only post-develop stage-table / RAM probe → `ML/LOGS/FSHOOK.LOG` | 🧪 probe |
 | `eislog` | `Debug` | Logs Canon's EIS timers; do not load with `gyroprb` | 🧪 probe |
 | `batt_v` | `Overlay` | Battery percentage on the LiveView screen | ✅ |
+| `crmplay` | `Playback` | Thumbnails and playback of `.CRM` clips in the camera, no sound: [docs/CRM_PLAYBACK.md](docs/CRM_PLAYBACK.md) | 🧪 experimental |
 | `audiose` | `Audio` | Custom on-card WAV for startup / shutter / half-shutter (`ML/SOUNDS/*.WAV`) | 🟡 optional |
 | `ogprobe` | `Debug` | CRX/algsmgr probes, state dumps, CLog tone-table scan | 🧪 developer |
 | `mvtest`, `mmutest`, `bench` | — | Emulator, MMU and speed tests | 🧪 dev |
@@ -396,7 +397,7 @@ export PATH="/path/to/arm-gnu-toolchain-13.3.../bin:$PATH"
 make -C platform/R8.150 CROSS_COMPILE=arm-none-eabi- build/autoexec.bin build/R8_150.sym
 
 # modules (each links against R8_150.sym; build the ones you need)
-for m in fsgui looks fspost dev_tools/fshook lvlut ogate ogqpmax xpan_mmu dev_tools/ogprobe audiose gyro_probe batt_v raw_video/mlv_lite; do
+for m in fsgui looks fspost dev_tools/fshook lvlut ogate ogqpmax xpan_mmu dev_tools/ogprobe audiose gyro_probe batt_v crmplay raw_video/mlv_lite; do
   make -C modules/$m CROSS_COMPILE=arm-none-eabi- || break
 done
 

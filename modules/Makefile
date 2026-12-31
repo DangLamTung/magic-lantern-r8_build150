@@ -62,6 +62,7 @@ ML_MODULES = \
     audiose \
     xpan_mmu \
     batt_v \
+    crmplay \
     ogate \
     ogqpmax \
     gyro_probe
