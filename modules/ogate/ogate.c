@@ -113,7 +113,7 @@ void ogate_log_flush(int allow_rec) {
   FILE *f;
   (void)allow_rec;
   /* Never perform SD card FIO while recording. */
-  if (!og_log_dirty || RECORDING)
+  if (!og_log_dirty || RECORDING || raw_video_is_on())
     return;
   if (!og_log_rotated) {
     uint32_t sz = 0;
@@ -137,7 +137,7 @@ void ogate_log_flush(int allow_rec) {
 
 void ogate_log(const char *s) {
   ogate_log_ram(s);
-  if (!RECORDING)
+  if (!RECORDING && !raw_video_is_on())
     ogate_log_flush(0);
 }
 
@@ -196,7 +196,9 @@ static unsigned int ogate_repatch_cbr(unsigned int ctx) {
   }
   if (og_armed_valid && is_movie_mode() &&
       (video_mode_crop != 0 || video_mode_resolution != 0 ||
-       video_mode_fps > (og_allow_hfr ? 60 : 30))) {
+       video_mode_fps > (og_allow_hfr ? 60 : 30) ||
+       ((og_applied_th > 2160 || og_raw_only) &&
+        shooting_mode != SHOOTMODE_M && shooting_mode != SHOOTMODE_TV))) {
     og_mode_changed = 1;
   }
   /* The mode changed but LiveView kept running (Q menu): the patches stay until
@@ -212,9 +214,14 @@ static unsigned int ogate_repatch_cbr(unsigned int ctx) {
     }
   }
   if (og_mode_changed && ogate_safe_point()) {
+    char b[96];
     og_mode_changed = 0;
     og_armed_valid = 0;
-    ogate_log("auto-revert: video mode changed\n");
+    snprintf(b, sizeof(b),
+             "auto-revert: mode changed (sm=%d res=%d fps=%d crop=%d)\n",
+             shooting_mode, video_mode_resolution, video_mode_fps,
+             video_mode_crop);
+    ogate_log(b);
     ogate_revert_impl(0);
     NotifyBox(4000, "OG auto-reverted: mode changed");
     return 0;
@@ -329,11 +336,12 @@ static unsigned int ogate_repatch_cbr(unsigned int ctx) {
       ogate_log_flush(0);
     }
   }
-  if (og_rec_log_pending && !RECORDING) {
+  if (og_rec_log_pending && !RECORDING && !raw_video_is_on()) {
     og_rec_log_pending = 0;
     ogate_log_rec_tick(0);
   }
-  ogate_live_repatch();
+  if (!raw_video_is_on())
+    ogate_live_repatch();
   return 0;
 }
 
@@ -360,7 +368,7 @@ static unsigned int ogate_keypress_cbr(unsigned int ctx) {
 #endif
   }
 
-  if (ev && ev->param == OG_BGMT_REC) {
+  if (ev && ev->param == OG_BGMT_REC && !raw_video_is_on()) {
     ogate_live_repatch();
     if (og_encpool_applied)
       og_rec_log_pending = 1;

@@ -382,6 +382,9 @@ void ogate_verify(void *priv, int delta) {
                  (reg01 == 3u && sz01 == OG_MNAV_E01_SZ_NEW && cnt01 == 3u &&
                   reg12 == 4u && sz12 == OG_MNAV_E12_SZ_NEW && cnt12 == 3u)
                      ? "PATCHED(r3:15Mx3+r4:23.6Mx3)"
+                 : (reg01 == 4u && sz01 == OG_MNAV_E01_SZ_OLD && cnt01 == 2u &&
+                    sz12 == OG_MNAV_E12_SZ_NEW)
+                     ? "PATCHED(raw-only: 12.75Mx2+23.6Mx2)"
                  : (sz01 == OG_MNAV_E01_SZ_NEW && sz12 == OG_MNAV_E12_SZ_NEW)
                      ? "PATCHED(15Mx2+23.6Mx2)"
                      : "stock");
@@ -481,6 +484,10 @@ static void ogate_restore_mnav_ram(void) {
                               OG_MNAV_E12_OFS_OLD);
         ogate_restore_ram_u32(e12 + 8u, OG_MNAV_E12_SZ_NEW, OG_MNAV_E12_SZ_OLD);
         ogate_restore_ram_u32(e12 + 12u, OG_MNAV_E12_R4_CNT, 2u);
+      } else if (og_mnav_kind[s] == 5u) {
+        ogate_restore_ram_u32(e01 + 12u, 2u, OG_MNAV_E01_CNT_OLD);
+        ogate_restore_ram_u32(e12 + 4u, 0x01980000u, OG_MNAV_E12_OFS_OLD);
+        ogate_restore_ram_u32(e12 + 8u, OG_MNAV_E12_SZ_NEW, OG_MNAV_E12_SZ_OLD);
       } else if (og_mnav_kind[s] == 1u) {
         ogate_restore_ram_u32(e01 + 8u, OG_MNAV_E01_SZ_NEW, OG_MNAV_E01_SZ_OLD);
         ogate_restore_ram_u32(e01 + 12u, OG_MNAV_E01_CNT_NEW,
@@ -527,12 +534,15 @@ int ogate_anything_applied(void) {
          og_hfr_flag_applied;
 }
 
-/* For mlv_lite: the 3:2 readout (6192x4120) at 24-30p is set up and stays, so
- * RAW video may start. */
+/* For mlv_lite: the 3:2 readout (6192x4120) is set up and stays, so
+ * RAW video may start. Returns 1 for 24-30p Open Gate, 2 for 50/60p. */
 int ogate_raw_ready(void) {
-  return og_applied_th > 2160 && (og_slot_applied || og_sblob_applied) &&
-         !og_allow_hfr && !og_apply_pending && !og_slot_pending &&
-         !og_sblob_pending && !og_defer_revert && !og_mode_changed;
+  if (!((og_applied_th > 2160 || og_raw_only) && og_imgh_applied &&
+        (og_slot_applied || og_sblob_applied) &&
+        !og_apply_pending && !og_slot_pending &&
+        !og_sblob_pending && !og_defer_revert && !og_mode_changed))
+    return 0;
+  return og_allow_hfr ? 2 : 1;
 }
 
 /* For mlv_lite: RAW video and Open Gate use the same sensor path. */
@@ -565,6 +575,7 @@ void ogate_revert_impl(int force_ram) {
   og_mode_changed = 0;
   og_allow_hfr = 0;
   og_hfr_10bit = 0;
+  og_raw_only = 0;
   og_force_sblob = 0;
 
   og_next_th = 0;
@@ -892,12 +903,13 @@ void ogate_revert_impl(int force_ram) {
 
 /* What to switch on when the deferred revert is done; 0 = nothing. */
 int og_next_th;
-static int og_next_hfr, og_next_hfr10, og_next_sblob;
+static int og_next_hfr, og_next_hfr10, og_next_sblob, og_next_raw_only;
 
-void ogate_apply_after_revert(int th, int hfr, int hfr10, int sblob) {
+void ogate_apply_after_revert(int th, int hfr, int hfr10, int sblob, int raw_only) {
   og_next_hfr = hfr;
   og_next_hfr10 = hfr10;
   og_next_sblob = sblob;
+  og_next_raw_only = raw_only;
   og_next_th = th;
   ogate_log("revert: the new preset follows after it\n");
 }
@@ -914,6 +926,7 @@ void ogate_run_deferred_revert(void) {
   og_allow_hfr = og_next_hfr;
   og_hfr_10bit = og_next_hfr10;
   og_force_sblob = og_next_sblob;
+  og_raw_only = og_next_raw_only;
   ogate_enable_all(0, 0);
 }
 
@@ -1030,6 +1043,20 @@ void ogate_enable_all(void *priv, int delta) {
       return;
     }
   }
+  /* Open Gate 3:2 (4120 rows) stalls Canon's ISP/RawPro (miss=0x52 ->
+   * LiveViewCore::LvJob.c:387) in Movie Av (mode=2) / Auto modes.
+   * Require Movie M (3) or Tv (1) when enabling in Movie mode. */
+  if ((og_th > 2160 || og_raw_only) && is_movie_mode() &&
+      shooting_mode != SHOOTMODE_M && shooting_mode != SHOOTMODE_TV) {
+    char b[112];
+    og_apply_pending = 0;
+    snprintf(b, sizeof(b),
+             "enable-all: refused - shooting_mode=%d (Open Gate needs Movie M or Tv)\n",
+             shooting_mode);
+    ogate_log(b);
+    NotifyBox(5000, "OG: switch Movie mode to M or Tv\n(Av/Auto is not supported)");
+    return;
+  }
   /* Open Gate 4120-row sensor patch requires full 4K readout, not Standby:
    * Low res. (row=16 slot=9). Best-effort: try turning 0x800000D8 OFF via
    * prop_write_int() when property writes are enabled, wait up to 400 ms
@@ -1055,13 +1082,19 @@ void ogate_enable_all(void *priv, int delta) {
   if ((og_encsz_applied || og_orcactrl_applied || og_scaler_applied ||
        og_tbl_applied || og_devpath_applied || og_postdev_applied ||
        og_encpool_applied) &&
-      og_applied_th != 0 && og_applied_th != og_th) {
+      ((og_applied_th != 0 && og_applied_th != og_th) ||
+       (og_applied_layout != 0 && og_applied_layout != ogate_layout_id()))) {
     int hfr = og_allow_hfr, hfr10 = og_hfr_10bit, sblob = og_force_sblob;
+    int raw_only = og_raw_only;
     ogate_revert(0, 0);
     if (og_defer_revert) {
-      ogate_apply_after_revert(og_th, hfr, hfr10, sblob);
+      ogate_apply_after_revert(og_th, hfr, hfr10, sblob, raw_only);
       return;
     }
+    og_allow_hfr = hfr;
+    og_hfr_10bit = hfr10;
+    og_force_sblob = sblob;
+    og_raw_only = raw_only;
   }
   if (!ogate_safe_point()) {
     og_apply_pending = 1;
@@ -1073,6 +1106,35 @@ void ogate_enable_all(void *priv, int delta) {
   }
   og_apply_pending = 0;
   ogate_log("enable-all: start\n");
+  raw_f4k_unpatch();
+  if (og_raw_only) {
+    if (ogate_pre_reserve_mmu(1, 0) != 0) {
+      ogate_log("enable-all: refused - MMU pages/heap exhausted\n");
+      NotifyBox(8000, "Open Gate: not enough memory\nFree %d KB, needs about 900 KB\n"
+                "Switch gyroprb or others off, restart",
+                GetFreeMemForAllocateMemory() / 1024);
+      return;
+    }
+    if (!og_scaler_applied)
+      ogate_scaler_apply(0, 0);
+    if (!og_scaler_applied) {
+      ogate_enable_abort("scaler");
+      return;
+    }
+    if (!og_slot_applied)
+      ogate_slot0_apply(0, 0);
+    if (!ogate_sensor_check())
+      return;
+    og_applied_th = og_th;
+    og_applied_layout = ogate_layout_id();
+    ogate_arm_mode_snapshot();
+    ogate_verify(0, 0);
+    if (og_slot_applied && og_imgh_applied && og_scaler_applied)
+      NotifyBox(4000, "OG 50p RAW-only ON: 6192x4120");
+    else if (!og_slot_pending)
+      NotifyBox(3500, "OG RAW-only partial - check OGATE.LOG");
+    return;
+  }
   if (ogate_pre_reserve_mmu(og_th > 2160, ogate_want_sblob()) != 0) {
     ogate_log("enable-all: refused - MMU pages/heap exhausted\n");
     NotifyBox(8000, "Open Gate: not enough memory\nFree %d KB, needs about 900 KB\n"

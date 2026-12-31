@@ -747,6 +747,8 @@ int crx_clip_start()
         return crx_refuse("restart the camera");
     if (movie_crm_stuck())
         return crx_refuse("encoder stuck, remove the battery");
+    if (full_4k && ogate_is_active())
+        return crx_refuse("4K full width: turn Open Gate off first");
     if (full_4k && !crx_size_fits)
         return crx_refuse(BPP != 12 ? "4K full width needs a 12-bit format" : f4k_why());
     if (!crx_size_fits)
@@ -770,7 +772,7 @@ int crx_clip_start()
     int period = crm_rec_period_us();       /* the exact one, set by crm_clip_init() */
     if ((OUTPUT_MOVIE_CRM
          ? craw_crx_start_movie(res_x, res_y, BPP, line_px, crm_bitrates[crm_bitrate_idx], (100000000 + period / 2) / period)
-         : craw_crx_start(res_x, res_y, BPP, line_px, OUTPUT_CRM)) != 0)
+         : craw_crx_start(res_x, res_y, BPP, line_px, OUTPUT_CRM, crm_quality)) != 0)
         return crx_refuse(craw_crx_error());
 
     uint64_t first = exmem_cpu_to_ibus(fullsize_buffers[1]);    /* the frame for the test */

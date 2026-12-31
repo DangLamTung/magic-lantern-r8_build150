@@ -70,7 +70,8 @@ static volatile int fsg_trash_down;
 static volatile int fsg_trash_task_active;
 static void *fsg_trash_stack;
 static volatile int fsg_shortcut_eat_up;
-volatile int   fsg_aspect_req;    /* 1..FSGUI_ASPECT_N = aspect idx+1 to save */
+volatile int   fsg_aspect_req;    /* 1..FSG_LV_ASPECT_N = aspect idx+1 to apply */
+volatile int   fsg_xpan_lv_req;   /* 1 = cycle xpan_mmu Native LV mode */
 volatile int   fsg_tool_req;      /* 1..3 = tool index+1 requested */
 volatile int   fsg_lens_req;      /* 1 = inject a fake RF lens for testing */
 
@@ -166,38 +167,130 @@ PROP_HANDLER(0x04010000)
         memcpy((void *)fsg_f0_name, (char *)buf + 6, 15);
 }
 
-/* ---------- screen 1: ASPECT RATIO picker ---------- */
+/* ---------- screen 1: NATIVE ASPECT RATIO picker ---------- */
+static const struct {
+    const char *label;
+    const char *detail;
+    int h;
+} fsg_xpan_items[FSG_LV_ASPECT_N] = {
+    { "16:9  Stock (OFF)", "6000x3368  Canon 16:9 slot", 3368 },
+    { "65:24 XPan",        "6000x2208  Hasselblad pano", 2208 },
+    { "2.39:1 Scope",      "6000x2512  Anamorphic wide", 2512 },
+    { "2.35:1 Cinema",     "6000x2560  Classic scope",   2560 },
+    { "2.00:1 Univisium",  "6000x3008  Modern cinema",   3008 },
+    { "1.85:1 Flat",       "6000x3248  Theatrical flat", 3248 },
+    { "3:1   Pano (6x17)", "6000x2000  Ultra wide pano", 2000 },
+};
+
 static void fsgui_draw_aspect(void)
 {
-    int n = FSGUI_ASPECT_N;
-    int y0 = 60;
+    int present = xpan_api_present();
+    int active = present ? xpan_api_mode() : -1;
+    int lv_m = present ? xpan_api_lv_mode() : 0;
+    int sel = fsg_aspect_sel;
+    if (sel < 0 || sel >= FSG_LV_ASPECT_N) sel = 0;
 
-    bmp_fill(COLOR_BLACK, 0, 0, 720, 480);
+    fsg_fill(0, 0, FSG_W, FSG_H, FSG_BG);
 
-    bmp_fill(COLOR_RED, 0, 0, 720, 34);
-    bmp_printf(FONT_LARGE, 16, 6, "ASPECT RATIO");
-
-    for (int i = 0; i < n; i++)
+    /* Header bar matching Film Shelf chrome */
+    fsg_fill(0, 0, FSG_W, 43, FSG_BG_DEEP);
+    fsg_fill(0, 43, FSG_W, 1, FSG_RED);
+    static const struct { int x0, x1; const char *lbl; int on; } tabs[4] = {
+        {  14, 116, "FILM",   0 },
+        { 122, 236, "ASPECT", 1 },
+        { 242, 330, "WB",     0 },
+        { 336, 438, "TOOLS",  0 },
+    };
+    for (int t = 0; t < 4; t++)
     {
-        int y = y0 + i * 46;
-        int sel = (i == fsg_aspect_sel);
-        uint32_t fg = sel ? COLOR_BLACK : COLOR_WHITE;
+        int bg = tabs[t].on ? FSG_RED : FSG_PANEL;
+        int fg = tabs[t].on ? FSG_WHITE : FSG_GREY;
+        fsg_fill(tabs[t].x0, 7, tabs[t].x1 - tabs[t].x0, 29, bg);
+        fsg_text(tabs[t].x0 + 18, 12, FSG_T_SMALL, fg, bg, "%s", tabs[t].lbl);
+    }
+    fsg_fill(612, 7, 94, 29, FSG_PANEL_HI);
+    fsg_text(632, 12, FSG_T_SMALL, FSG_WHITE, FSG_PANEL_HI, "CLOSE");
 
-        bmp_fill(sel ? COLOR_WHITE : 0x35353Cu, 20, y, 680, 40);
-        bmp_printf(FONT_MED, 32, y + 4, "%s%s", sel ? "> " : "  ",
-                   fsg_aspects[i].label);
-        bmp_printf(FONT_SMALL, 32, y + 22, "%s%s",
-                   fsg_aspects[i].detail,
-                   (fsg_aspect_saved == i) ? "   [SAVED]" : "");
-        (void)fg;
+    /* Left list: 7 native aspect presets */
+    for (int i = 0; i < FSG_LV_ASPECT_N; i++)
+    {
+        int y = 58 + i * 52;
+        int is_sel = (i == sel);
+        int is_act = (present && i == active);
+        int bg = is_sel ? FSG_PANEL_HI : FSG_PANEL;
+        int bd = is_sel ? FSG_AMBER : FSG_LINE_DIM;
+
+        fsg_fill(20, y, 376, 46, bd);
+        fsg_fill(22, y + 2, 372, 42, bg);
+        if (is_sel)
+            fsg_fill(22, y + 2, 4, 42, FSG_RED);
+        else if (is_act)
+            fsg_fill(22, y + 2, 4, 42, FSG_GREEN);
+
+        fsg_text(34, y + 6, FSG_T_MED, is_sel ? FSG_WHITE : FSG_GREY, bg,
+                 "%s", fsg_xpan_items[i].label);
+        fsg_text(34, y + 26, FSG_T_SMALL, is_act ? FSG_GREEN : FSG_GREY_DIM, bg,
+                 "%s", fsg_xpan_items[i].detail);
+        if (is_act)
+            fsg_text(336, y + 15, FSG_T_SMALL, FSG_GREEN, bg, "LIVE");
     }
 
-    bmp_printf(FONT_SMALL, 20, 400,
-               "Canon: Shooting > Cropping/aspect ratio");
-    bmp_printf(FONT_SMALL, 20, 420,
-               "XPan 2.71:1 = pick 16:9 + ROM ratio patch");
-    bmp_printf(FONT_SMALL, 20, 452,
-               "LEFT/RIGHT choose   SET save   Q screen   MENU exit");
+    /* Right panel: proportional sensor crop visualizer */
+    fsg_fill(416, 58, 284, 194, FSG_LINE_DIM);
+    fsg_fill(418, 60, 280, 190, FSG_PANEL_DARK);
+    {
+        int fw = 228, fh = 152; /* 3:2 full-frame sensor box */
+        int fx = 418 + (280 - fw) / 2;
+        int fy = 60 + 10;
+        int ch = (fh * fsg_xpan_items[sel].h) / 4000;
+        int cy = fy + (fh - ch) / 2;
+        int crop_col = (present && sel == active) ? FSG_GREEN_DARK : FSG_BG2;
+        int edge_col = (present && sel == active) ? FSG_GREEN : FSG_AMBER;
+
+        fsg_fill(fx, fy, fw, fh, FSG_LINE);
+        fsg_fill(fx + 1, fy + 1, fw - 2, fh - 2, FSG_BG_DEEP);
+        fsg_fill(fx + 1, cy, fw - 2, ch, crop_col);
+        fsg_fill(fx + 1, cy, fw - 2, 2, edge_col);
+        fsg_fill(fx + 1, cy + ch - 2, fw - 2, 2, edge_col);
+        fsg_text(fx + 52, cy + ch / 2 - 7, FSG_T_MED, edge_col, crop_col,
+                 "6000x%d", fsg_xpan_items[sel].h);
+    }
+    fsg_text(432, 226, FSG_T_SMALL, FSG_GREY, FSG_PANEL_DARK,
+             "%s", fsg_xpan_items[sel].label);
+
+    /* [LV NATIVE] button */
+    {
+        const char *lv_txt = (lv_m == 1) ? "LV NATIVE: MAIN ROWS"
+                           : (lv_m == 2) ? "LV NATIVE: ALT ROWS"
+                           :               "LV NATIVE: OFF";
+        int bg = (lv_m > 0 && present) ? FSG_GREEN_DARK : FSG_PANEL;
+        int bd = (lv_m > 0 && present) ? FSG_GREEN : FSG_LINE;
+        int fg = (lv_m > 0 && present) ? FSG_GREEN : FSG_GREY;
+        fsg_fill(416, 266, 284, 46, bd);
+        fsg_fill(418, 268, 280, 42, bg);
+        fsg_text(448, 281, FSG_T_MED, fg, bg, "%s", lv_txt);
+    }
+
+    /* [APPLY ASPECT] button */
+    fsg_fill(416, 324, 284, 46, FSG_RED_HI);
+    fsg_fill(418, 326, 280, 42, FSG_RED);
+    fsg_text(476, 339, FSG_T_MED, FSG_WHITE, FSG_RED,
+             (present && sel == active) ? "ACTIVE NOW" : "APPLY ASPECT");
+
+    /* Status / Canon hint */
+    fsg_text(418, 384, FSG_T_SMALL, FSG_GREY, FSG_BG,
+             present ? "Set Canon Cropping = 16:9" : "xpan_mmu.mo not loaded");
+    if (fsg_status[0])
+        fsg_text(418, 404, FSG_T_SMALL, FSG_AMBER, FSG_BG, "%s", fsg_status);
+    else if (present && active >= 0)
+        fsg_text(418, 404, FSG_T_SMALL, FSG_GREEN, FSG_BG,
+                 "Now: %s", xpan_api_name(active));
+
+    /* Footer */
+    fsg_fill(0, 446, FSG_W, 34, FSG_BG_DEEP);
+    fsg_fill(0, 446, FSG_W, 1, FSG_LINE_DIM);
+    fsg_text(18, 456, FSG_T_SMALL, FSG_GREY, FSG_BG_DEEP,
+             "UP/DN: Pick   SET/Tap: Apply   PLAY: LV   INFO: Screen   MENU: Close");
 }
 
 /* ---------- screen 3: TOOLS ---------- */
@@ -238,7 +331,8 @@ static void fsgui_draw_tools(void)
     bmp_printf(FONT_SMALL, 20, 242, "active film   : %s",
                fsg_active_idx >= 0 ? fsg_active_name : "(none applied yet)");
     bmp_printf(FONT_SMALL, 20, 262, "aspect target : %s",
-               fsg_aspect_saved >= 0 ? fsg_aspects[fsg_aspect_saved].label
+               xpan_api_present() ? xpan_api_name(xpan_api_mode())
+             : fsg_aspect_saved >= 0 ? fsg_aspects[fsg_aspect_saved].label
                                      : "(not saved)");
     bmp_printf(FONT_SMALL, 20, 282, "User Def 1 buf: %d bytes",
                (unsigned)fsg_flavor1_len);
@@ -299,6 +393,9 @@ static void fsgui_draw_task(void *unused)
     fsg_sel_req = -1;
     fsgui_update_stock_meta();
     fsgui_sync_wb_from_camera();
+    fsg_aspect_sel = xpan_api_present() ? xpan_api_mode() : 0;
+    if (fsg_aspect_sel < 0 || fsg_aspect_sel >= FSG_LV_ASPECT_N)
+        fsg_aspect_sel = 0;
     fsg_spring.x = fsg_shelf.sel * 65536;
 
     /* Optional canister artwork pack */
@@ -545,12 +642,36 @@ static void fsgui_draw_task(void *unused)
         {
             int sel = fsg_aspect_req - 1;
             fsg_aspect_req = 0;
-            if (!RECORDING)
+            if (!RECORDING && sel >= 0 && sel < FSG_LV_ASPECT_N)
             {
-                int rc = fsgui_save_aspect(sel);
+                if (xpan_api_present())
+                {
+                    int rc = xpan_api_set(sel, 1);
+                    if (rc == 0)
+                        snprintf(fsg_status, sizeof(fsg_status),
+                                 "APPLIED: %s", xpan_api_name(sel));
+                    else
+                        snprintf(fsg_status, sizeof(fsg_status),
+                                 "ASPECT FAILED (rc=0x%x)", (unsigned)rc);
+                }
+                else
+                {
+                    snprintf(fsg_status, sizeof(fsg_status),
+                             "Load xpan_mmu.mo to apply Native Aspect");
+                }
+            }
+        }
+
+        if (fsg_xpan_lv_req)
+        {
+            fsg_xpan_lv_req = 0;
+            if (!RECORDING && xpan_api_present())
+            {
+                int next = (xpan_api_lv_mode() + 1) % 3;
+                xpan_api_set_lv_mode(next);
                 snprintf(fsg_status, sizeof(fsg_status),
-                         "ASPECT: %s saved rc=%d (apply in Canon menu)",
-                         fsg_aspects[sel].label, rc);
+                         "LV NATIVE: %s",
+                         next == 1 ? "MAIN ROWS" : next == 2 ? "ALT ROWS" : "OFF");
             }
         }
 
@@ -888,7 +1009,7 @@ static unsigned int fsgui_keypress(unsigned int key)
         }
         if (fsg_screen == 1)
         {
-            fsg_aspect_sel = (fsg_aspect_sel + 1) % FSGUI_ASPECT_N;
+            fsg_aspect_sel = (fsg_aspect_sel + 1) % FSG_LV_ASPECT_N;
             return FSGUI_KEY_EATEN;
         }
         if (fsg_screen == 2)
@@ -913,7 +1034,7 @@ static unsigned int fsgui_keypress(unsigned int key)
         if (fsg_screen == 1)
         {
             fsg_aspect_sel =
-                (fsg_aspect_sel + FSGUI_ASPECT_N - 1) % FSGUI_ASPECT_N;
+                (fsg_aspect_sel + FSG_LV_ASPECT_N - 1) % FSG_LV_ASPECT_N;
             return FSGUI_KEY_EATEN;
         }
         if (fsg_screen == 2)
@@ -928,6 +1049,12 @@ static unsigned int fsgui_keypress(unsigned int key)
         if (fsg_screen == 0 && fsg_shelf.count > 0)
         {
             fsg_group_jump(-1);
+            return FSGUI_KEY_EATEN;
+        }
+        if (fsg_screen == 1)
+        {
+            fsg_aspect_sel =
+                (fsg_aspect_sel + FSG_LV_ASPECT_N - 1) % FSG_LV_ASPECT_N;
             return FSGUI_KEY_EATEN;
         }
         if (fsg_screen == 2)
@@ -947,6 +1074,11 @@ static unsigned int fsgui_keypress(unsigned int key)
         if (fsg_screen == 0 && fsg_shelf.count > 0)
         {
             fsg_group_jump(1);
+            return FSGUI_KEY_EATEN;
+        }
+        if (fsg_screen == 1)
+        {
+            fsg_aspect_sel = (fsg_aspect_sel + 1) % FSG_LV_ASPECT_N;
             return FSGUI_KEY_EATEN;
         }
         if (fsg_screen == 2)
@@ -975,6 +1107,11 @@ static unsigned int fsgui_keypress(unsigned int key)
         return FSGUI_KEY_EATEN;
 
     case MODULE_KEY_PLAY:
+        if (fsg_screen == 1)
+        {
+            fsg_xpan_lv_req = 1;
+            return FSGUI_KEY_EATEN;
+        }
         if (fsg_screen == 2)
         {
             fsg_wb_save_req = 1;
@@ -1312,14 +1449,19 @@ static unsigned int fsgui_keypress_raw(unsigned int ctx)
     }
     else if (fsg_screen == 1)
     {
-        if (p == 0x3E || p == 0x08 || p == 0x01)
+        if (p == 0x40 || p == 0x3E || p == 0x08 || p == 0x01)
         {
-            fsg_aspect_sel = (fsg_aspect_sel + FSGUI_ASPECT_N - 1) % FSGUI_ASPECT_N;
+            fsg_aspect_sel = (fsg_aspect_sel + FSG_LV_ASPECT_N - 1) % FSG_LV_ASPECT_N;
             return FSGUI_KEY_EATEN;
         }
-        if (p == 0x3C || p == 0x09 || p == 0x00)
+        if (p == 0x42 || p == 0x3C || p == 0x09 || p == 0x00)
         {
-            fsg_aspect_sel = (fsg_aspect_sel + 1) % FSGUI_ASPECT_N;
+            fsg_aspect_sel = (fsg_aspect_sel + 1) % FSG_LV_ASPECT_N;
+            return FSGUI_KEY_EATEN;
+        }
+        if (p == 0x12) /* PLAY: cycle LiveView Native */
+        {
+            fsg_xpan_lv_req = 1;
             return FSGUI_KEY_EATEN;
         }
     }
@@ -1466,7 +1608,7 @@ static struct menu_entry fsgui_menu[] =
     {
         .name   = "LiveView Film Bar",
         .select = fsgui_sel_lvbar,
-        .help   = "Canon-style translucent Film Sim bar over LiveView (film + WB live).",
+        .help   = "Canon-style translucent bar over LiveView (Film + WB + Aspect).",
     },
     {
         .name   = "LiveView [FILM] pill",

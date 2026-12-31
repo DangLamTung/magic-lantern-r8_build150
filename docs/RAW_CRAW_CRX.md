@@ -89,7 +89,7 @@ The camera has four readouts for RAW, chosen by the Canon movie mode and by *Sta
 RAW stream on DRAM Ch1: in Canon's own buffer on Ch2 the sensor's buffer overflows and the camera crashes. With four frame buffers on Ch1,
 12-bit CRM recorded 6016x3400 (`M30-2325`, 707 frames, 1 repeated); 6016x2516 was recorded with three (`M30-2257` and `M30-2322`, 611 and 636
 frames, 1 repeated each). With three buffers 6016x3400 lost 173 of 569 frames, because the encoder and the copy take about 19 of 20 ms.
-The larger size needs about 160 MB/s and the card wrote 80 to 90 MiB/s, so clips end when the memory is full. The camera reacts slowly meanwhile. The encoder must not get addresses on Ch3, nor lose
+The larger size needs about 160 MB/s and the card wrote 80 to 90 MiB/s, so clips end when the memory is full. The camera reacts slowly meanwhile. The encoder of CRX and CRM must not get addresses on Ch3, nor lose
 its own areas 0xC5..0xC7: both end in an assert. Not
 `4016x2256 full width`, no gyro log. `ML/LOGS/RAWHFR.LOG` gets a line just before the stream starts.
 60p was tried only with the CRM quality change.
@@ -99,10 +99,10 @@ its own areas 0xC5..0xC7: both end in an assert. Not
 lost frame (`M31-0159`, `M31-0150`, `M31-0158`), and 10-bit CRX at 25p 363 frames (`M31-0152`). 14 bits and `4016x2256 full width` still use Canon's
 buffer. The buffer has room for the 4120 rows of the LiveView zoom, which was not tried.
 
-RAW video switches itself off when the frame rate is changed. At 50/60p it does not work with Open Gate or with Movie CRM.
+RAW video switches itself off when the frame rate is changed. At 50/60p, Movie CRM and Open Gate RAW use the stream on Ch1 too: Movie CRM takes
+the area 0xDB instead of 0xDD, and Open Gate needs one of its 50p presets.
 
-At 24/25/30p, Movie CRM and Open Gate RAW keep Canon's buffer on Ch2. Movie CRM needs the areas 0xDC and 0xDD on Ch1 for its own output, and the
-stream on Ch1 would take 0xDD. Neither was tried on the R8 where the other formats crashed with Canon's buffer.
+At 24/25/30p, Movie CRM and Open Gate RAW keep Canon's buffer on Ch2. Neither was tried on the R8 where the other formats crashed with Canon's buffer.
 
 ## 3. What has been recorded
 

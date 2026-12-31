@@ -178,6 +178,7 @@ static CONFIG_INT("raw.aspect.ratio", aspect_ratio_index, 10);
 
 /* CRX: one of the fixed sizes in crx_size.h, instead of the settings above */
 CONFIG_INT("raw.crx_size", crx_size_index, CRX_SIZE_4K_FULL);
+CONFIG_INT("raw.crm_quality", crm_quality, 0);
 #define FULL_4K (OUTPUT_CRX && crx_size_index == CRX_SIZE_4K_FULL)      /* selected; see full_4k */
 #define OPEN_GATE_6K (OUTPUT_CRX && crx_size_index == CRX_SIZE_OPEN_GATE)
 
@@ -847,7 +848,7 @@ void update_resolution_params()
         {
             res_x = F4K_WIDTH;
             res_y = F4K_HEIGHT;
-            crx_size_fits = BPP == 12 && f4k_ready();
+            crx_size_fits = BPP == 12 && !ogate_is_active() && f4k_ready();
         }
         else crx_size_fits = crx_size_fit(crx_size_index, max_res_x, max_res_y, squeeze_factor, &res_x, &res_y);
     }
@@ -876,7 +877,12 @@ void update_resolution_params()
     {
         /* assume the compressed output will not exceed uncompressed frame size */
         /* max frame size for the lossless routine also has unusual alignment requirements */
-        if (OUTPUT_CRM)
+        if (OUTPUT_MOVIE_CRM)
+        {
+            max_frame_size = movie_crm_max_frame_size(frame_size_padded, CRM_FRAME_CRX,
+                                                      crm_bitrates[crm_bitrate_idx], video_mode_fps);
+        }
+        else if (OUTPUT_CRM)
         {
             max_frame_size = crm_max_frame_size(frame_size_padded, CRM_FRAME_CRX);
         }
@@ -1110,13 +1116,11 @@ void setup_bit_depth_digital_gain(int force_off)
     }
 }
 
-/* The RAW stream was started at 50/60p. The 6192x3496 readout is faster there than at 25p (1060
- * lines instead of 1174, ROM table 0xE138D518), and 14 bits per pixel, Canon's default, are more
- * than the RAW DMA can write: "HEAD ERROR >>> BUFFER FULL ERROR", then an assert
- * (SensorDriverCommon.c:862), 19 ms after the start (3 of 3 tries). With 12 bits the same after 169 and
- * 222 ms (2 of 2), with 10 bits after 1.5 s (1 of 1). That was Canon's buffer on DRAM Ch2; see
- * raw_hfr_place() for 4K. FHD uses 12 bits, 4K the depth of the chosen format. */
-static int raw_hfr_stream = 0;      /* bits per pixel, 0: no 50/60p stream */
+/* The RAW stream was started at 50/60p. The 6192x3496 (or 6192x4120 Open Gate)
+ * readout is faster than at 25p, and 14 bits per pixel overflows Canon's Ch2
+ * RAW DMA buffer ("BUFFER FULL"). At 50/60p, 4K uses a Ch1 buffer placed by
+ * raw_hfr_place() with 10- or 12-bit packing. 24/25/30p: see raw_slow_4k(). */
+static int raw_hfr_stream = 0;      /* bits per pixel, 0: Canon's 14-bit stream */
 
 #define RAW_BPP_IDLE (raw_hfr_stream ? raw_hfr_stream : 14)
 
@@ -1234,7 +1238,11 @@ static int calc_crop_factor()
 /* Does the selected CRX size fit in the current readout? Unknown outside LiveView. */
 static MENU_UPDATE_FUNC(crx_size_check)
 {
-    if (FULL_4K && (BPP != 12 || !f4k_patched()))
+    if (FULL_4K && ogate_is_active())
+    {
+        MENU_SET_WARNING(MENU_WARN_NOT_WORKING, "4K full width: turn Open Gate off, or pick 6016x4000 Open Gate.");
+    }
+    else if (FULL_4K && (BPP != 12 || !f4k_patched()))
     {
         MENU_SET_WARNING(MENU_WARN_NOT_WORKING, "%s", BPP != 12 ? "4K full width needs a 12-bit format." : f4k_why());
     }
@@ -1244,7 +1252,7 @@ static MENU_UPDATE_FUNC(crx_size_check)
     }
     else if (OPEN_GATE_6K && raw_video_enabled && lv && max_res_x > 0 && !crx_size_fits)
     {
-        MENU_SET_WARNING(MENU_WARN_NOT_WORKING, "RAW video off, Open Gate 24-30p on, then RAW video on.");
+        MENU_SET_WARNING(MENU_WARN_NOT_WORKING, "RAW video off, Open Gate on, then RAW video on.");
     }
     else if (OUTPUT_CRX && raw_video_enabled && lv && max_res_x > 0 && !crx_size_fits)
     {
@@ -1253,8 +1261,7 @@ static MENU_UPDATE_FUNC(crx_size_check)
     }
 }
 
-/* from the ogate module, if it is loaded: Open Gate is on, or about to be; the 3:2 sensor readout is set up */
-extern WEAK_FUNC(ret_0) int ogate_is_active(void);
+/* from the ogate module, if it is loaded: the 3:2 sensor readout is set up */
 extern WEAK_FUNC(ret_0) int ogate_raw_ready(void);
 
 /* for gyroprb and ogate: they stay away while RAW video is on */
@@ -1263,7 +1270,16 @@ int raw_video_is_on(void)
     return raw_video_enabled;
 }
 
-/* RAW at 50/60p is experimental. RAW video is off at every power-on, so a crash can't come back. */
+/* Called by ogate at a safe point (LiveView off) before pre-reserving MMU pages,
+ * so a prior 4K full-width session does not leave f4k patches/MMU pages behind. */
+int raw_f4k_unpatch(void)
+{
+    if (!raw_video_enabled && RAW_IS_IDLE && f4k_patched())
+        f4k_unpatch();
+    return 0;
+}
+
+/* Experimental RAW at 50/60p (including Open Gate 50/60p). */
 void free_buffers();
 static void raw_hfr_ring_free(void);
 static const char *raw_refused = 0; /* for RAWHFR.LOG */
@@ -1275,23 +1291,34 @@ static int raw_stream_fps = 0;      /* the movie mode in which the RAW stream wa
 #define MM1W_STARTED        0x00
 #define MM1W_NOT_ALLOWED    0x08    /* this movie mode has no memory for the RAW stream */
 #define MM1W_AREA           0x10
+#define MM1W_CHUNK          0x38
 #define MM1W_BPP            0x54    /* used when the stream starts; 14 after every LiveView start */
 #define MM1W_WIDTH          0x58
 #define MM1W_HEIGHT         0x5C
+#define MM1W_BASE64         (*(volatile uint64_t *)(0x16078 + 0x80))
+#define MM1W_NEXT64         (*(volatile uint64_t *)(0x16078 + 0x88))
 #define MM1W_MAX_FRAME      (57709 * 1024)  /* Canon's buffer, one 14-bit frame has to fit */
 
 #define RAW_HFR_4K          (video_mode_fps > 30 && MM1W(MM1W_WIDTH) > 4096)
 
-/* 24/25/30p with the 1:1 readout: the 14-bit stream in Canon's buffer on DRAM Ch2 ends in "BUFFER FULL" at REC
- * (6016x3400, 3 of 3). These formats get the stream of 4K 50/60p, with the bit depth of the format.
- * Not Movie CRM, whose output buffer is in the same Ch1 areas (movie_crm.c), and not Open Gate: both keep Canon's buffer. */
-#ifndef RAW_SLOW_CH2
-#define RAW_SLOW_CH2 0      /* only for tests: 1 = the bit depth of the format, but Canon's buffer */
-#endif
+/* 24/25/30p with the 1:1 readout: the 14-bit stream in Canon's buffer on DRAM Ch2 can end in "BUFFER FULL" at REC
+ * (6016x3400 at 25p, 4 of 4). These formats get the stream of 4K 50/60p, with the bit depth of the format.
+ * Movie CRM and Open Gate keep Canon's buffer. */
 static int raw_slow_4k(void)
 {
     return crx_supported && video_mode_fps <= 30 && MM1W(MM1W_WIDTH) > 4096 && OUTPUT_CRX && BPP != 14 && !FULL_4K &&
            !OUTPUT_MOVIE_CRM && !ogate_is_active();
+}
+
+/* On the card before/after key steps: if the camera freezes, this is all there is. */
+static void raw_hfr_log(const char *what)
+{
+    char line[256];
+    int n = snprintf(line, sizeof(line) - 1,
+        "%s | %dp og=%d: readout %dx%d, area 0x%x, started %d, not_allow %d, fmt %d, size %d, q %d\n",
+        what, video_mode_fps, ogate_raw_ready(), MM1W(MM1W_WIDTH), MM1W(MM1W_HEIGHT), MM1W(MM1W_AREA),
+        MM1W(MM1W_STARTED), MM1W(MM1W_NOT_ALLOWED), output_format, crx_size_index, crm_quality);
+    log_append("ML/LOGS/RAWHFR.LOG", line, MIN(n, (int) sizeof(line) - 2));
 }
 
 static int output_format_hidden();
@@ -1300,9 +1327,10 @@ static const char *raw_hfr_not_now(void)
 {
     if (!crx_supported) return "RAW video needs 24/25/30p, not 50p/60p.";
     if (video_mode_fps > 60) return "RAW video: 60p is the limit.";
-    if (!OUTPUT_CRX || BPP == 14) return "50/60p RAW: select a 12- or 10-bit CRX or CRM format.";
-    if (OUTPUT_MOVIE_CRM) return "Movie CRM needs 24/25/30p, select another format.";
+    if (!OUTPUT_CRX || BPP == 14) return "50/60p RAW: select a 12- or 10-bit CRX, CRM or Movie CRM format.";
     if (FULL_4K) return "50/60p RAW: not with size 4016x2256, select another.";
+    if (ogate_is_active() && ogate_raw_ready() != 2)
+        return "50/60p RAW: enable OG 50p first, or turn Open Gate off.";
     if (RAW_HFR_4K && (output_format_hidden() || (raw_hfr_stream && raw_hfr_stream != BPP)))
         return "Other bit depth: turn RAW video on again.";
     if (raw_lv_is_enabled())
@@ -1319,23 +1347,10 @@ static const char *raw_hfr_not_now(void)
     return NULL;
 }
 
-/* On the card before the stream starts: if the camera freezes, this is all there is. */
-static void raw_hfr_log(const char *what)
-{
-    char line[224];
-    int n = snprintf(line, sizeof(line) - 1,
-        "%s | %dp: readout %dx%d, area 0x%x, started %d, not allowed %d, format %d, size %d\n",
-        what, video_mode_fps, MM1W(MM1W_WIDTH), MM1W(MM1W_HEIGHT), MM1W(MM1W_AREA),
-        MM1W(MM1W_STARTED), MM1W(MM1W_NOT_ALLOWED), output_format, crx_size_index);
-    log_append("ML/LOGS/RAWHFR.LOG", line, MIN(n, (int) sizeof(line) - 2));
-    msleep(500);    /* Canon's image schedule is known to fail close to a card access */
-}
-
 /* Bit depth of the RAW stream, in RAM and only while RAW video is on at 50/60p.
- * 0xE0366DF4 movs r2, #14: what Mem1WritePath gets when LiveView starts again with the stream on
- * (Canon menu, playback). Its start code (0xE0366D36) knows 12, 14 and 16 bits and asserts on 10, though
- * the pack unit has that mode (type 3 in 0xE0848504), so its 12-bit case is made the 10-bit one:
- * 0xE0366D72 cmp r0, #12 -> #10 and 0xE0366DCE movs r0, #4 -> #3. */
+ * 0xE0366DF4 movs r2, #14: what Mem1WritePath gets when LiveView starts again with the stream on.
+ * Its start code (0xE0366D36) knows 12, 14 and 16 bits and asserts on 10, so its 12-bit case is
+ * switched to pack type 3 (10-bit): 0xE0366D72 cmp r0, #12 -> #10 and 0xE0366DCE movs r0, #4 -> #3. */
 #define RAW_BPP_PATCH(a, o, n) { .addr = (uint8_t *) (a), .old_value = (o), .new_value = (n), .size = 4, \
     .is_instruction = 1, .keep_rom_memtype = 1, .description = "mlv_lite: RAW stream at 50/60p" }
 static struct patch raw_12bit_patch[] = {
@@ -1348,30 +1363,20 @@ static struct patch raw_10bit_patch[] = {
 };
 
 extern WEAK_FUNC(ret_0) int mmu_reserve_pages_for_patches(const struct patch *patches, uint32_t count);
-
-/* Where the 4K 50/60p stream goes. Canon's buffer is in DRAM Ch2, and there the RAW DMA can't keep up: the
- * same 10-bit stream ends after about a second in any block of Ch2, but runs on Ch1 and on Ch3 (22 s each,
- * stopped by hand). So it gets a block of Ch1, which raw.c can still read. Canon's allocator (0xE0366E8A) does nothing when an address is already there, and
- * Canon frees only what it allocated itself (+0x34). */
-#define MM1W_CHUNK          0x38
-#define MM1W_BASE64         (*(volatile uint64_t *)(0x16078 + 0x80))
-#define MM1W_NEXT64         (*(volatile uint64_t *)(0x16078 + 0x88))
+extern WEAK_FUNC(ret_0) void WorkMem_Alloc(uint32_t id, void (*cbr)(void *ctx, void *handle), void *ctx);
+extern WEAK_FUNC(ret_0) void WorkMem_Free(void *handle, void (*cbr)(void *ctx), void *ctx);
 
 int raw_hfr_placed = 0;                 /* the stream writes to our memory: don't free it */
 static uint32_t raw_hfr_block = 0;      /* CPU address of the chunk with the buffer */
 static uint32_t raw_hfr_block_used = 0; /* bytes of it that are taken */
 static uint32_t raw_hfr_frame = 0;      /* bytes for one frame without zoom, with some room */
 
-/* Up to three more frames for the time of a clip. Canon's encoder reads with bus master 233, which may not use DRAM Ch3
- * ("pid(233) is not registered in DRAM-Ch3", then an assert), so they have to be on Ch1 too. The WorkMem areas
- * 0xD9..0xDD are blocks of 42.6 MB there, nothing in them changes at 4K 50p. But 0xDB and 0xDC overlap the areas
- * 0xC5..0xC7 of the encoder: without those it works on Ch3 and asserts ("pid(238) is not registered"). WorkMem_Alloc answers at once if an
- * area is free, and later if Canon has it: then it goes back at once, as in exmem_dram3_alloc(). */
+/* Up to three more frame buffers on DRAM Ch1 during a 4K 50/60p clip.
+ * 0xDB overlaps 0xC7 (Still CRM codec 3 output), while 0xDD is part of Movie CRM's
+ * 0xDC/0xDD output buffer: skip only the one that conflicts with the active format. */
 struct hfr_area { uint32_t id, count, cpu, unk; uint64_t ibus; uint32_t size; };
 enum { HFR_IDLE, HFR_ASKED, HFR_HELD, HFR_LATE };
-static void (*const workmem_alloc)(uint32_t id, void (*cbr)(void *ctx, void *handle), void *ctx) = (void *) 0xE084C6FF;
-static void (*const workmem_free)(void *handle, void (*cbr)(void *ctx), void *ctx) = (void *) 0xE084C75D;
-static const uint16_t hfr_area_id[] = { 0xD9, 0xDA, 0xDD };
+static const uint16_t hfr_area_id[] = { 0xD9, 0xDA, 0xDB, 0xDD };
 static struct hfr_area * volatile hfr_area[COUNT(hfr_area_id)];
 static volatile int hfr_state[COUNT(hfr_area_id)];
 
@@ -1389,7 +1394,7 @@ static void hfr_alloc_cbr(void *ctx, void *handle)
     int late = hfr_state[i] == HFR_LATE;
     if (!late) hfr_state[i] = HFR_HELD;
     sei(old);
-    if (late) workmem_free(handle, hfr_freed_cbr, ctx);
+    if (late) WorkMem_Free(handle, hfr_freed_cbr, ctx);
 }
 
 /* before a clip; the buffers count only if there are at least two of them */
@@ -1397,26 +1402,54 @@ REQUIRES(settings_sem)
 static void raw_hfr_ring_alloc(void)
 {
     int n = 0;
+    char line[160];
     memset(raw_hfr_ring, 0, sizeof(raw_hfr_ring));
-    for (int i = 0; raw_hfr_placed && n < COUNT(raw_hfr_ring) && i < COUNT(hfr_area_id); i++)
+    if (!raw_hfr_placed) return;
+    for (int i = 0; n < COUNT(raw_hfr_ring) && i < COUNT(hfr_area_id); i++)
     {
+        if (OUTPUT_MOVIE_CRM && hfr_area_id[i] == 0xDD)
+        {
+            int len = snprintf(line, sizeof(line) - 1, "ring skip 0x%x (reserved for Movie CRM)\n", hfr_area_id[i]);
+            log_append("ML/LOGS/RAWHFR.LOG", line, MIN(len, (int) sizeof(line) - 2));
+            continue;
+        }
+        if (!OUTPUT_MOVIE_CRM && hfr_area_id[i] == 0xDB)
+        {
+            int len = snprintf(line, sizeof(line) - 1, "ring skip 0x%x (overlaps 0xc7 for Still CRM)\n", hfr_area_id[i]);
+            log_append("ML/LOGS/RAWHFR.LOG", line, MIN(len, (int) sizeof(line) - 2));
+            continue;
+        }
         if (hfr_state[i] != HFR_IDLE) continue;
         hfr_state[i] = HFR_ASKED;
-        workmem_alloc(hfr_area_id[i], hfr_alloc_cbr, (void *) i);
+        WorkMem_Alloc(hfr_area_id[i], hfr_alloc_cbr, (void *) i);
         for (int t = 0; t < 10 && hfr_state[i] == HFR_ASKED; t++) msleep(10);
 
         uint32_t old = cli();
         if (hfr_state[i] == HFR_ASKED) hfr_state[i] = HFR_LATE;
         sei(old);
-        if (hfr_state[i] != HFR_HELD) continue;
+        if (hfr_state[i] != HFR_HELD)
+        {
+            int len = snprintf(line, sizeof(line) - 1, "ring 0x%x: timeout (state %d)\n", hfr_area_id[i], hfr_state[i]);
+            log_append("ML/LOGS/RAWHFR.LOG", line, MIN(len, (int) sizeof(line) - 2));
+            continue;
+        }
 
         /* Ch1, below 512 MB: the CPU sees it at the same address, uncached at + 1 GB */
         uint64_t base = (hfr_area[i]->ibus + 0xFFF) & ~0xFFFull;
+        uint32_t pad = (uint32_t)(base - hfr_area[i]->ibus);
+        uint32_t need = raw_hfr_frame + ((n == 0 && OUTPUT_CRM) ? CRM_REC_MEM : 0) + 0x2000;
         void *cpu = (void *) ((uint32_t) base | 0x40000000);
-        if ((base >> 29) == (1ull << 32 >> 29) && hfr_area[i]->size >= raw_hfr_frame + CRM_REC_MEM + 0x2000 &&
-            exmem_cpu_to_ibus(cpu) == base)
-            raw_hfr_ring[n++] = cpu;
+        int ok = (base >> 29) == (1ull << 32 >> 29) && hfr_area[i]->size >= pad + need && exmem_cpu_to_ibus(cpu) == base;
+        int len = snprintf(line, sizeof(line) - 1,
+            "ring 0x%x: ibus=%08x%08x size=%d pad=%d need=%d %s\n",
+            hfr_area_id[i], (unsigned)(hfr_area[i]->ibus >> 32), (unsigned)hfr_area[i]->ibus,
+            (int)hfr_area[i]->size, (int)pad, (int)need, ok ? "OK" : "SKIP");
+        log_append("ML/LOGS/RAWHFR.LOG", line, MIN(len, (int) sizeof(line) - 2));
+        if (ok) raw_hfr_ring[n++] = cpu;
     }
+    int len = snprintf(line, sizeof(line) - 1, "ring total=%d (frame=%d, og=%d, movie_crm=%d)\n",
+        n, (int)raw_hfr_frame, ogate_raw_ready(), OUTPUT_MOVIE_CRM ? 1 : 0);
+    log_append("ML/LOGS/RAWHFR.LOG", line, MIN(len, (int) sizeof(line) - 2));
     if (n < 2) memset(raw_hfr_ring, 0, sizeof(raw_hfr_ring));
     configured_max_frame_size = 0;
 }
@@ -1430,7 +1463,7 @@ static void raw_hfr_ring_free(void)
         if (hfr_state[i] == HFR_HELD)
         {
             hfr_state[i] = HFR_ASKED;       /* until hfr_freed_cbr */
-            workmem_free(hfr_area[i], hfr_freed_cbr, (void *) i);
+            WorkMem_Free(hfr_area[i], hfr_freed_cbr, (void *) i);
         }
 }
 
@@ -1448,10 +1481,10 @@ static uint32_t raw_hfr_size(int rows, int bpp)
     return (MM1W(MM1W_WIDTH) * rows / 8 * bpp + 64 * 1024 + 0xFFF) & ~0xFFF;
 }
 
-/* LiveView zoom reads out 6192x4120, and Canon starts the stream again at the same address (0xE0366E4E) */
+/* LiveView zoom and Open Gate read out 6192x4120 */
 #define RAW_ZOOM_ROWS       4120
 
-/* returns 0 if there is no block that is large enough */
+/* returns 0 if there is no Ch1 block that is large enough */
 EXCLUDES(settings_sem)
 static int raw_hfr_place(int bpp)
 {
@@ -1459,6 +1492,8 @@ static int raw_hfr_place(int bpp)
     if (crx_stuck || movie_crm_stuck()) return 0;       /* free_buffers() keeps the memory */
 
     uint32_t frame = raw_hfr_size(MAX((int) MM1W(MM1W_HEIGHT), RAW_ZOOM_ROWS), bpp);
+    uint32_t largest_ch1 = 0;
+    char line[192];
 
     gui_uilock(UILOCK_EVERYTHING);
     take_semaphore(settings_sem, 0);
@@ -1469,9 +1504,11 @@ static int raw_hfr_place(int bpp)
     for (; chunk; chunk = GetNextMemoryChunk(shoot_mem_suite, chunk))
     {
         uint32_t block = (uint32_t) GetMemoryAddressOfMemoryChunk(chunk);
+        uint32_t csize = (uint32_t) GetSizeOfMemoryChunk(chunk);
         uint32_t base = (block + 0xFFF) & ~0xFFF;
         uint64_t ibus = exmem_cpu_to_ibus((void *) base);
-        if ((ibus >> 32) != 1 || base - block + frame > (uint32_t) GetSizeOfMemoryChunk(chunk)) continue;
+        if ((ibus >> 32) == 1 && csize > largest_ch1) largest_ch1 = csize;
+        if ((ibus >> 32) != 1 || base - block + frame > csize) continue;
 
         raw_hfr_block = block;
         raw_hfr_block_used = base - block + frame;
@@ -1479,7 +1516,20 @@ static int raw_hfr_place(int bpp)
         MM1W(MM1W_CHUNK) = frame;
         MM1W_BASE64 = ibus;
         raw_hfr_placed = 1;
+        int len = snprintf(line, sizeof(line) - 1,
+            "place OK: %dx%d %dbpp frame=%d raw_frame=%d ibus=%08x%08x chunk=%d og=%d\n",
+            MM1W(MM1W_WIDTH), MM1W(MM1W_HEIGHT), bpp, (int)frame, (int)raw_hfr_frame,
+            (unsigned)(ibus >> 32), (unsigned)ibus, (int)csize, ogate_raw_ready());
+        log_append("ML/LOGS/RAWHFR.LOG", line, MIN(len, (int) sizeof(line) - 2));
         break;
+    }
+    if (!raw_hfr_placed)
+    {
+        int len = snprintf(line, sizeof(line) - 1,
+            "place FAIL: %dx%d %dbpp need=%d largest_ch1=%d og=%d\n",
+            MM1W(MM1W_WIDTH), MM1W(MM1W_HEIGHT), bpp, (int)frame, (int)largest_ch1, ogate_raw_ready());
+        log_append("ML/LOGS/RAWHFR.LOG", line, MIN(len, (int) sizeof(line) - 2));
+        free_buffers();
     }
     give_semaphore(settings_sem);
     gui_uilock(UILOCK_NONE);
@@ -1489,8 +1539,8 @@ static int raw_hfr_place(int bpp)
 /* before the stream starts; returns 0 if it must not start */
 static int raw_hfr_begin(void)
 {
-    int place = RAW_HFR_4K || (raw_slow_4k() && !RAW_SLOW_CH2);
-    int bpp = RAW_HFR_4K || raw_slow_4k() ? BPP : 12;
+    int place = RAW_HFR_4K || raw_slow_4k();
+    int bpp = place ? BPP : 12;
     struct patch *p = bpp == 10 ? raw_10bit_patch : raw_12bit_patch;
     int count = bpp == 10 ? COUNT(raw_10bit_patch) : COUNT(raw_12bit_patch);
 
@@ -1500,6 +1550,9 @@ static int raw_hfr_begin(void)
     if (mmu_reserve_pages_for_patches(p, count) || apply_patches(p, count))
     {
         raw_hfr_unplace();
+        take_semaphore(settings_sem, 0);
+        free_buffers();
+        give_semaphore(settings_sem);
         return 0;
     }
     MM1W(MM1W_BPP) = bpp;
@@ -1507,7 +1560,8 @@ static int raw_hfr_begin(void)
     return 1;
 }
 
-/* after the stream has stopped */
+/* after the stream has stopped (caller holds settings_sem) */
+REQUIRES(settings_sem)
 static void raw_hfr_end(void)
 {
     msleep(100);
@@ -1520,17 +1574,17 @@ static void raw_hfr_end(void)
     }
     raw_hfr_stream = 0;
     raw_hfr_unplace();
+    free_buffers();
 }
 
 /* Why RAW video can't be on now, or NULL. */
 static const char *raw_not_now(void)
 {
-    if (ogate_is_active() && video_mode_fps > 30) return "50/60p RAW: turn Open Gate off first.";
-    if (ogate_is_active() && FULL_4K) return "4K full width: turn Open Gate off first.";
-    if (ogate_is_active() && !ogate_raw_ready()) return "RAW video: needs Open Gate 24-30p, or Open Gate off.";
-    if (raw_hfr_stream && video_mode_fps != raw_stream_fps) return "Frame rate changed: turn RAW video on again.";
     if (video_mode_fps > 30) return raw_hfr_not_now();
-    if (raw_lv_is_enabled() ? raw_hfr_stream != (raw_slow_4k() ? BPP : 0) : 0)
+    if (ogate_is_active() && FULL_4K) return "4K full width: turn Open Gate off first.";
+    if (ogate_is_active() && ogate_raw_ready() != 1) return "RAW video: needs Open Gate 24-30p, or Open Gate off.";
+    if (raw_hfr_stream && video_mode_fps != raw_stream_fps) return "Frame rate changed: turn RAW video on again.";
+    if (raw_lv_is_enabled() && raw_hfr_stream != (raw_slow_4k() ? BPP : 0))
         return "Other format: turn RAW video on again.";
     if (!raw_lv_is_enabled() && raw_slow_4k() && lv && is_movie_mode() && MM1W(MM1W_STARTED) != 1)
         return "LiveView is not ready, try again.";
@@ -1544,7 +1598,7 @@ static MENU_UPDATE_FUNC(raw_main_update)
 
     const char *why = raw_video_enabled ? raw_not_now() : NULL;
 
-    /* 50p/60p is experimental, see raw_hfr_not_now().
+    /* 50p/60p is not supported by this port's raw tap.
      *
      * Evidence (CRASH01.LOG): enabling RAW at fps=50 asserts in Canon's image
      * scheduler - "ASSERT: nullptr at Prima::SensorDriverState.c:2841, ImgSche",
@@ -1746,6 +1800,7 @@ static struct menu_entry * raw_menu_entry_by_priv(struct menu_entry *arr, void *
 static void size_menus_update()
 {
     raw_menu_entry_by_priv(raw_format_menu, &crx_size_index)->shidden     = !OUTPUT_CRX;
+    raw_menu_entry_by_priv(raw_format_menu, &crm_quality)->shidden        = !OUTPUT_CRM || OUTPUT_MOVIE_CRM;
     raw_menu_entry_by_priv(raw_format_menu, &resolution_index_x)->shidden = OUTPUT_CRX;
     raw_menu_entry_by_priv(raw_format_menu, &max_area_mode)->shidden      = OUTPUT_CRX;
     raw_menu_entry_by_priv(raw_format_menu, &aspect_ratio_index)->shidden = OUTPUT_CRX;
@@ -1756,10 +1811,11 @@ static void size_menus_update()
  * same data in less space); it still works when set in the config file. */
 static int output_format_hidden()
 {
-    /* 14 bits need more memory than there is for the 4K 50/60p buffers, lossless 12 bits are too much data */
-    if (crx_supported && RAW_HFR_4K) return output_format != OUTPUT_10BIT_CRX && output_format != OUTPUT_12BIT_CRM;
-    if (crx_supported && video_mode_fps > 30 && (output_format < OUTPUT_12BIT_CRX || OUTPUT_MOVIE_CRM)) return 1;
-
+    if (crx_supported && RAW_HFR_4K)
+        return output_format != OUTPUT_10BIT_CRX && output_format != OUTPUT_12BIT_CRM &&
+               output_format != OUTPUT_12BIT_MOVIE_CRM;
+    if (crx_supported && video_mode_fps > 30 && output_format < OUTPUT_12BIT_CRX)
+        return 1;
     return crx_supported && output_format != OUTPUT_14BIT_NATIVE &&
            output_format < OUTPUT_14BIT_CRX;
 }
@@ -1778,21 +1834,23 @@ static MENU_SELECT_FUNC(output_format_select)
     measured_compression_ratio = 0;
 }
 
-/* At 50/60p only some formats and sizes can work: start with the lightest one. */
+/* At 50/60p only some formats and sizes can work: start with a compatible one. */
 static MENU_SELECT_FUNC(raw_video_select)
 {
+    (void)priv;
+    (void)delta;
     if (!RAW_IS_IDLE) return;
     raw_video_enabled = !raw_video_enabled;
 
     if (raw_video_enabled && crx_supported && RAW_HFR_4K && (output_format_hidden() || FULL_4K))
     {
-        output_format = OUTPUT_12BIT_CRM;
-        if (FULL_4K) crx_size_index = 0;
+        if (output_format_hidden()) output_format = OUTPUT_12BIT_CRM;
+        if (FULL_4K) crx_size_index = (ogate_raw_ready() == 2) ? CRX_SIZE_OPEN_GATE : 0;
         size_menus_update();
         measured_compression_ratio = 0;
-        NotifyBox(4000, "4K 50/60p RAW: 12-bit CRM");
+        NotifyBox(4000, ogate_raw_ready() == 2 ? "OG 50/60p RAW: 12-bit CRM 6016x4000" : "4K 50/60p RAW: 12-bit CRM");
     }
-    else if (raw_video_enabled && crx_supported && video_mode_fps > 30 && (!OUTPUT_CRX || BPP == 14 || FULL_4K || OUTPUT_MOVIE_CRM))
+    else if (raw_video_enabled && crx_supported && video_mode_fps > 30 && (!OUTPUT_CRX || BPP == 14 || FULL_4K))
     {
         output_format = OUTPUT_12BIT_CRM;
         crx_size_index = 0;
@@ -2367,7 +2425,7 @@ int setup_buffers()
 
     if (raw_hfr_placed)
     {
-        /* the second one only while recording; [2] follows in crx_sync_start() */
+        /* the second one only while recording; [2]/[3] follow in crx_sync_start() */
         fullsize_buffers[0] = raw_hfr_ring[0] ? raw_hfr_ring[0] : UNCACHEABLE(raw_info.buffer);
     }
 
@@ -2623,11 +2681,12 @@ void raw_lv_request_update()
                 if (!raw_hfr_begin())
                 {
                     raw_video_enabled = 0;
-                    raw_refused = RAW_HFR_4K || raw_slow_4k() ? "no free memory, restart the camera" : "bit depth patch failed";
+                    raw_refused = RAW_HFR_4K || raw_slow_4k() ? "no free Ch1 memory, restart the camera" : "bit depth patch failed";
                     NotifyBox(6000, "RAW video: %s", raw_refused);
                     return;
                 }
                 raw_hfr_log(raw_hfr_stream == 10 ? "10-bit set" : "12-bit set");
+                if (video_mode_fps <= 30) msleep(500);  /* the image schedule is known to fail close to a card access */
             }
             raw_stream_fps = video_mode_fps;
             raw_video_enable();
@@ -2963,6 +3022,7 @@ void f4k_prepare()
 {
     static int tried = 0;
     if (!FULL_4K || !RAW_IS_IDLE || RECORDING || gui_menu_shown() || gui_state != GUISTATE_IDLE) return;
+    if (ogate_is_active()) return;
     if (!f4k_right_mode()) return;
     if (!f4k_patched())
     {
@@ -4581,6 +4641,8 @@ void raw_video_rec_task(uint32_t card_index)
         /* 50p/60p: Canon's image schedule asserts as soon as the raw path is live
          * (CRASH01.LOG, SensorDriverState.c:2841 ImgSche, row 6). */
         const char *why_not = raw_not_now();
+        if (!why_not && FULL_4K && ogate_is_active())
+            why_not = "4K full width: turn Open Gate off, or pick 6016x4000 Open Gate.";
         if (why_not)
         {
             DBG_REASON(why_not);
@@ -5609,6 +5671,17 @@ static struct menu_entry raw_format_menu[] =
         .help       = "Bitrate of 12-bit Movie CRM. Only 287 Mbps was tried on the camera.",
         .shidden    = 1,   /* R8 only, Movie CRM only, see size_menus_update */
     },
+    {
+        .name    = "CRM quality",
+        .priv    = &crm_quality,
+        .max     = CRAW_CRX_QUALITY_MAX,
+        .choices = CHOICES("Best", "High", "Medium", "Low"),
+        .help    = "Lower: smaller files and longer clips, less fine detail.",
+        .help2   = "Canon's finest setting.\n"
+                   "Fine detail is rounded 2 times as much as with Best.\n"
+                   "Fine detail is rounded 4 times as much as with Best.\n"
+                   "Fine detail is rounded 8 times as much as with Best.\n",
+    },
     MENU_EOL,
 };
 
@@ -6215,6 +6288,7 @@ static unsigned int raw_rec_init()
     if (df) df->max = output_format_max;
 
     crx_size_index = crx_size_valid(crx_size_index);
+    crm_quality = COERCE(crm_quality, 0, CRAW_CRX_QUALITY_MAX);
     size_menus_update();
 
     /* f4k_patch() is deferred out of MODULE_INIT into f4k_prepare(). */
@@ -6245,6 +6319,12 @@ static unsigned int raw_rec_deinit()
     craw_crx_stop();
     r8_audio_end();
     f4k_unpatch();
+    if (raw_hfr_stream && settings_sem)
+    {
+        take_semaphore(settings_sem, 0);
+        raw_hfr_end();
+        give_semaphore(settings_sem);
+    }
     return 0;
 }
 
@@ -6270,6 +6350,7 @@ MODULE_CONFIGS_START()
     MODULE_CONFIG(max_area_mode)
     MODULE_CONFIG(aspect_ratio_index)
     MODULE_CONFIG(crx_size_index)
+    MODULE_CONFIG(crm_quality)
     MODULE_CONFIG(measured_write_speed)
     MODULE_CONFIG(pre_record)
     MODULE_CONFIG(rec_trigger)

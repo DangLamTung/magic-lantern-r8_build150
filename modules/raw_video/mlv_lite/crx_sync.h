@@ -121,9 +121,11 @@ static inline int crx_sync_frame_done(struct crx_sync *s, int accept, uint32_t n
     return done;
 }
 
-/* The buffer in work is free again. Interrupts off. Returns the frame that waited, now in work, or -1. */
+/* Call with interrupts disabled so it does not race with crx_sync_frame_done(). */
 static inline int crx_sync_release(struct crx_sync *s)
 {
+    s->busy = -1;
+    if (s->waiting < 0) return -1;
     s->busy = s->waiting;
     s->busy_seq = s->waiting_seq;
     s->waiting = -1;

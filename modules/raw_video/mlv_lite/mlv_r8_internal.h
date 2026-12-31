@@ -110,7 +110,7 @@ struct mlv_r8_crx_stat
 
 /* Shared mlv_lite.c state */
 extern int crx_supported, audio_supported, card_spanning, crx_size_index;
-extern int output_format, crm_bitrate_idx, mlv_audio, pre_record, rec_trigger, crx_status_lcd;
+extern int output_format, crm_bitrate_idx, crm_quality, mlv_audio, pre_record, rec_trigger, crx_status_lcd;
 extern const int bpp_container[], crm_bitrates[];
 extern int res_x, res_y, max_res_x, max_res_y;
 extern volatile int raw_recording_state;
@@ -236,5 +236,8 @@ void audio_finish(FILE **pf);
 /* mlv_r8_gyro.c */
 void gyro_clip_start(void);
 void gyro_clip_finish(void);
+
+/* from the ogate module, if loaded */
+extern WEAK_FUNC(ret_0) int ogate_is_active(void);
 
 #endif
