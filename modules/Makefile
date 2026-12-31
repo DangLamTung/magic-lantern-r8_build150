@@ -64,7 +64,8 @@ ML_MODULES = \
     batt_v \
     ogate \
     ogqpmax \
-    gyro_probe
+    gyro_probe \
+    heatlim
 
 .PHONY: clean $(BUILD_DIR)
 

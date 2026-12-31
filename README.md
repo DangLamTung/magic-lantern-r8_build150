@@ -33,6 +33,7 @@
 | **Film Simulation** — Film Shelf, PF3/User Def 1, Colour Creator, WB Shift, grain/halation | `fsgui`, `fspost`, `fshook` | ✅ PF3 → LiveView switching on R8; Film Shelf/creator QEMU-verified; `fspost`/`yuvhook` optional/experimental | [§ Film Sim](#film-simulation) |
 | **Open Gate 4K** — 3:2 `3840×2560`, 4K50 10-bit HEVC, cinema aspect presets | `ogate` | ✅ 8-bit 50p, 10-bit 25p, 10-bit 50p (continuous, card-limited) on R8; 1.90/2.00/2.39/2.70 presets. Known issue: autofocus is slower than stock and hunts | [§ Open Gate](#open-gate-4k--aspect-ratios) |
 | **Open Gate 10-bit stripe reduction** — narrower encoder QP range | `ogqpmax` | 🟡 range 12-20 at 25p: no visible stripes in the frames checked, not a full repair; 50p untested; OFF at every boot | [§ Open Gate](#open-gate-4k--aspect-ratios) |
+| **Heat limit** — housing may get 3, 6 or 10 °C warmer for longer recording, electronics limits stay Canon's | `heatlim` | 🟡 +10 °C recorded past Canon's limit on R8, not yet up to the raised one; Canon's limit by default | [docs/HEAT_LIMIT.md](docs/HEAT_LIMIT.md) |
 | **Gyro log for Gyroflow** — runs in parallel with REC, also with Open Gate | `gyro_probe` | 🟡 logging works on R8 (4K25 and Open Gate 25p); the aligned Open Gate file is checked on a computer with real clips, not yet written by the camera | [§ Gyro](#gyro-log-for-gyroflow) |
 | **Lossless** — uncompressed 14-bit RAW in an `.MLV`, readout/aspect/resolution control | `mlv_lite` | ✅ | [§ RAW & CRX](#raw--c-raw--canon-crx-encoder) |
 | **CRX** — Canon CR3 encoder, lossless, 14/12/10-bit, in an `.MLV` | `mlv_lite`, `craw_crx` | 🟡 1440p 12-bit 62 s and 6016×2516 10-bit 16.7 s, all frames decoded | [§ RAW & CRX](#raw--c-raw--canon-crx-encoder) |
@@ -396,7 +397,7 @@ export PATH="/path/to/arm-gnu-toolchain-13.3.../bin:$PATH"
 make -C platform/R8.150 CROSS_COMPILE=arm-none-eabi- build/autoexec.bin build/R8_150.sym
 
 # modules (each links against R8_150.sym; build the ones you need)
-for m in fsgui looks fspost dev_tools/fshook lvlut ogate ogqpmax xpan_mmu dev_tools/ogprobe audiose gyro_probe batt_v raw_video/mlv_lite; do
+for m in fsgui looks fspost dev_tools/fshook lvlut ogate ogqpmax xpan_mmu dev_tools/ogprobe audiose gyro_probe heatlim batt_v raw_video/mlv_lite; do
   make -C modules/$m CROSS_COMPILE=arm-none-eabi- || break
 done
 
