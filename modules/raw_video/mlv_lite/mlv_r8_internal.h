@@ -123,6 +123,8 @@ extern volatile struct frame_slot slots[MLV_MAX_SLOTS];
 extern int total_slot_count, valid_slot_count;
 extern volatile int slot_crx_bytes[MLV_MAX_SLOTS];
 extern void * crm_mem;
+extern uint64_t dram3_carry_ibus;
+extern int dram3_carry_size;
 extern void * spare_mem;
 extern int spare_mem_size;
 extern volatile int crm_clip;
@@ -171,6 +173,7 @@ extern WEAK_FUNC(ret_0) int edmac_copy_rectangle_ibus(uint64_t dst, uint64_t src
                                                       int w, int h);
 extern WEAK_FUNC(ret_0) const char * edmac_memcpy_dx_error(void);
 extern WEAK_FUNC(ret_0) int FIO_WriteFileIBus(FILE *stream, uint64_t ibus, size_t count);
+extern WEAK_FUNC(ret_0) int FIO_ReadFileIBus(FILE *stream, uint64_t ibus, size_t count);
 
 /* Shared mlv_lite.c helpers */
 uint32_t slot_read32(int i, int offset);
@@ -224,6 +227,7 @@ int crm_next_file(FILE **pf);
 int64_t crm_write(FILE **pf, void *ptr, int dram_ch, int size, int is_sound);
 int write_slots(FILE **pf, int first, int end, int group_size, int num_frames, int card_index);
 int write_log_text(char * buf, int size);
+int write_log_detail(char * buf, int size);
 void log_append(const char * path, const char * text, int len);
 const char * clip_name(void);
 void clip_log_write(const char * text, int len);

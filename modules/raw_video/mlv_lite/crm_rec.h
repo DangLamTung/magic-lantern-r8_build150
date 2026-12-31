@@ -18,6 +18,9 @@
 /* Memory for tables, header and sound; uncached, aligned to 64 bytes. */
 #define CRM_REC_MEM         0x480000
 
+/* Sound carried into the next .CRM file can also use this much DRAM Ch3. */
+#define CRM_CARRY_EXTRA     0x500000
+
 /* Offsets in a frame, which starts on a 512-byte sector */
 #define CRM_FRAME_CRX       34848       /* the CRX sample; before it: timecode and metadata */
 #define CRM_CMP1_SIZE       64          /* main header of codec 13; it goes into the file header */
@@ -95,8 +98,11 @@ void crm_rec_sound_written(int64_t offset);
  * it went, and go on until nothing is left. */
 int crm_rec_carry_left(void);
 int crm_rec_carry_load(FILE *f);
+int crm_rec_carry_load_extra(FILE *f);
 const void *crm_rec_carry(int *bytes);
+int crm_rec_carry_extra(uint64_t *ibus);
 void crm_rec_carry_written(int64_t offset);
+void crm_rec_set_extra(uint64_t ibus, int size);
 
 /* Write the header. Returns the number of frames in the file, 0 = nothing usable. */
 int crm_rec_finish(FILE *f, int64_t file_bytes);

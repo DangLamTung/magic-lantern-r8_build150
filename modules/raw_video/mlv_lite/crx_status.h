@@ -72,22 +72,33 @@ static inline int crx_watch_stuck(struct crx_watch * w, int recording, int done,
 /* ---- write speed ---- */
 
 #define WRITE_LOG_PERIOD_MS 5000
-#define WRITE_LOG_PERIODS   36
+#define WRITE_LOG_PERIODS   72
 
 struct write_log
 {
     int start_ms;
     int kb[WRITE_LOG_PERIODS], ms[WRITE_LOG_PERIODS];   /* the last one holds all the rest */
+    int sound_kb[WRITE_LOG_PERIODS], sound_ms[WRITE_LOG_PERIODS];
+    int wait_ms[WRITE_LOG_PERIODS];
+    int queue[WRITE_LOG_PERIODS];                       /* largest number of frames waiting */
+    int late[WRITE_LOG_PERIODS];                        /* crx_stat.late at the last sample */
+    int sound_count, sound_total_kb, sound_total_ms, sound_slowest_ms;
     int mem_kb[2], mem_ms[2];                           /* normal memory, DRAM Ch3 */
     int slowest_ms, slowest_kb, slowest_at;
 };
 
+static inline int write_log_period(const struct write_log * w, int t)
+{
+    int i = (t - w->start_ms) / WRITE_LOG_PERIOD_MS;
+    if (i < 0) i = 0;
+    if (i >= WRITE_LOG_PERIODS) i = WRITE_LOG_PERIODS - 1;
+    return i;
+}
+
 static inline void write_log_add(struct write_log * w, int t0, int t1, int kb, int dram3)
 {
     int ms = t1 - t0;
-    int i = (t0 - w->start_ms) / WRITE_LOG_PERIOD_MS;
-    if (i < 0) i = 0;
-    if (i >= WRITE_LOG_PERIODS) i = WRITE_LOG_PERIODS - 1;
+    int i = write_log_period(w, t0);
     w->kb[i] += kb;
     w->ms[i] += ms;
     w->mem_kb[dram3 ? 1 : 0] += kb;
@@ -98,6 +109,30 @@ static inline void write_log_add(struct write_log * w, int t0, int t1, int kb, i
         w->slowest_kb = kb;
         w->slowest_at = t0 - w->start_ms;
     }
+}
+
+static inline void write_log_add_sound(struct write_log * w, int t0, int t1, int kb)
+{
+    int ms = t1 - t0;
+    int i = write_log_period(w, t0);
+    w->sound_kb[i] += kb;
+    w->sound_ms[i] += ms;
+    w->sound_count++;
+    w->sound_total_kb += kb;
+    w->sound_total_ms += ms;
+    if (ms > w->sound_slowest_ms) w->sound_slowest_ms = ms;
+}
+
+static inline void write_log_add_wait(struct write_log * w, int t0, int t1)
+{
+    w->wait_ms[write_log_period(w, t0)] += t1 - t0;
+}
+
+static inline void write_log_sample(struct write_log * w, int t, int queue, int late)
+{
+    int i = write_log_period(w, t);
+    if (queue > w->queue[i]) w->queue[i] = queue;
+    w->late[i] = late;
 }
 
 /* MiB/s times 10 */

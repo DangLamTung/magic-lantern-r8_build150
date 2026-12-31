@@ -3,10 +3,19 @@
 
 /* ---- .CRM files, see crm_rec.h ---- */
 
+#define CRM_SWITCH_LOG 8
+static struct
+{
+    int ms, sound_ms, dram3_kb, sc;
+} switch_log[CRM_SWITCH_LOG];
+static int switch_count;
+
 /* The clip itself: metadata from the MLV headers, which are filled in for every clip. */
 REQUIRES(RawRecTask)
 const char * crm_clip_init()
 {
+    memset(switch_log, 0, sizeof(switch_log));
+    switch_count = 0;
     if (full_4k && !crx_size_fits) return f4k_why();
     if (full_4k && (full_4k_buffers < F4K_MIN_BUFFERS || !crm_mem))
     {
@@ -45,7 +54,9 @@ const char * crm_clip_init()
         .min = now.tm_min,
         .sec = now.tm_sec,
     };
-    return crm_rec_init(crm_mem, &info);
+    const char * err = crm_rec_init(crm_mem, &info);
+    crm_rec_set_extra(dram3_carry_ibus, dram3_carry_size);
+    return err;
 }
 
 /* Write the header and close the file. A file without frames is removed. */
@@ -101,6 +112,7 @@ static int crm_sound_waits;         /* sound did not fit into the file any more 
 REQUIRES(RawRecTask)
 int crm_next_file(FILE **pf)
 {
+    int t_start = get_ms_clock();
     char first[RAW_MOVIE_FILENAME_SIZE];
 
     /* The sound of the last frames; the next file starts with the sound of its first frame.
@@ -116,14 +128,15 @@ int crm_next_file(FILE **pf)
     crm_sound_waits = 0;
     crm_close_file(pf);
 
-    /* Sound for the frames that are still in memory is in the old file. All of it is read before
-     * the new file is created: that one is written in the card's speed class mode. */
+    /* Sound for the frames that are still in memory is in the old file. As much as fits is read
+     * before the new file is created: that one is written in the card's speed class mode. */
     FILE * old = 0;
     if (crm_rec_carry_left() && (old = FIO_OpenFile(chunk_filename[0], O_RDONLY | O_SYNC)))
     {
         crm_rec_carry_load(old);
-        /* More than fits (14 s, the card is far behind): the old file stays open, so the new one is
-         * a normal one. */
+        if (crm_rec_carry_left()) crm_rec_carry_load_extra(old);
+        /* More than fits in both areas (the card is far behind): the old file stays open, so the
+         * new one is a normal one. */
         if (!crm_rec_carry_left())
         {
             FIO_CloseFile(old);
@@ -141,6 +154,7 @@ int crm_next_file(FILE **pf)
         if (old) FIO_CloseFile(old);
         return 0;
     }
+    int new_sc = clip_file_is_sc();
 
     written_chunk[0] = crm_rec_open(f);
     written_total[0] += written_chunk[0];
@@ -153,12 +167,42 @@ int crm_next_file(FILE **pf)
     *pf = f;
 
     int bytes, ok = 1;
+    int64_t offset;
     const void * sound;
+    int carried = 0, dram3_bytes = 0;
+    if (ok && (sound = crm_rec_carry(&bytes)))
+    {
+        offset = crm_write(pf, (void *) sound, 0, bytes, 1);
+        ok = offset >= 0;
+        if (ok)
+        {
+            crm_rec_carry_written(offset);
+            carried += bytes;
+        }
+    }
+    uint64_t ibus = 0;
+    int extra = ok ? crm_rec_carry_extra(&ibus) : 0;
+    if (ok && extra)
+    {
+        offset = crm_write(pf, (void *)(uint32_t) ibus, (int)(ibus >> 32), extra, 1);
+        ok = offset >= 0;
+        if (ok)
+        {
+            crm_rec_carry_written(offset);
+            carried += extra;
+            dram3_bytes += extra;
+        }
+    }
+    if (ok && old) crm_rec_carry_load(old);
     while (ok && (sound = crm_rec_carry(&bytes)))
     {
-        int64_t offset = crm_write(pf, (void *) sound, 0, bytes, 1);
+        offset = crm_write(pf, (void *) sound, 0, bytes, 1);
         ok = offset >= 0;
-        if (ok) crm_rec_carry_written(offset);
+        if (ok)
+        {
+            crm_rec_carry_written(offset);
+            carried += bytes;
+        }
         if (ok && old) crm_rec_carry_load(old);
     }
     if (old) FIO_CloseFile(old);
@@ -168,6 +212,15 @@ int crm_next_file(FILE **pf)
     while (ok && !audio_active && (silence = crm_rec_sound_chunk(&bytes, CRM_SOUND_ALL)))
     {
         ok = crm_write_sound(pf, silence, bytes) > 0;
+    }
+
+    if (switch_count < CRM_SWITCH_LOG)
+    {
+        switch_log[switch_count].ms = get_ms_clock() - t_start;
+        switch_log[switch_count].sound_ms = carried / 192;
+        switch_log[switch_count].dram3_kb = dram3_bytes / 1024;
+        switch_log[switch_count].sc = new_sc;
+        switch_count++;
     }
     return ok;
 }
@@ -249,6 +302,11 @@ int write_slots(FILE **pf, int first, int end, int group_size, int num_frames, i
     crx_status.write_kb = group_size / 1024;
     rec_step(REC_STEP_WRITE);
     int t0 = get_ms_clock();
+    if (card_index == 0)
+    {
+        int queue = MOD(writing_queue_tail - writing_queue_head, COUNT(writing_queue));
+        write_log_sample(&write_log, t0, queue, crx_stat.late);
+    }
     int ok = write_slots_now(pf, first, end, group_size, num_frames, card_index);
     if (card_index == 0) write_log_add(&write_log, t0, get_ms_clock(), group_size / 1024, dram3);
     rec_step(before);
@@ -274,6 +332,84 @@ int write_log_text(char * buf, int size)
         w->mem_kb[1] / 1024, write_log_speed(w->mem_kb[1], w->mem_ms[1]),
         w->slowest_kb, w->slowest_ms, w->slowest_at);
     return MIN(len, size - 1);
+}
+
+static int log_len_add(int len, int n, int size)
+{
+    if (n < 0) n = 0;
+    if (len > size - 1) len = size - 1;
+    if (n > size - 1 - len) return size - 1;
+    return len + n;
+}
+
+/* more lines for the clip log: sound writes, wait, queue and repeated frames per period */
+REQUIRES(RawRecTask)
+int write_log_detail(char * buf, int size)
+{
+    if (!buf || size <= 0) return 0;
+    const struct write_log * w = &write_log;
+    int len = 0;
+    int n;
+
+    n = snprintf(buf + len, (size_t)(size - len), "sound writes: %d, %d KB, %d ms, slowest %d ms\n",
+                 w->sound_count, w->sound_total_kb, w->sound_total_ms, w->sound_slowest_ms);
+    len = log_len_add(len, n, size);
+
+    int last = WRITE_LOG_PERIODS - 1;
+    while (last > 0 && !w->ms[last]) last--;
+
+    n = snprintf(buf + len, (size_t)(size - len), "sound ms per %d s:", WRITE_LOG_PERIOD_MS / 1000);
+    len = log_len_add(len, n, size);
+    for (int i = 0; i <= last; i++)
+    {
+        n = snprintf(buf + len, (size_t)(size - len), " %d", w->sound_ms[i]);
+        len = log_len_add(len, n, size);
+    }
+    n = snprintf(buf + len, (size_t)(size - len), "\n");
+    len = log_len_add(len, n, size);
+
+    n = snprintf(buf + len, (size_t)(size - len), "wait ms per %d s:", WRITE_LOG_PERIOD_MS / 1000);
+    len = log_len_add(len, n, size);
+    for (int i = 0; i <= last; i++)
+    {
+        n = snprintf(buf + len, (size_t)(size - len), " %d", w->wait_ms[i]);
+        len = log_len_add(len, n, size);
+    }
+    n = snprintf(buf + len, (size_t)(size - len), "\n");
+    len = log_len_add(len, n, size);
+
+    n = snprintf(buf + len, (size_t)(size - len), "frames waiting per %d s (max):", WRITE_LOG_PERIOD_MS / 1000);
+    len = log_len_add(len, n, size);
+    for (int i = 0; i <= last; i++)
+    {
+        n = snprintf(buf + len, (size_t)(size - len), " %d", w->queue[i]);
+        len = log_len_add(len, n, size);
+    }
+    n = snprintf(buf + len, (size_t)(size - len), "\n");
+    len = log_len_add(len, n, size);
+
+    n = snprintf(buf + len, (size_t)(size - len), "repeated per %d s:", WRITE_LOG_PERIOD_MS / 1000);
+    len = log_len_add(len, n, size);
+    int late = 0;
+    for (int i = 0; i <= last; i++)
+    {
+        int now = (w->ms[i] || w->kb[i]) ? w->late[i] : late;
+        n = snprintf(buf + len, (size_t)(size - len), " %d", now - late);
+        len = log_len_add(len, n, size);
+        late = now;
+    }
+    n = snprintf(buf + len, (size_t)(size - len), "\n");
+    len = log_len_add(len, n, size);
+
+    for (int i = 0; i < switch_count; i++)
+    {
+        n = snprintf(buf + len, (size_t)(size - len),
+                     "file switch %d: %d ms, sound carried %d ms (%d KB in DRAM Ch3), card video mode %s\n",
+                     i + 1, switch_log[i].ms, switch_log[i].sound_ms, switch_log[i].dram3_kb,
+                     switch_log[i].sc ? "yes" : "no");
+        len = log_len_add(len, n, size);
+    }
+    return len;
 }
 
 /* after REC: add to ML/LOGS/M23-1136.LOG, named after the clip. Append, as names repeat
@@ -376,7 +512,9 @@ static int crm_write_sound(FILE **pf, void *chunk, int bytes)
     int64_t offset = crm_write(pf, chunk, 0, bytes, 1);
     crm_sound_waits = offset == CRM_LATER;
     if (offset < 0) return offset == CRM_LATER ? 0 : -1;
-    writing_time[0] += get_ms_clock() - t0;
+    int t1 = get_ms_clock();
+    write_log_add_sound(&write_log, t0, t1, bytes / 1024);
+    writing_time[0] += t1 - t0;
     crm_rec_sound_written(offset);
     return 1;
 }

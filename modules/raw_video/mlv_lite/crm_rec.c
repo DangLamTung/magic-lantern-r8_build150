@@ -7,6 +7,7 @@
 #ifndef CRM_HOST_TEST
 /* data synchronization barrier; modules are built for ARMv5, which has no dsb instruction */
 #define CRM_BARRIER() __asm__ __volatile__ ("mcr p15, 0, %0, c7, c10, 4" :: "r" (0) : "memory")
+extern WEAK_FUNC(ret_0) int FIO_ReadFileIBus(FILE *stream, uint64_t ibus, size_t count);
 #endif
 
 _Static_assert(CRM_FRAME_CRX == CRM_CRX_AT && CRM_CMP1_SIZE == CRM_CFG_BYTES, "crm_template.h");
@@ -72,8 +73,13 @@ static struct
 /* Sound is written as it comes, frames after they waited in memory. So at the end of a file it has
  * sound that belongs to the next one. first, end: chunks in sounds[] still to be read; skip: samples
  * of the first one that stay, samples: its length before it was cut. Loaded: chunks done to
- * loaded - 1, sectors from the start of the memory; bytes: all of them. */
-static struct { int first, end, skip, samples, done, loaded, bytes; } carry;
+ * loaded - 1, sectors from the start of their area; bytes: all of them. split: loaded after the
+ * first area; extra_bytes: bytes in DRAM Ch3. */
+static struct { int first, end, skip, samples, done, loaded, bytes, split, extra_bytes; } carry;
+
+/* DRAM Ch3 area for carried sound; the CPU can't read it */
+static uint64_t extra_ibus;
+static int extra_size;
 
 static struct
 {
@@ -141,6 +147,8 @@ const char *crm_rec_init(void *mem, const struct crm_rec_info *info)
     memset(&movie, 0, sizeof(movie));
     memset(&shot, 0, sizeof(shot));
     memset(&carry, 0, sizeof(carry));
+    extra_ibus = 0;
+    extra_size = 0;
     expo_n = 0;
     frame_n = sound_n = 0;
     next_number = -1;
@@ -408,6 +416,42 @@ int crm_rec_carry_load(FILE *f)
         used += (bytes + SECTOR - 1) & ~(SECTOR - 1);
     }
     carry.bytes = used;
+    carry.split = carry.loaded;
+    CRM_BARRIER();
+    return used;
+}
+
+void crm_rec_set_extra(uint64_t ibus, int size)
+{
+    extra_ibus = size > 0 ? ibus : 0;
+    extra_size = size > 0 ? size : 0;
+}
+
+int crm_rec_carry_load_extra(FILE *f)
+{
+    int used = 0;
+    carry.extra_bytes = 0;
+    if (!extra_size || !f || carry.skip || carry.samples) return 0;
+    while (carry.first < carry.end)
+    {
+        const struct crm_sound *from = &sounds[carry.first];
+        int samples = (int) from->samples;
+        int size = (samples * 4 + SECTOR - 1) & ~(SECTOR - 1);
+        if (used + size > extra_size) break;            /* next time */
+        if (FIO_SeekSkipFile(f, (int64_t) from->sector << 9, SEEK_SET) < 0 ||
+            FIO_ReadFileIBus(f, extra_ibus + used, size) != size)
+        {
+            break;                                      /* the rest stays in the old file */
+        }
+
+        sounds[carry.loaded].samples = samples;
+        sounds[carry.loaded].sector = (uint32_t)(used >> 9);
+        carry.loaded++;
+        carry.first++;
+        carry.skip = carry.samples = 0;
+        used += size;
+    }
+    carry.extra_bytes = used;
     CRM_BARRIER();
     return used;
 }
@@ -418,10 +462,17 @@ const void *crm_rec_carry(int *bytes)
     return carry.bytes ? head + ZERO_SIZE : 0;
 }
 
+int crm_rec_carry_extra(uint64_t *ibus)
+{
+    if (ibus) *ibus = extra_ibus;
+    return carry.extra_bytes;
+}
+
 void crm_rec_carry_written(int64_t offset)
 {
     int64_t samples = 0;
-    for (; carry.done < carry.loaded; carry.done++)
+    int end = carry.bytes ? carry.split : carry.loaded;
+    for (; carry.done < end; carry.done++)
     {
         sounds[carry.done].sector += (uint32_t)(offset >> 9);
         samples += sounds[carry.done].samples;
@@ -429,8 +480,15 @@ void crm_rec_carry_written(int64_t offset)
     sound_n = carry.done;
     snd.silence = samples < snd.silence ? snd.silence - (int) samples : 0;
     stat.carried_ms += (int)(samples / 48);
-    memset(head + ZERO_SIZE, 0, carry.bytes);
-    carry.bytes = 0;
+    if (carry.bytes)
+    {
+        memset(head + ZERO_SIZE, 0, carry.bytes);
+        carry.bytes = 0;
+    }
+    else
+    {
+        carry.extra_bytes = 0;
+    }
 }
 
 /* The first sample in this file must belong to its first frame. */
@@ -492,7 +550,7 @@ void *crm_rec_sound_chunk(int *bytes, int which)
     }
 
     int skip = snd.skip < snd.in_left ? (int) snd.skip : snd.in_left;   /* fill is 0 here */
-    snd.in += skip;
+    if (snd.in) snd.in += skip;
     snd.in_left -= skip;
     snd.skip -= skip;
     snd.pos += skip;
@@ -504,7 +562,7 @@ void *crm_rec_sound_chunk(int *bytes, int which)
         uint32_t v = snd.in[i];
         out[i] = (v & 0x00FF00FF) << 8 | (v >> 8 & 0x00FF00FF);
     }
-    snd.in += n;
+    if (snd.in) snd.in += n;
     snd.in_left -= n;
     snd.fill += n;
 
