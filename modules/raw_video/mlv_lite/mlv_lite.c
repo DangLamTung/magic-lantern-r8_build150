@@ -877,7 +877,12 @@ void update_resolution_params()
     {
         /* assume the compressed output will not exceed uncompressed frame size */
         /* max frame size for the lossless routine also has unusual alignment requirements */
-        if (OUTPUT_CRM)
+        if (OUTPUT_MOVIE_CRM)
+        {
+            max_frame_size = movie_crm_max_frame_size(frame_size_padded, CRM_FRAME_CRX,
+                                                      crm_bitrates[crm_bitrate_idx], video_mode_fps);
+        }
+        else if (OUTPUT_CRM)
         {
             max_frame_size = crm_max_frame_size(frame_size_padded, CRM_FRAME_CRX);
         }
