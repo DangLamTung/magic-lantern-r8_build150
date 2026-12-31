@@ -1053,6 +1053,7 @@ int og_hivtbl_applied;
 int og_armed_valid;
 int og_allow_hfr;
 int og_hfr_10bit;   /* preset riêng cho 10-bit 4K50: dùng M1 106.25 MiB */
+int og_raw_only;    /* 6192x4120 sensor only (stock 2160p LV/YUV) for lighter RAW 50p */
 int og_force_sblob;
 static int og_armed_crop;
 static int og_armed_res;
@@ -1070,15 +1071,14 @@ int ogate_want_sblob(void) {
 
 /* Which buffer/timing layout the current preset flags ask for. */
 int ogate_layout_id(void) {
+  if (og_raw_only)
+    return 6;
   if (ogate_want_sblob())
     return 2;
   if (!og_allow_hfr)
     return 1;
   return og_hfr_10bit ? 4 : 3;
 }
-
-/* from mlv_lite, if that module is loaded */
-extern WEAK_FUNC(ret_0) int raw_video_is_on(void);
 
 /* ROM pages and encoder tables must not change under a running recording.
  * Call before touching any preset flag. */

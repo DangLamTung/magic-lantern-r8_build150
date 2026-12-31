@@ -2231,8 +2231,30 @@ static void module_load_task(void* unused)
     char *lockstr = "If you can read this, ML crashed last time. To save from faulty modules, autoload gets disabled.";
 #ifdef CONFIG_R8
     /* Wait for Canon SensorDriverState + LiveView to finish cold boot before
-     * scanning 24+ .mo files and invoking TCC, preventing INT-10h (SensorDriverState.c:2858). */
+     * scanning .mo files and invoking TCC, preventing Photo-mode boot races
+     * (ImgScheStateShootNormal.c:1350 / Prima::SensorDriverState.c:2858).
+     * Wait for row != 9 and 0x16038/0x1603C non-zero for 1 s consecutively,
+     * capped at 8 s so PLAY/MENU/standby boots still load modules. */
     msleep(2000);
+    {
+        int stable = 0;
+        for (int w = 0; w < 80; w++)
+        {
+            uint32_t row = *(volatile uint32_t *)0x00016D1Cu;
+            uint32_t sd1 = *(volatile uint32_t *)0x00016038u;
+            uint32_t sd2 = *(volatile uint32_t *)0x0001603Cu;
+            if (row != 9u && sd1 != 0u && sd2 != 0u)
+            {
+                if (++stable >= 10)
+                    break;
+            }
+            else
+            {
+                stable = 0;
+            }
+            msleep(100);
+        }
+    }
 #endif
 
     if(!module_autoload_disabled)
