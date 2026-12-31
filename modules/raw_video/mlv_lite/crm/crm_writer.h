@@ -26,6 +26,10 @@
 #define CRM_CMT3_MODEL_AT       2438u       /* template offset, little-endian u32 */
 
 #define CRM_CFG_BYTES           64u         /* CRX configuration (codec 13 main header) */
+#define CRM_CFG_MAX_BYTES       128u        /* codec 16 movie CRM may append a 32-byte RC/FPS block */
+#define CRM_CMP1_AT             25595u      /* CMP1 box start in crm_head.dat */
+#define CRM_CMP1_DATA_AT        25603u      /* CMP1 payload start (CRMK_CFG) */
+#define CRM_CMP1_END_AT         25667u      /* CMP1 payload end (CRM_CMP1_DATA_AT + CRM_CFG_BYTES) */
 #define CRM_SND_MAX_PER_FRAME   1048576u    /* sanity limit on one frame's sound samples */
 
 
@@ -102,7 +106,8 @@ struct crm_shot
 struct crm_movie
 {
     uint32_t width, height;
-    const uint8_t *cfg;             /* CRM_CFG_BYTES */
+    const uint8_t *cfg;             /* cfg_bytes (or CRM_CFG_BYTES when 0) */
+    uint32_t cfg_bytes;             /* 0 = CRM_CFG_BYTES (64), or 64..CRM_CFG_MAX_BYTES (4-byte aligned) */
     struct crm_rate rate;
     uint32_t qt_time;               /* seconds since 1904-01-01, 0 = unknown */
     uint32_t iso;                   /* 0 = unknown: the template's value stays */
@@ -341,6 +346,8 @@ static __attribute__((noinline)) uint32_t crm_header(uint8_t *out, uint32_t cap,
                                                      const struct crm_movie *mv, uint64_t file_bytes)
 {
     if (!t || !t->frames || !mv || !mv->cfg || !mv->rate.scale || cap > CRM_REGION) return 0;
+    const uint32_t cfg_bytes = mv->cfg_bytes ? mv->cfg_bytes : CRM_CFG_BYTES;
+    if (cfg_bytes < CRM_CFG_BYTES || cfg_bytes > CRM_CFG_MAX_BYTES || (cfg_bytes & 3u)) return 0;
     const uint32_t n = t->frames;
     uint64_t samples = 0;
     uint32_t cnt[3] = { n, t->sounds, 0 }, prev = 0;
@@ -434,6 +441,24 @@ static __attribute__((noinline)) uint32_t crm_header(uint8_t *out, uint32_t cap,
             case CRMK_SSC_N:     crm_be32(p, cnt[2]); break;
             default:             return 0;
         }
+    }
+
+    /* Expand CMP1 (and its 8 enclosing boxes) when movie CRM supplies a longer main header.
+     * All 8 offsets sit strictly before crm_ins[0] (25812) and CRM_SOUN_AT (25828), so they
+     * have not shifted yet. */
+    if (cfg_bytes > CRM_CFG_BYTES)
+    {
+        static const uint32_t cmp1_ancestors[8] = {
+            CRM_MOOV_AT, 25244u, 25344u, 25417u, 25481u, 25489u, 25505u, CRM_CMP1_AT
+        };
+        const uint32_t delta = cfg_bytes - CRM_CFG_BYTES;
+        if (CRM_REGION - 16u - o < delta + 1024u || memcmp(out + CRM_CMP1_AT + 4u, "CMP1", 4))
+            return 0;
+        memmove(out + CRM_CMP1_END_AT + delta, out + CRM_CMP1_END_AT, o - CRM_CMP1_END_AT);
+        memcpy(out + CRM_CMP1_DATA_AT, mv->cfg, cfg_bytes);
+        for (uint32_t k = 0; k < 8u; k++)
+            crm_be32(out + cmp1_ancestors[k], crm_rd_be32(out + cmp1_ancestors[k]) + delta);
+        o += delta;
     }
 
     crm_le32(out + crm_moved(CRM_CMT3_MODEL_AT, cnt), CRM_MODEL_R5);

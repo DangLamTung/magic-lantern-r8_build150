@@ -28,7 +28,7 @@
  * (0xE0882FC6; the second one is used when the part wraps around). Lossless has 4 parts,
  * lossy 40 or 41, so a lossy frame has 41 to 83 entries. */
 #define CRAW_CRX_MAX_CHUNKS 83
-#define CRAW_CRX_MAX_CMP1   256     /* 52 on R8 lossless, 64 on R6 lossy */
+#define CRAW_CRX_MAX_CMP1   256     /* 52 on R8 lossless, 64 on R6 lossy, 96 movie CRM */
 
 struct craw_crx_frame
 {
@@ -52,6 +52,9 @@ struct craw_crx_frame
  * quality: lossy only, 0 = Canon's finest, up to CRAW_CRX_QUALITY_MAX for smaller files.
  * Returns 0, or < 0 with the reason in craw_crx_error(). */
 int  craw_crx_start(int w, int h, int bpp, int line_px, int lossy, int quality);
+
+/* The same for Canon's movie CRM encoder: 12-bit, lossy with a fixed bitrate. fps_x100: 2398, 2400, ... */
+int  craw_crx_start_movie(int w, int h, int bpp, int line_px, int mbps, int fps_x100);
 
 /* Hand the encoder back to Canon. Safe to call twice. */
 void craw_crx_stop(void);

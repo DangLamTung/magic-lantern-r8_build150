@@ -55,6 +55,7 @@ void f4k_release(int buffer);
 void f4k_stop(void);
 
 uint8_t *f4k_buffer(int buffer);
+uint32_t f4k_time_us(int buffer);               /* DIGIC timer when Canon asked for its address */
 uint32_t f4k_number(int buffer);                /* counts all LiveView frames, also those not written */
 uint32_t f4k_frames(void);
 

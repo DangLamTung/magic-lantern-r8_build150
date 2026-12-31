@@ -180,6 +180,7 @@ static CONFIG_INT("raw.aspect.ratio", aspect_ratio_index, 10);
 CONFIG_INT("raw.crx_size", crx_size_index, CRX_SIZE_4K_FULL);
 CONFIG_INT("raw.crm_quality", crm_quality, 0);
 #define FULL_4K (OUTPUT_CRX && crx_size_index == CRX_SIZE_4K_FULL)      /* selected; see full_4k */
+#define OPEN_GATE_6K (OUTPUT_CRX && crx_size_index == CRX_SIZE_OPEN_GATE)
 
 static CONFIG_INT("raw.write.speed", measured_write_speed, 0);
 static int measured_write_speeds[CARD_COUNT] = {0};
@@ -215,12 +216,14 @@ static CONFIG_INT("raw.sync_beep", sync_beep, 1);
 CONFIG_INT("raw.audio", mlv_audio, 0);
 
 CONFIG_INT("raw.output_format", output_format, 3);
+CONFIG_INT("raw.crm_bitrate", crm_bitrate_idx, 3);
+const int crm_bitrates[] = { 172, 210, 250, 287, 344, 420 };    /* Mbps, all from Canon's table */
 /* mirror of Canon's "Standby: Low res." movie setting */
 static CONFIG_INT("raw.standby_low_res", standby_low_res, 1);
 CONFIG_INT("raw.crx_status_lcd", crx_status_lcd, 0);
 static CONFIG_INT("raw.speed_class", speed_class, 0);   /* R8: Canon CreateSC / VSC file mode, see r8_card.c */
 /* container BPP (variable for uncompressed and CRX, always 14 for lossless JPEG) */
-const int bpp_container[] = { 14, 12, 10, 14, 14, 14, 14, 12, 10, 12 };
+const int bpp_container[] = { 14, 12, 10, 14, 14, 14, 14, 12, 10, 12, 12 };
 
 /* "fake" lower bit depths using digital gain (for lossless JPEG) */
 //static const int bpp_digi_gain[] = { 14, 14, 14, 14, 12, 11, 10,  9,  8 };
@@ -979,6 +982,7 @@ static int get_estimated_compression_ratio()
             return 45;
         /* the R6 port writes 65 MB/s at 4352x2448 25p: about 2 bits per pixel */
         case OUTPUT_12BIT_CRM:
+        case OUTPUT_12BIT_MOVIE_CRM:
             return 14;
         default:
             /* handle possible overflows from old config */
@@ -1214,6 +1218,10 @@ static MENU_UPDATE_FUNC(crx_size_check)
     {
         MENU_SET_WARNING(MENU_WARN_NOT_WORKING, "%s", f4k_why());
     }
+    else if (OPEN_GATE_6K && raw_video_enabled && lv && max_res_x > 0 && !crx_size_fits)
+    {
+        MENU_SET_WARNING(MENU_WARN_NOT_WORKING, "RAW video off, Open Gate 24-30p on, then RAW video on.");
+    }
     else if (OUTPUT_CRX && raw_video_enabled && lv && max_res_x > 0 && !crx_size_fits)
     {
         MENU_SET_WARNING(MENU_WARN_NOT_WORKING, "Max %dx%d now. Use Canon 4K/crop, Standby low res OFF.",
@@ -1221,8 +1229,9 @@ static MENU_UPDATE_FUNC(crx_size_check)
     }
 }
 
-/* from the ogate module, if it is loaded: Open Gate is on, or about to be */
+/* from the ogate module, if it is loaded: Open Gate is on, or about to be; the 3:2 sensor readout is set up */
 extern WEAK_FUNC(ret_0) int ogate_is_active(void);
+extern WEAK_FUNC(ret_0) int ogate_raw_ready(void);
 
 /* for gyroprb and ogate: they stay away while RAW video is on */
 int raw_video_is_on(void)
@@ -1234,7 +1243,8 @@ int raw_video_is_on(void)
 static const char *raw_not_now(void)
 {
     if (video_mode_fps > 30) return "RAW video needs 24/25/30p, not 50p/60p.";
-    if (ogate_is_active()) return "RAW video: turn Open Gate off first.";
+    if (ogate_is_active() && FULL_4K) return "4K full width: turn Open Gate off first.";
+    if (ogate_is_active() && !ogate_raw_ready()) return "RAW video: needs Open Gate 24-30p, or Open Gate off.";
     return NULL;
 }
 
@@ -1445,10 +1455,11 @@ static struct menu_entry * raw_menu_entry_by_priv(struct menu_entry *arr, void *
 static void size_menus_update()
 {
     raw_menu_entry_by_priv(raw_format_menu, &crx_size_index)->shidden     = !OUTPUT_CRX;
-    raw_menu_entry_by_priv(raw_format_menu, &crm_quality)->shidden        = !OUTPUT_CRM;
+    raw_menu_entry_by_priv(raw_format_menu, &crm_quality)->shidden        = !OUTPUT_CRM || OUTPUT_MOVIE_CRM;
     raw_menu_entry_by_priv(raw_format_menu, &resolution_index_x)->shidden = OUTPUT_CRX;
     raw_menu_entry_by_priv(raw_format_menu, &max_area_mode)->shidden      = OUTPUT_CRX;
     raw_menu_entry_by_priv(raw_format_menu, &aspect_ratio_index)->shidden = OUTPUT_CRX;
+    raw_menu_entry_by_priv(raw_format_menu, &crm_bitrate_idx)->shidden    = !OUTPUT_MOVIE_CRM;
 }
 
 /* Cameras with CRX have no lossless JPEG. Uncompressed 12/10-bit is left out too (CRX saves the
@@ -1781,7 +1792,7 @@ void add_slots(intptr_t ptr, int size, int dram_ch, int max_frame_size)
     }
 }
 
-/* FULL_4K: take the buffers, and the memory for the .CRM header, from the start of the blocks */
+/* Take the buffers of FULL_4K, and the memory for the .CRM header, from the start of the blocks */
 REQUIRES(settings_sem)
 void full_4k_alloc(struct memSuite * mem_suite)
 {
@@ -1790,11 +1801,12 @@ void full_4k_alloc(struct memSuite * mem_suite)
     {
         intptr_t block = (intptr_t) GetMemoryAddressOfMemoryChunk(chunk);
         int size = GetSizeOfMemoryChunk(chunk);
+        if ((void *) block == fullsize_buffers[0]) continue;
         intptr_t ptr = (block + 63) & ~63;
         intptr_t end = block + size;
         full_4k_largest = MAX(full_4k_largest, size);
 
-        while (full_4k_buffers < F4K_MAX_BUFFERS && ptr + F4K_BUFFER <= end && f4k_usable((void *) ptr))
+        while (full_4k && full_4k_buffers < F4K_MAX_BUFFERS && ptr + F4K_BUFFER <= end && f4k_usable((void *) ptr))
         {
             full_4k_buffer[full_4k_buffers++] = (void *) ptr;
             ptr += F4K_BUFFER;
@@ -1841,7 +1853,7 @@ int add_mem_suite(struct memSuite * mem_suite, int chunk_index, int max_frame_si
                 size -= fullres_buf_size;
                 printf("%x: %s after full-res buffer.\n", ptr, format_memory_size(size));
             }
-            else if (full_4k)
+            else
             {
                 int used = full_4k_used_size((void*)ptr);
                 ptr += used;
@@ -1904,7 +1916,7 @@ void alloc_dram3()
 REQUIRES(settings_sem)
 void free_buffers()
 {
-    if (crx_stuck) return;      /* the encoder or the DMA may still write to them */
+    if (crx_stuck || movie_crm_stuck()) return;     /* the encoder or the DMA may still use them */
 
     /* invalidate current buffers */
     configured_max_frame_size = 0;
@@ -1947,7 +1959,7 @@ REQUIRES(settings_sem)
 void realloc_buffers()
 {
     /* reallocate all memory from Canon */
-    if (crx_stuck) return;
+    if (crx_stuck || movie_crm_stuck()) return;
     info_led_on();
     free_buffers();
 
@@ -1982,11 +1994,12 @@ int setup_buffers()
      * todo: double-check (for now, allocate a bit more, just in case)
      */
     int fullres_buf_size = raw_info.width * (raw_info.height + 2) * BPP/8;
+    int picture_size = (fullres_buf_size + 63) & ~63;
 
     if (OUTPUT_CRM)
     {
         /* the memory for the .CRM header is at the end of the full-size buffer */
-        fullres_buf_size = ((fullres_buf_size + 63) & ~63) + 64 + CRM_REC_MEM;
+        fullres_buf_size = picture_size + 64 + CRM_REC_MEM;
     }
 
     if (full_4k)
@@ -2054,6 +2067,19 @@ int setup_buffers()
         printf("Trying double buffering (SRM)...\n");
         fullsize_buffers[0] = alloc_fullsize_buffer(srm_mem_suite, fullres_buf_size);
     }
+    int buf_size = fullres_buf_size;
+    if (!fullsize_buffers[0] && OUTPUT_CRM)
+    {
+        /* Open Gate: 37 MB, and the largest block has 37 to 45. The .CRM header goes to another block. */
+        buf_size = picture_size;
+        fullsize_buffers[0] = alloc_fullsize_buffer(shoot_mem_suite, buf_size);
+        if (!fullsize_buffers[0]) fullsize_buffers[0] = alloc_fullsize_buffer(srm_mem_suite, buf_size);
+        if (fullsize_buffers[0])
+        {
+            full_4k_alloc(shoot_mem_suite);
+            full_4k_alloc(srm_mem_suite);
+        }
+    }
     if (!fullsize_buffers[0])
     {
         /* still unsuccessful? */
@@ -2072,7 +2098,7 @@ int setup_buffers()
         return 0;
     }
 
-    if (OUTPUT_CRM && fullsize_buffers[0] != fullsize_buffers[1])
+    if (OUTPUT_CRM && buf_size == fullres_buf_size && fullsize_buffers[0] != fullsize_buffers[1])
     {
         uint32_t end = (uint32_t) fullsize_buffers[0] + fullres_buf_size;
         crm_mem = UNCACHEABLE((end - CRM_REC_MEM) & ~63);
@@ -2080,9 +2106,9 @@ int setup_buffers()
 
     /* allocate frame slots from the two memory suites */
     int chunk_index = 0;
-    chunk_index = add_mem_suite(shoot_mem_suite, chunk_index, max_frame_size, fullres_buf_size);
+    chunk_index = add_mem_suite(shoot_mem_suite, chunk_index, max_frame_size, buf_size);
     printf("%d slots from shoot_malloc.\n", valid_slot_count);
-    chunk_index = add_mem_suite(srm_mem_suite, chunk_index, max_frame_size, fullres_buf_size);
+    chunk_index = add_mem_suite(srm_mem_suite, chunk_index, max_frame_size, buf_size);
     add_dram3_slots(max_frame_size);
 
     if (0)
@@ -3532,6 +3558,7 @@ void process_frame(int next_fullsize_buffer_pos)
     {
         /* okay */
         slots[capture_slot].frame_number = frame_count;
+        slots[capture_slot].crm_number = frame_count - 1 + crx_stat.slow;
         slots[capture_slot].status = SLOT_CAPTURING;
         frame_add_checks(capture_slot);
 
@@ -4951,6 +4978,7 @@ cleanup:
         if (crm_clip && dbg_frames_written)
         {
             int lost, frames = crm_rec_frames(&lost);
+            lost = MAX(lost - crx_stat.slow, 0);
             const char * gyro = gyro_raw_result();
             NotifyBox(10000, "%s.CRM: %d frames, %d lost\n%d KB/frame, %s\n%s%s%s", clip_name(), frames, lost,
                       (int)(crx_stat.size_sum / MAX(crx_stat.frames, 1) / 1024),
@@ -5158,6 +5186,7 @@ static struct menu_entry raw_format_menu[] =
                  "Same view as Canon 4K, needs a 12-bit format. Canon 4K, no crop.\n"
                  "3:2 from the middle of the sensor. Canon 4K, Standby low res OFF.\n"
                  "4K UHD from the middle of the sensor, 1.6x crop. Canon 4K.\n"
+                 "Whole 3:2 sensor. Open Gate 24-30p on first, then RAW video.\n"
                  "5K 16:9 from the middle of the sensor, 1.2x crop. Canon 4K.\n"
                  "Full sensor width, 1.90:1. Canon 4K, Standby low res OFF.\n"
                  "For anamorphic lenses. Canon 4K, Standby low res OFF.\n"
@@ -5182,7 +5211,7 @@ static struct menu_entry raw_format_menu[] =
     {
         .name       = "Data format",
         .priv       = &output_format,
-        .max        = OUTPUT_12BIT_CRM,
+        .max        = OUTPUT_12BIT_MOVIE_CRM,
         .select     = output_format_select,
         .update     = output_format_update,
         .choices    = CHOICES(
@@ -5196,6 +5225,7 @@ static struct menu_entry raw_format_menu[] =
                         "12-bit CRX lossless",
                         "10-bit CRX lossless",
                         "12-bit CRM (lossy)",
+                        "12-bit Movie CRM (CBR)",
                       ),
         .help       = "Choose the output format (bit depth, compression) for the raw stream:",
         .help2      = "14-bit: native uncompressed format used in Canon firmware.\n"
@@ -5208,6 +5238,22 @@ static struct menu_entry raw_format_menu[] =
                       "2 LSB trimmed by the sensor DMA, then lossless CR3.\n"
                       "4 LSB trimmed by the sensor DMA, then lossless CR3.\n"
                       "Lossy CR3 in a .CRM file (Cinema RAW Light), 12-bit sensor data.\n"
+                      "The same with a fixed bitrate, from Canon's movie encoder.\n"
+    },
+    {
+        .name       = "CRM bitrate",
+        .priv       = &crm_bitrate_idx,
+        .max        = COUNT(crm_bitrates) - 1,
+        .choices    = CHOICES(
+                        "172 Mbps (22 MB/s)",
+                        "210 Mbps (26 MB/s)",
+                        "250 Mbps (31 MB/s)",
+                        "287 Mbps (36 MB/s)",
+                        "344 Mbps (43 MB/s)",
+                        "420 Mbps (53 MB/s)",
+                      ),
+        .help       = "Bitrate of 12-bit Movie CRM. Only 287 Mbps was tried on the camera.",
+        .shidden    = 1,   /* R8 only, Movie CRM only, see size_menus_update */
     },
     {
         .name    = "CRM quality",
@@ -5809,9 +5855,10 @@ static unsigned int raw_rec_init()
     if (sc) sc->shidden = !crx_supported;
     sc = raw_menu_entry_by_priv(raw_debug_menu, &crx_status_lcd);
     if (sc) sc->shidden = !crx_supported;
+    if (crm_bitrate_idx < 0 || crm_bitrate_idx >= COUNT(crm_bitrates)) crm_bitrate_idx = 3;
     audio_supported = is_camera("R8", "1.5.0");     /* ROM addresses in r8_audio.c */
     output_format_max =
-        crx_supported ? OUTPUT_12BIT_CRM :
+        crx_supported ? OUTPUT_12BIT_MOVIE_CRM :
         version == 5  ? OUTPUT_AUTO_BIT_LOSSLESS :  // so far, only Digic 5 has working lossless JPEG
                         OUTPUT_10BIT_UNCOMPRESSED;
 
@@ -5896,6 +5943,7 @@ MODULE_CONFIGS_START()
     MODULE_CONFIG(sync_beep)
     MODULE_CONFIG(mlv_audio)
     MODULE_CONFIG(output_format)
+    MODULE_CONFIG(crm_bitrate_idx)
     MODULE_CONFIG(standby_low_res)
     MODULE_CONFIG(h264_proxy_menu)
 MODULE_CONFIGS_END()
