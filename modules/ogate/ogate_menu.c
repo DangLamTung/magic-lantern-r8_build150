@@ -53,6 +53,8 @@ static void ogate_apply_height(uint32_t th) {
 static void ogate_apply_preset(int idx) {
   if (ogate_refuse_recording("preset"))
     return;
+  if (ogate_refuse_video_mode("preset", og_allow_hfr))
+    return;
   if (idx < 0 || idx > 4)
     idx = 0;
   og_video_ar = idx;
@@ -88,6 +90,8 @@ static void ogate_apply_og32_video(void *priv, int delta) {
   (void)delta;
   if (ogate_refuse_recording("preset"))
     return;
+  if (ogate_refuse_video_mode("preset", 0))
+    return;
   if (og_sblob_applied) {
     NotifyBox(3000, "OG: Disable / Revert first");
     return;
@@ -103,6 +107,8 @@ static void ogate_apply_og32_30p(void *priv, int delta) {
   (void)priv;
   (void)delta;
   if (ogate_refuse_recording("preset"))
+    return;
+  if (ogate_refuse_video_mode("preset", 0))
     return;
   if (og_slot_applied) {
     NotifyBox(3000, "OG: Disable / Revert first");
@@ -120,6 +126,8 @@ static void ogate_apply_og32_hfr(void *priv, int delta) {
   (void)delta;
   if (ogate_refuse_recording("preset"))
     return;
+  if (ogate_refuse_video_mode("preset", 1))
+    return;
   if (og_sblob_applied || (og_slot_applied && !og_allow_hfr)) {
     NotifyBox(3000, "OG: Disable / Revert first");
     return;
@@ -135,10 +143,10 @@ static void ogate_apply_og32_hfr(void *priv, int delta) {
 
 /* Separate 10-bit 4K50 preset: same geometry as the 50/60p preset but M1 106.25 MiB, so the
  * proven 8-bit layout (M1 105.50) is never changed by 10-bit experiments. */
-static void ogate_apply_og32_hfr10(void *priv, int delta) {
-  (void)priv;
-  (void)delta;
+static void ogate_apply_hfr10(int layout) {
   if (ogate_refuse_recording("preset"))
+    return;
+  if (ogate_refuse_video_mode("preset", 1))
     return;
   if (og_sblob_applied || (og_slot_applied && !og_allow_hfr)) {
     NotifyBox(3000, "OG: Disable / Revert first");
@@ -146,11 +154,25 @@ static void ogate_apply_og32_hfr10(void *priv, int delta) {
   }
   og_force_sblob = 0;
   og_allow_hfr = 1;
-  og_hfr_10bit = 1;
+  og_hfr_10bit = layout;
   if (og_lvl < 61)
     og_lvl = 61;
   ogate_log("preset: Open Gate 50/60p 10-bit (ring7/cme10, SuiteA 0x80 heap5=166M, M2..M4 heap5)\n");
+  if (layout == OG_HFR10_3BUF)
+    ogate_log("preset: 3-buffer test, m7[0x00] ring stays x3\n");
   ogate_apply_preset(0);
+}
+
+static void ogate_apply_og32_hfr10(void *priv, int delta) {
+  (void)priv;
+  (void)delta;
+  ogate_apply_hfr10(1);
+}
+
+static void ogate_apply_og32_hfr10_3buf(void *priv, int delta) {
+  (void)priv;
+  (void)delta;
+  ogate_apply_hfr10(OG_HFR10_3BUF);
 }
 
 /* 4K50 "Tall" preset (experiment): see CLAUDE_REVIEW_4K50_PLAN.md */
@@ -158,6 +180,8 @@ static void ogate_apply_og50_tall(void *priv, int delta) {
   (void)priv;
   (void)delta;
   if (ogate_refuse_recording("preset"))
+    return;
+  if (ogate_refuse_video_mode("preset", 1))
     return;
   if (og_sblob_applied || (og_slot_applied && !og_allow_hfr)) {
     NotifyBox(3000, "OG: Disable / Revert first");
@@ -198,6 +222,12 @@ static struct menu_entry ogate_top_menu[] = {
                     .select = ogate_apply_og32_hfr10,
                     .help = "3840x2560 50/60p 10-bit HEVC/C-Log3: M1 106.25 MiB "
                             "(separate from the working 8-bit layout).",
+                },
+                {
+                    .name = "OG 50p 10-bit 3-buf TEST",
+                    .select = ogate_apply_og32_hfr10_3buf,
+                    .help = "Test: 10-bit 50/60p with 3 frame buffers against torn "
+                            "right half. Cold boot first.",
                 },
                 {
                     .name = "Disable / Revert all",

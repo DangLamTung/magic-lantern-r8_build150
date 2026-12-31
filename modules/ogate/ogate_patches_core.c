@@ -110,6 +110,53 @@ void ogate_sizeindex_apply(void *priv, int delta) {
   }
 }
 
+/* Canon's player puts three display buffers of width x height x 2.5 bytes (10-bit)
+ * at 0x3_48D88000, and the decoder's six pictures right behind them at
+ * 0x3_4CDD0000. At 3840x2560 the third display buffer ends 0x608000 bytes inside
+ * the first decoder picture, which later frames use as reference. Moving the
+ * pictures up by that much keeps even Canon's full 0x0A600000 request inside the
+ * 0x0AD00000 region (resource 0x33, ROM table 0xE0F3EB68). */
+int og_pbmem_applied;
+
+void ogate_pbmem_apply(void) {
+  static const uint32_t w[2][3] = {
+      {OG_PB_IMGBASE_LO_ADDR, OG_PB_IMGBASE_LO_OLD, OG_PB_IMGBASE_LO_NEW},
+      {OG_PB_IMGBASE_HI_ADDR, OG_PB_IMGBASE_HI_OLD, OG_PB_IMGBASE_HI_NEW},
+  };
+  struct patch p[2];
+  char b[120];
+  int i, n = 0, rc = -1, rc_res;
+
+  if (og_pbmem_applied)
+    return;
+  memset(p, 0, sizeof(p));
+  for (i = 0; i < 2; i++) {
+    if (*(volatile uint32_t *)(uintptr_t)w[i][0] != w[i][1]) {
+      snprintf(b, sizeof(b), "pbmem: stock mismatch @0x%08X=0x%08X\n",
+               (unsigned)w[i][0],
+               (unsigned)*(volatile uint32_t *)(uintptr_t)w[i][0]);
+      ogate_log(b);
+      return;
+    }
+    p[n].addr = (uint8_t *)(uintptr_t)w[i][0];
+    p[n].old_value = w[i][1];
+    p[n].new_value = w[i][2];
+    p[n].size = 4;
+    p[n].is_instruction = 1;
+    p[n].keep_rom_memtype = 1;
+    p[n++].description = "ogate playback picture memory";
+  }
+  rc_res = mmu_reserve_pages_for_patches(p, (uint32_t)n);
+  if (rc_res == 0)
+    rc = apply_patches(p, (uint32_t)n);
+  snprintf(b, sizeof(b), "pbmem apply rc_res=%d rc=%d now=0x%08X 0x%08X\n",
+           rc_res, rc, (unsigned)*(volatile uint32_t *)(uintptr_t)w[0][0],
+           (unsigned)*(volatile uint32_t *)(uintptr_t)w[1][0]);
+  ogate_log(b);
+  if (rc == E_PATCH_OK)
+    og_pbmem_applied = 1;
+}
+
 /* ---- M5: encoder size classifier (round 130) -------------------------
  * 0xE05ADA50 maps an encoder width to the matching height:
  *   cmp #1920 ; mov r1,#1080 ; ... lsls r1,#1 (=2160) ; cmp #3840 -> 0xE05ADABC
@@ -1074,6 +1121,8 @@ int ogate_layout_id(void) {
     return 2;
   if (!og_allow_hfr)
     return 1;
+  if (og_hfr_10bit == OG_HFR10_3BUF)
+    return 5;
   return og_hfr_10bit ? 4 : 3;
 }
 
@@ -1086,6 +1135,28 @@ int ogate_refuse_recording(const char *what) {
   snprintf(b, sizeof(b), "%s: refused while RECORDING\n", what);
   ogate_log(b);
   NotifyBox(3000, "OG: Stop recording first");
+  return 1;
+}
+
+/* Same limits as the auto-revert in ogate_repatch_cbr(). Without the 50/60p
+ * flag row 6 keeps the stock 3496-row sensor slot while the RAW pipe waits for
+ * 4120 rows: ImgScheStateShootNormal.c:1350 on the next LiveView start. */
+int ogate_refuse_video_mode(const char *what, int allow_hfr) {
+  char b[128];
+  if (!is_movie_mode())
+    return 0;
+  if (video_mode_crop == 0 && video_mode_resolution == 0 &&
+      video_mode_fps <= (allow_hfr ? 60 : 30))
+    return 0;
+  snprintf(b, sizeof(b), "%s: refused - video res=%d fps=%d crop=%d hfr=%d\n",
+           what, video_mode_resolution, video_mode_fps, video_mode_crop,
+           allow_hfr);
+  ogate_log(b);
+  if (video_mode_crop != 0 || video_mode_resolution != 0)
+    NotifyBox(5000, "OG: set Canon movie size to 4K, no crop");
+  else
+    NotifyBox(5000, "OG: this preset needs 24-30p\nCamera is at %dp",
+              video_mode_fps);
   return 1;
 }
 

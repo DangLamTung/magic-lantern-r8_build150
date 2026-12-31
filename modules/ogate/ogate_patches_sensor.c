@@ -1934,7 +1934,10 @@ static int ogate_mnav_patch_sub(uint32_t m, int s) {
   uint32_t s12 = *(volatile uint32_t *)(uintptr_t)(e12 + 8u);
   uint32_t c12 = *(volatile uint32_t *)(uintptr_t)(e12 + 12u);
 
-  if (r00 == 3u && o00 == 0u && s00 == OG_MNAV_E00_SZ_OLD &&
+  /* Case 4 takes one of the three m7[0x00] buffers. MVI_5599 (10-bit 50p) shows
+   * frame n+2 inside frame n, a ring of 2 overrun; the 3-buffer preset uses case 1. */
+  if (og_hfr_10bit != OG_HFR10_3BUF &&
+      r00 == 3u && o00 == 0u && s00 == OG_MNAV_E00_SZ_OLD &&
       c00 == OG_MNAV_E00_CNT_OLD && r01 == 4u && o01 == 0u &&
       s01 == OG_MNAV_E01_SZ_OLD && c01 == OG_MNAV_E01_CNT_OLD &&
       r12 == 4u && o12 == OG_MNAV_E12_OFS_OLD &&
@@ -1984,6 +1987,32 @@ static int ogate_mnav_patch_sub(uint32_t m, int s) {
   return 0;
 }
 
+/* Read only: every used m7 entry, to see which rings are 2 deep. */
+static void ogate_mnav_log_m7(uint32_t m, const char *when) {
+  char b[200];
+  int i, n = 0, len = 0;
+
+  for (i = 0; i < 45; i++) {
+    const volatile uint32_t *e =
+        (const volatile uint32_t *)(uintptr_t)(m + OG_MNAV_M7_OFS + (uint32_t)i * 16u);
+    if (!e[2] || !e[3])
+      continue;
+    if (!n)
+      len = snprintf(b, sizeof(b), "m7 %s:", when);
+    len += snprintf(b + len, sizeof(b) - (size_t)len, " %02X=r%d:%X/%Xx%d", i,
+                    (int)e[0], (unsigned)e[1], (unsigned)e[2], (int)e[3]);
+    if (++n == 4) {
+      snprintf(b + len, sizeof(b) - (size_t)len, "\n");
+      ogate_log(b);
+      n = 0;
+    }
+  }
+  if (n) {
+    snprintf(b + len, sizeof(b) - (size_t)len, "\n");
+    ogate_log(b);
+  }
+}
+
 static void ogate_mnav_apply(void *priv, int delta) {
   char b[200];
   uint32_t m;
@@ -2000,6 +2029,7 @@ static void ogate_mnav_apply(void *priv, int delta) {
     return;
   }
   memset(og_mnav_kind, 0, sizeof(og_mnav_kind));
+  ogate_mnav_log_m7(m, "stock");
   for (s = 0; s < 10; s++) {
     int k = ogate_mnav_patch_sub(m, s);
     if (k) {
@@ -2011,6 +2041,7 @@ static void ogate_mnav_apply(void *priv, int delta) {
     }
   }
   if (hits > 0) {
+    ogate_mnav_log_m7(m, "patched");
     og_mnav_obj = m;
     og_mnav_applied = 1;
     snprintf(b, sizeof(b),

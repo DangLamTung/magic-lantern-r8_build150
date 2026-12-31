@@ -21,6 +21,13 @@
 #define OG_PB_SZIDX2_ADDR 0xE0B19EB6u
 #define OG_PB_SZIDX2_OLD 0xD0074291u /* cmp r1,r2; beq.n +7 */
 #define OG_PB_SZIDX2_NEW 0xE0074291u /* cmp r1,r2; b.n   +7 */
+/* mvpAllocateResourceMemory: movw r1,#0x7FFF @0xE063FA0E -> mov.w r1,#0x608000 */
+#define OG_PB_IMGBASE_LO_ADDR 0xE063FA0Cu
+#define OG_PB_IMGBASE_LO_OLD 0xF64760E7u
+#define OG_PB_IMGBASE_LO_NEW 0xF44F60E7u
+#define OG_PB_IMGBASE_HI_ADDR 0xE063FA10u
+#define OG_PB_IMGBASE_HI_OLD 0xC80571FFu
+#define OG_PB_IMGBASE_HI_NEW 0xC80501C1u
 #define OG_ENC_CLASS_ADDR 0xE05ADABCu
 #define OG_ENC_CLASS_OLD 0xD10E428Eu /* cmp r6,r1 ; bne (reject) */
 #define OG_ENC_CLASS_NEW                                                       \
