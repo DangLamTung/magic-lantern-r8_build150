@@ -64,6 +64,7 @@ ML_MODULES = \
     batt_v \
     ogate \
     ogqpmax \
+    usbctl \
     gyro_probe
 
 .PHONY: clean $(BUILD_DIR)
