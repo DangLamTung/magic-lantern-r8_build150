@@ -39,6 +39,9 @@ struct craw_crx_frame
     uint32_t chunk_size[CRAW_CRX_MAX_CHUNKS];
 };
 
+/* Rounding of the lossy encoder: each step up doubles the rounding of the fine detail */
+#define CRAW_CRX_QUALITY_MAX 3
+
 /* craw_crx_encode() results */
 #define CRAW_CRX_OK         0
 #define CRAW_CRX_BAD_FRAME  (-1)    /* this frame is lost, the encoder still works */
@@ -46,8 +49,9 @@ struct craw_crx_frame
 
 /* Take the encoder for one clip. line_px: source pitch in pixels.
  * bpp: bit depth of the source data (14, 12 or 10). lossy: C-RAW, 12-bit only.
+ * quality: lossy only, 0 = Canon's finest, up to CRAW_CRX_QUALITY_MAX for smaller files.
  * Returns 0, or < 0 with the reason in craw_crx_error(). */
-int  craw_crx_start(int w, int h, int bpp, int line_px, int lossy);
+int  craw_crx_start(int w, int h, int bpp, int line_px, int lossy, int quality);
 
 /* The same for Canon's movie CRM encoder: 12-bit, lossy with a fixed bitrate. fps_x100: 2398, 2400, ... */
 int  craw_crx_start_movie(int w, int h, int bpp, int line_px, int mbps, int fps_x100);

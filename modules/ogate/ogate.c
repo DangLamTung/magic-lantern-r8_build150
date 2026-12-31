@@ -197,7 +197,7 @@ static unsigned int ogate_repatch_cbr(unsigned int ctx) {
   if (og_armed_valid && is_movie_mode() &&
       (video_mode_crop != 0 || video_mode_resolution != 0 ||
        video_mode_fps > (og_allow_hfr ? 60 : 30) ||
-       (og_applied_th > 2160 &&
+       ((og_applied_th > 2160 || og_raw_only) &&
         shooting_mode != SHOOTMODE_M && shooting_mode != SHOOTMODE_TV))) {
     og_mode_changed = 1;
   }
