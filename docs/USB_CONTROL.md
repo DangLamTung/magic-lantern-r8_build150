@@ -1,7 +1,7 @@
 # USB control and temperature (EOS R8 1.5.0), developer tool
 
 For development and tests only. The module is not in the default build and not in the R8 zip. While it is loaded, any program on the PC
-that is connected can write files below `ML/`, change ML settings and restart the camera. Build it with `make` in `modules/usbctl`.
+that is connected can write files below `ML/`, copy short CRM clips, change ML settings and restart the camera. Build it with `make` in `modules/usbctl`.
 
 `usbctl.mo` adds one vendor command (0x9C01) to Canon's USB (PTP) command list. The PC side is in `tools/usbctl`
 (Windows, Canon's EOS Utility closed):
@@ -17,9 +17,10 @@ uv run --with comtypes python ntsc.py ntsc
 uv run --with comtypes python clog.py off
 uv run --with comtypes python isomin.py 100 100
 uv run --with comtypes python isoset.py 100
+uv run --with comtypes python crmcopy.py M30-2338.CRM MVI_5605.CRM
 ```
 
-- Files can only be written below `ML/`, are checked with a CRC-32, and the previous file is kept as `.BAK`.
+- Files from the PC can only be written below `ML/`, are checked with a CRC-32, and the previous file is kept as `.BAK`.
 - Memory can only be read, and only in the ranges listed in `usbctl.c`.
 - `restart` is Canon's own restart, about 8 s, also after a crash as long as USB answers.
 - Wait until the module has loaded before sending 0x9C01. Two unknown commands before that crashed Canon's USB task
@@ -47,6 +48,14 @@ is the reason: set it with `isomin.py`. The camera sends its list of ISO values 
 which heats the camera.
 
 Tried on the camera: Canon Log 3 off and on, lower limit 800 to 100 and back, ISO 800 to 100 and back. HDR PQ was not tried.
+
+## Copy a CRM clip
+
+Canon lists only names of its own form, `MVI_1234`, not Magic Lantern's `M31-0123`. `crmcopy.py` copies a clip of at most 300 MB on the card, in
+the same folder. It never writes over a file and refuses while recording or while RAW is on. The original stays.
+
+**Do not open such a copy in Canon's playback.** One try to play a CRM clip with Canon's player on firmware 1.5.0 crashed the camera. The copy is only for tests of
+Canon's player.
 
 ## Temperature
 

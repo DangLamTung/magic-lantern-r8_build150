@@ -15,14 +15,14 @@
 #include <string.h>
 
 #define OPCODE          0x9C01
-#define VERSION         7
+#define VERSION         8
 #define RC_OK           0x2001
 #define RC_ERROR        0x2002
 #define MAX_CHUNK       (1024 * 1024)
 #define TMP_FILE        "ML/USBCTL.TMP"
 
 enum { CMD_STATUS = 1, CMD_PATH, CMD_STAT, CMD_READ, CMD_WRITE, CMD_COMMIT, CMD_DIR, CMD_JOB, CMD_TEXT, CMD_PEEK };
-enum { JOB_NONE, JOB_MENU_SET, JOB_MENU_GET, JOB_REC, JOB_STOP, JOB_BUTTON, JOB_RESTART, JOB_VIDEO_SYSTEM, JOB_CANON_LOG, JOB_ISO_MIN };
+enum { JOB_NONE, JOB_MENU_SET, JOB_MENU_GET, JOB_REC, JOB_STOP, JOB_BUTTON, JOB_RESTART, JOB_VIDEO_SYSTEM, JOB_CANON_LOG, JOB_ISO_MIN, JOB_COPY_CRM };
 
 struct ptp_msg { uint32_t id, session, transaction, count, param[5]; };
 
@@ -287,6 +287,36 @@ static int iso_ok(int dx)
     return dx >= 0xF00 && dx <= 0xF00 + 8 * 0x300;
 }
 
+/* "MVI_1234.CRM" or "M31-0123.CRM": letters and digits where the pattern has them */
+static int name_fits(const char *name, const char *pattern)
+{
+    for (; *pattern; name++, pattern++)
+    {
+        if (*pattern == '#' ? *name < '0' || *name > '9' : *name != *pattern) return 0;
+    }
+    return !*name;
+}
+
+/* Canon only lists names of the form ABCD1234, not ML's M31-0123. Copies a short clip within its folder, never over
+ * a file. No renaming: FIO_RenameFile() is copy and erase on the R8. */
+static const char *copy_crm(const char *old, const char *name)
+{
+    static char new[128];
+    const char *base = strrchr(old, '/');
+    uint32_t size = 0, copied = 0;
+
+    if (!base || !strstr(old, ":/DCIM/") || strstr(old, "..")) return "not in DCIM";
+    int folder = base + 1 - old;
+    if (!name_fits(base + 1, "M##-####.CRM") || !name_fits(name, "MVI_####.CRM")) return "bad name";
+    if (RECORDING || raw_lv_is_enabled() || folder + strlen(name) >= sizeof(new)) return "not now";
+    memcpy(new, old, folder);
+    strcpy(new + folder, name);
+    if (FIO_GetFileSize(old, &size) != 0 || !size || size > 300u * 1024 * 1024) return "missing or over 300 MB";
+    if (FIO_GetFileSize(new, &copied) == 0) return "new name is taken";
+    if (FIO_CopyFile(old, new) != 0) return "copy failed";
+    return FIO_GetFileSize(new, &copied) == 0 && copied == size ? "copied" : "copy has the wrong size";
+}
+
 static void run_job(void)
 {
     char *entry = next_line(arg);
@@ -384,6 +414,9 @@ static void run_job(void)
             for (uint32_t i = 0; i < len / 2; i++) n += snprintf(result + n, sizeof(result) - n, "%d ", copy[i]);
             break;
         }
+        case JOB_COPY_CRM:
+            snprintf(result, sizeof(result), "%s", copy_crm(arg, entry));
+            break;
         default:
             snprintf(result, sizeof(result), "unknown job %d", job);
     }
