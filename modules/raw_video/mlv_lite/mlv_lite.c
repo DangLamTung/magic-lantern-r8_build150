@@ -1313,7 +1313,9 @@ static const char *raw_hfr_not_now(void)
     if (!crx_supported) return "RAW video needs 24/25/30p, not 50p/60p.";
     if (video_mode_fps > 60) return "RAW video: 60p is the limit.";
     if (!OUTPUT_CRX || BPP == 14) return "50/60p RAW: select a 12- or 10-bit CRX or CRM format.";
-    if (OUTPUT_MOVIE_CRM) return "Movie CRM needs 24/25/30p, select another format.";
+    /* Movie CRM at 50p: the encoder needs 10-11 ms of the 20 ms; 60p is not tried */
+    if (OUTPUT_MOVIE_CRM && video_mode_fps != 50) return "Movie CRM needs 24/25/30/50p.";
+    if (OUTPUT_MOVIE_CRM && !RAW_HFR_4K) return "Movie CRM at 50p needs the 4K readout (size 6016x3400).";
     if (FULL_4K) return "50/60p RAW: not with size 4016x2256, select another.";
     if (RAW_HFR_4K && (output_format_hidden() || (raw_hfr_stream && raw_hfr_stream != BPP)))
         return "Other bit depth: turn RAW video on again.";
@@ -1383,7 +1385,9 @@ struct hfr_area { uint32_t id, count, cpu, unk; uint64_t ibus; uint32_t size; };
 enum { HFR_IDLE, HFR_ASKED, HFR_HELD, HFR_LATE };
 static void (*const workmem_alloc)(uint32_t id, void (*cbr)(void *ctx, void *handle), void *ctx) = (void *) 0xE084C6FF;
 static void (*const workmem_free)(void *handle, void (*cbr)(void *ctx), void *ctx) = (void *) 0xE084C75D;
+/* Movie CRM keeps 0xDC + 0xDD for the encoder output (movie_crm.c): the stream gets 0xD9 and 0xDA only */
 static const uint16_t hfr_area_id[] = { 0xD9, 0xDA, 0xDD };
+#define HFR_AREAS (OUTPUT_MOVIE_CRM ? 2 : (int) COUNT(hfr_area_id))
 static struct hfr_area * volatile hfr_area[COUNT(hfr_area_id)];
 static volatile int hfr_state[COUNT(hfr_area_id)];
 
@@ -1410,7 +1414,7 @@ static void raw_hfr_ring_alloc(void)
 {
     int n = 0;
     memset(raw_hfr_ring, 0, sizeof(raw_hfr_ring));
-    for (int i = 0; raw_hfr_placed && n < COUNT(raw_hfr_ring) && i < COUNT(hfr_area_id); i++)
+    for (int i = 0; raw_hfr_placed && n < COUNT(raw_hfr_ring) && i < HFR_AREAS; i++)
     {
         if (hfr_state[i] != HFR_IDLE) continue;
         hfr_state[i] = HFR_ASKED;
@@ -1769,7 +1773,7 @@ static void size_menus_update()
 static int output_format_hidden()
 {
     /* 14 bits need more memory than there is for the 4K 50/60p buffers, lossless 12 bits are too much data */
-    if (crx_supported && RAW_HFR_4K) return output_format != OUTPUT_10BIT_CRX && output_format != OUTPUT_12BIT_CRM;
+    if (crx_supported && RAW_HFR_4K) return output_format != OUTPUT_10BIT_CRX && output_format != OUTPUT_12BIT_CRM && !OUTPUT_MOVIE_CRM;
     if (crx_supported && video_mode_fps > 30 && (output_format < OUTPUT_12BIT_CRX || OUTPUT_MOVIE_CRM)) return 1;
 
     return crx_supported && output_format != OUTPUT_14BIT_NATIVE &&
