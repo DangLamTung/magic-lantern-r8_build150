@@ -4,7 +4,31 @@ For development and tests only. The module is not in the default build and not i
 that is connected can write files below `ML/`, copy short CRM clips, change ML settings and restart the camera. Build it with `make` in `modules/usbctl`.
 
 `usbctl.mo` adds one vendor command (0x9C01) to Canon's USB (PTP) command list. The PC side is in `tools/usbctl`
-(Windows, Canon's EOS Utility closed):
+(close Canon's EOS Utility, and on macOS close Photos / Image Capture if open):
+
+macOS / Linux (uses `libusb-1.0` via `ctypes`, no extra Python packages; install with `brew install libusb` or `apt install libusb-1.0-0`):
+
+```
+python3 tools/usbctl/r8usb.py info
+python3 tools/usbctl/r8usb.py status
+python3 tools/usbctl/r8usb.py ls ML/LOGS
+python3 tools/usbctl/r8usb.py get ML/LOGS/RAWHFR.LOG out.log
+python3 tools/usbctl/r8usb.py put mlv_lite.mo ML/MODULES/mlv_lite.mo
+python3 tools/usbctl/r8usb.py peek 0xEC328 72
+python3 tools/usbctl/r8usb.py menu Movie "RAW video" 1
+python3 tools/usbctl/r8usb.py restart
+python3 tools/usbctl/temp.py 60
+python3 tools/usbctl/setmode.py 4k 25
+python3 tools/usbctl/ntsc.py ntsc
+python3 tools/usbctl/clog.py off
+python3 tools/usbctl/isomin.py 100 100
+python3 tools/usbctl/isoset.py 100
+python3 tools/usbctl/crmcopy.py M30-2338.CRM MVI_5605.CRM
+```
+
+On macOS, `r8usb.py` runs `killall PTPCamera ptpcamerad` and retries once if claiming the USB interface returns access denied (`-3`). Set `LIBUSB_PATH` to override the `libusb-1.0` shared library path.
+
+Windows (WPD vendor commands; set `R8USB_BACKEND=libusb` to use `libusb-1.0` instead):
 
 ```
 uv run --with comtypes python r8usb.py status
