@@ -5618,7 +5618,12 @@ static struct menu_entry raw_format_menu[] =
                  "Same view as Canon 4K, needs a 12-bit format. Canon 4K, no crop.\n"
                  "3:2 from the middle of the sensor. Canon 4K, Standby low res OFF.\n"
                  "4K UHD from the middle of the sensor, 1.6x crop. Canon 4K.\n"
-                 "Whole 3:2 sensor. Open Gate 24-30p on first, then RAW video.\n",
+                 "Whole 3:2 sensor. Open Gate 24-30p on first, then RAW video.\n"
+                 "5K 16:9 from the middle of the sensor, 1.2x crop. Canon 4K.\n"
+                 "Full sensor width, 1.90:1. Canon 4K, Standby low res OFF.\n"
+                 "For anamorphic lenses. Canon 4K, Standby low res OFF.\n"
+                 "Square. Canon 4K, Standby low res OFF.\n"
+                 "DCI 4K from the middle of the sensor. Canon 4K.\n",
     },
     {
         .name = "Max area",
