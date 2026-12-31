@@ -5905,6 +5905,15 @@ MODULE_INFO_START()
     MODULE_DEINIT(raw_rec_deinit)
 MODULE_INFO_END()
 
+/* the R8 does not send the live view ones behind lens_info */
+PROP_INT(PROP_WB_MODE_PH, canon_wb_mode);
+PROP_INT(PROP_WB_KELVIN_PH, canon_wb_kelvin);
+
+MODULE_PROPHANDLERS_START()
+    MODULE_PROPHANDLER(PROP_WB_MODE_PH)
+    MODULE_PROPHANDLER(PROP_WB_KELVIN_PH)
+MODULE_PROPHANDLERS_END()
+
 MODULE_CBRS_START()
     MODULE_CBR(CBR_VSYNC, raw_rec_vsync_cbr, 0)
     MODULE_CBR(CBR_VSYNC_SETPARAM, raw_rec_vsync_setparam_cbr, 0)

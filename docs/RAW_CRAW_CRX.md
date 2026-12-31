@@ -168,9 +168,10 @@ Canon's MP4 of the same minute). Whether RAW gets brighter with Canon Log off ha
 - **Files after the first one**: sound is written as it comes, but frames wait in memory. The sound that is ahead at
   the end of a file is copied into the next one.
 - **Refused**: a squeezed readout, frame rates other than 23.976, 24, 25 and 29.97, card spanning, pre-record, rec trigger.
-- **Metadata**: size, rate, date, shutter, aperture, focal length and lens are the clip's. Camera model, colour matrices and
-  white balance are those of the R6 template. ISO, shutter and aperture are stored for every frame; the file header has those of its
-  first frame.
+- **Metadata**: size, rate, date, shutter, aperture, focal length and lens are the clip's. Camera model and colour matrices
+  are those of the R6 template. ISO, shutter, aperture and white balance are stored for every frame; the file header has the exposure
+  of its first frame. The white balance gains are those of live view, also with auto white balance. The temperature is the one set in
+  Canon's menu in Kelvin mode, otherwise worked out from the gains.
 - **Sound** (*Sound in MLV*): see [R8_MLV_AUDIO.md](R8_MLV_AUDIO.md).
 - The camera cannot play the files.
 
@@ -235,4 +236,4 @@ Speeds are in MiB/s (2^20 bytes), also where the menu says MB/s.
   Lucian Paraian's EOS R6 CRM recorder (GPL). `crm_writer.h` is changed, and the tables are files now.
 - The encoder calls follow the EOS R port by riz ([magiclantern-eosr](https://github.com/rizmarino/magiclantern-eosr), `src/crxtest_r.c`). The
   R8 addresses and the descriptor were read from the R8 ROM.
-- Tests on a computer: `tools/host_tests/test_crx_size.c`, `test_f4k_sync.c`, `test_crm_cmp1.c`, `test_crm_sound.c`.
+- Tests on a computer: `tools/host_tests/test_crx_size.c`, `test_f4k_sync.c`, `test_crm_cmp1.c`, `test_crm_sound.c`, `test_crm_wb.c`.

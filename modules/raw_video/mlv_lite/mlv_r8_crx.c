@@ -214,7 +214,8 @@ static int crm_store_frame(int slot_index, const struct craw_crx_frame *f, int l
     static mlv_expo_hdr_t e;
     mlv_fill_expo(&e, 0);
     struct crm_expo expo = { e.isoValue, (int) e.shutterValue, lens_info.aperture * 10 };
-    const void * prefix = crm_rec_prefix(slots[slot_index].crm_number, &expo);
+    struct crm_wb wb = crm_live_wb();
+    const void * prefix = crm_rec_prefix(slots[slot_index].crm_number, &expo, &wb);
     int ok = crx_copy_checked(slot_index, 0, limit, exmem_cpu_to_ibus(prefix), CRM_FRAME_CRX);
     int offset = CRM_FRAME_CRX;
     for (int i = 0; ok && i < f->n; i++)

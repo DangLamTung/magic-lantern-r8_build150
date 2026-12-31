@@ -3,6 +3,22 @@
 
 /* ---- .CRM files, see crm_rec.h ---- */
 
+extern WEAK_FUNC(ret_0) int lens_get_live_wb_gains(uint32_t *r, uint32_t *g, uint32_t *b);
+
+/* White balance of the latest live view frame, all 0 without one */
+struct crm_wb crm_live_wb(void)
+{
+    struct crm_wb wb = { 0, 0, 0 };
+    uint32_t r = 0, g = 0, b = 0;
+    if (lens_get_live_wb_gains(&r, &g, &b) && g)
+    {
+        wb.r = r * 1024 / g;
+        wb.b = b * 1024 / g;
+        wb.kelvin = canon_wb_mode == WB_KELVIN ? canon_wb_kelvin : 0;
+    }
+    return wb;
+}
+
 /* The clip itself: metadata from the MLV headers, which are filled in for every clip. */
 REQUIRES(RawRecTask)
 const char * crm_clip_init()
@@ -35,6 +51,7 @@ const char * crm_clip_init()
         .height = res_y,
         .fps_x1000 = fps_get_current_x1000(),
         .expo = { expo_hdr.isoValue, (int) expo_hdr.shutterValue, lens_hdr.aperture },
+        .wb = crm_live_wb(),
         .focal_len = lens_hdr.focalLength,
         .lens_id = lens_hdr.lensID,
         .lens_name = lens_name,

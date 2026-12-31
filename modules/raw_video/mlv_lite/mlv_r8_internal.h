@@ -216,6 +216,8 @@ int crx_clip_start(void);
 void crx_clip_stop(void);
 
 /* mlv_r8_crm.c */
+extern volatile uint32_t canon_wb_mode, canon_wb_kelvin;
+struct crm_wb crm_live_wb(void);
 const char * crm_clip_init(void);
 void crm_close_file(FILE **pf);
 int crm_next_file(FILE **pf);
