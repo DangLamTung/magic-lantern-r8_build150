@@ -228,6 +228,7 @@ int64_t crm_write(FILE **pf, void *ptr, int dram_ch, int size, int is_sound);
 int write_slots(FILE **pf, int first, int end, int group_size, int num_frames, int card_index);
 int write_log_text(char * buf, int size);
 int write_log_detail(char * buf, int size);
+void stop_log(void);
 void log_append(const char * path, const char * text, int len);
 const char * clip_name(void);
 void clip_log_write(const char * text, int len);

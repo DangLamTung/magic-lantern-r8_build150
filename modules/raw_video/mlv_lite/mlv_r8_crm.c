@@ -454,6 +454,42 @@ void clip_log_write(const char * text, int len)
     log_append(path, text, len);
 }
 
+/* Canon's temperatures (TemperatureSvc, R8 1.5.0): the structure at *(0x61DC), in 1/16 degree C, read only.
+ * 46: six sensors, 58: outside, 90 and 92: degrees left for the electronics and for the housing.
+ * At 0 left Canon switches the camera off. */
+static int heat_text(char * buf, int size)
+{
+    if (!crx_supported) return 0;
+    uint32_t p = *(volatile uint32_t *) 0x61DC;
+    if (p < 0x100000 || p >= 0x40000000 || (p & 3)) return 0;
+    const volatile int16_t * now = (void *)(p + 0x46);
+    const volatile int16_t * outside = (void *)(p + 0x58);
+    const volatile int16_t * left = (void *)(p + 0x90);
+    for (int i = 0; i < 6; i++)
+    {
+        if (now[i] < -30 * 16 || now[i] > 120 * 16) return 0;
+    }
+    return snprintf(buf, size, "; sensors %d %d %d %d %d %d C, outside %d C, left before power-off: electronics %d C, housing %d C",
+                    now[0] / 16, now[1] / 16, now[2] / 16, now[3] / 16, now[4] / 16, now[5] / 16,
+                    outside[0] / 16, left[0] / 16, left[1] / 16);
+}
+
+/* Written when REC ends, before the frames in memory are saved: the other lines come after that, and
+ * are missing if the camera goes off before (M01-0126). */
+REQUIRES(RawRecTask)
+void stop_log(void)
+{
+    char buf[320];
+    int n = snprintf(buf, sizeof(buf), "stopped after %d s: %s; %d frames waiting, live view %d, battery %d",
+                     (get_ms_clock() - write_log.start_ms) / 1000, dbg_reason_txt,
+                     MOD(writing_queue_tail - writing_queue_head, COUNT(writing_queue)), lv, battery_level_bars);
+    n = MIN(n, (int) sizeof(buf) - 2);
+    n += heat_text(buf + n, sizeof(buf) - 1 - n);
+    n = MIN(n, (int) sizeof(buf) - 2);
+    buf[n++] = '\n';
+    clip_log_write(buf, n);
+}
+
 const char * audio_refused()
 {
     if (!audio_supported) return "not available on this camera";

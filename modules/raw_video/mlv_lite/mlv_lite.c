@@ -5133,6 +5133,7 @@ abort_and_check_early_stop:
     if (card_index == 0 && OUTPUT_CRX)
         NotifyBox(4000, "Saving clip... DO NOT power off");
     if (card_index == 0) rec_step(REC_STEP_END);
+    if (card_index == 0) stop_log();
     if (card_index == 0)
     {
         audio_finish(&f);
