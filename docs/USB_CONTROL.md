@@ -14,6 +14,9 @@ uv run --with comtypes python r8usb.py restart
 uv run --with comtypes python temp.py 60
 uv run --with comtypes python setmode.py 4k 25
 uv run --with comtypes python ntsc.py ntsc
+uv run --with comtypes python clog.py off
+uv run --with comtypes python isomin.py 100 100
+uv run --with comtypes python isoset.py 100
 ```
 
 - Files can only be written below `ML/`, are checked with a CRC-32, and the previous file is kept as `.BAK`.
@@ -27,6 +30,23 @@ uv run --with comtypes python ntsc.py ntsc
 `setmode.py` sets Canon's property 0xD20D, as EOS Utility does, and only values that the camera offers. The video system (PAL or NTSC) is property
 `0x02040001`, 0 = NTSC and 1 = PAL: Canon's parameter 0x231 (table `0xE1173960`, used at `0xE0A9A304`). ML's `PROP_VIDEO_SYSTEM`, `0x02040003`, reads 2 on a
 camera set to PAL, so `video_system_pal` is not reliable on the R8. After `ntsc.py`, restart: only then does the camera offer the other frame rates.
+
+## Canon Log and ISO
+
+`clog.py`, `isomin.py` and `isoset.py` without arguments only show the setting. Changes work without a restart and stay on the camera, so note the
+old values first. usbctl refuses to change Canon Log or the ISO range while recording or while the RAW stream is on.
+
+| Setting | Where | Values |
+| --- | --- | --- |
+| Canon Log | property `0x8004004D`, 4 bytes (Canon's setter `0xE06FDB30`) | 0 off, 3 Canon Log 3 |
+| Movie ISO range | property `0x80040033`, 22 bytes, signed 16-bit (setters `0xE0703214` to `0xE07032EE`) | byte 6 FHD max, 8 FHD min, 10 4K max, 12 4K min |
+| ISO | PTP property `0xD103` | only values that the camera offers |
+
+The unit of the ISO range is `0x300` for a stop, ISO 100 = `0xF00`. If ISO 100 to 640 is not offered with Canon Log off, the lower limit of the ISO range
+is the reason: set it with `isomin.py`. The camera sends its list of ISO values once per connection. `setmode.py` and `isoset.py` leave live view on,
+which heats the camera.
+
+Tried on the camera: Canon Log 3 off and on, lower limit 800 to 100 and back, ISO 800 to 100 and back. HDR PQ was not tried.
 
 ## Temperature
 

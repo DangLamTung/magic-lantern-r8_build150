@@ -15,14 +15,14 @@
 #include <string.h>
 
 #define OPCODE          0x9C01
-#define VERSION         6
+#define VERSION         7
 #define RC_OK           0x2001
 #define RC_ERROR        0x2002
 #define MAX_CHUNK       (1024 * 1024)
 #define TMP_FILE        "ML/USBCTL.TMP"
 
 enum { CMD_STATUS = 1, CMD_PATH, CMD_STAT, CMD_READ, CMD_WRITE, CMD_COMMIT, CMD_DIR, CMD_JOB, CMD_TEXT, CMD_PEEK };
-enum { JOB_NONE, JOB_MENU_SET, JOB_MENU_GET, JOB_REC, JOB_STOP, JOB_BUTTON, JOB_RESTART, JOB_VIDEO_SYSTEM };
+enum { JOB_NONE, JOB_MENU_SET, JOB_MENU_GET, JOB_REC, JOB_STOP, JOB_BUTTON, JOB_RESTART, JOB_VIDEO_SYSTEM, JOB_CANON_LOG, JOB_ISO_MIN };
 
 struct ptp_msg { uint32_t id, session, transaction, count, param[5]; };
 
@@ -262,15 +262,29 @@ static char *next_line(char *s)
 }
 
 #define R8_VIDEO_SYSTEM 0x02040001
+#define R8_CANON_LOG    0x8004004D
+#define R8_ISO_RANGE    0x80040033  /* s16 at 6: movie max, 8: movie min, 10: 4K max, 12: 4K min (0xE0703214..0xE07032EE) */
 static int (*const canon_prop_get_value)(uint32_t property, void **data, uint32_t *len) = (void *) 0xE085B5FB;
 
-/* 0 = NTSC, 1 = PAL, -1 = not what is expected */
-static int r8_video_system(void)
+/* a 4-byte setting, -1 = not what is expected */
+static int read_setting(uint32_t property, int max)
 {
     int *data = 0;
     uint32_t len = 0;
-    if ((canon_prop_get_value(R8_VIDEO_SYSTEM, (void **) &data, &len) & 1) || !data || len != 4) return -1;
-    return *data == 0 || *data == 1 ? *data : -1;
+    if ((canon_prop_get_value(property, (void **) &data, &len) & 1) || !data || len != 4) return -1;
+    return *data >= 0 && *data <= max ? *data : -1;
+}
+
+/* 0 = NTSC, 1 = PAL */
+static int r8_video_system(void)
+{
+    return read_setting(R8_VIDEO_SYSTEM, 1);
+}
+
+/* ISO 100 to 25600 in the unit of PROP_ISO: 0x300 for a stop, ISO 100 = 0xF00 (lens_raw_to_dx in lens.c) */
+static int iso_ok(int dx)
+{
+    return dx >= 0xF00 && dx <= 0xF00 + 8 * 0x300;
 }
 
 static void run_job(void)
@@ -329,6 +343,45 @@ static void run_job(void)
                 now = r8_video_system();
             }
             snprintf(result, sizeof(result), "video system %d (0 = NTSC, 1 = PAL), %dp", now, video_mode_fps);
+            break;
+        }
+        case JOB_CANON_LOG:
+        {
+            /* As Canon's AutoTest_Set_CanonLog (0xE06FDB30) does it: 0 = off, 3 = Canon Log 3. Not checked there: HDR PQ. */
+            int want = arg[0] == '0' ? 0 : arg[0] == '3' ? 3 : -1;
+            int now = read_setting(R8_CANON_LOG, 3);
+            if (want >= 0 && now >= 0 && want != now && !RECORDING && !raw_lv_is_enabled())
+            {
+                prop_request_change_unfiltered(R8_CANON_LOG, &want, 4);
+                msleep(1500);
+                now = read_setting(R8_CANON_LOG, 3);
+            }
+            snprintf(result, sizeof(result), "Canon Log %d (0 = off, 3 = Log 3)", now);
+            break;
+        }
+        case JOB_ISO_MIN:
+        {
+            /* the lowest ISO that can be chosen for movies: FHD, then 4K. Anything else only shows the setting. */
+            int16_t *data = 0, copy[32];
+            uint32_t len = 0;
+            int fhd = atoi(arg), uhd = atoi(entry), n = 0;
+            if ((canon_prop_get_value(R8_ISO_RANGE, (void **) &data, &len) & 1) || !data || len < 14 || len > sizeof(copy))
+            {
+                snprintf(result, sizeof(result), "ISO range: unexpected, %d bytes", len);
+                break;
+            }
+            memcpy(copy, data, len);
+            if (iso_ok(copy[4]) && iso_ok(copy[6]) && iso_ok(fhd) && iso_ok(uhd) && fhd <= copy[3] && uhd <= copy[5] &&
+                !RECORDING && !raw_lv_is_enabled())
+            {
+                copy[4] = fhd;
+                copy[6] = uhd;
+                prop_request_change_unfiltered(R8_ISO_RANGE, copy, len);
+                msleep(1500);
+                if ((canon_prop_get_value(R8_ISO_RANGE, (void **) &data, &len) & 1) || !data || len > sizeof(copy)) break;
+                memcpy(copy, data, len);
+            }
+            for (uint32_t i = 0; i < len / 2; i++) n += snprintf(result + n, sizeof(result) - n, "%d ", copy[i]);
             break;
         }
         default:
