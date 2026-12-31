@@ -1,10 +1,11 @@
-USB control
-===========
+USB control (developer tool)
+============================
 
+For development and tests only, not in the default build.
 Update modules, read logs and start tests from a PC, without taking the card out.
 
 :License: GPL
-:Summary: USB control from a PC (EOS R8 1.5.0)
+:Summary: Developer tool: USB control from a PC (EOS R8 1.5.0)
 
 Adds one vendor command (0x9C01) to Canon's USB (PTP) command list. Files can only be
 written below ``ML/``, are checked with a CRC-32 and the previous file is kept as ``.BAK``.

@@ -1,4 +1,7 @@
-# USB control and temperature (EOS R8 1.5.0)
+# USB control and temperature (EOS R8 1.5.0), developer tool
+
+For development and tests only. The module is not in the default build and not in the R8 zip. While it is loaded, any program on the PC
+that is connected can write files below `ML/`, change ML settings and restart the camera. Build it with `make` in `modules/usbctl`.
 
 `usbctl.mo` adds one vendor command (0x9C01) to Canon's USB (PTP) command list. The PC side is in `tools/usbctl`
 (Windows, Canon's EOS Utility closed):

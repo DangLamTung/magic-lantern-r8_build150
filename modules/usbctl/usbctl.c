@@ -1,4 +1,4 @@
-/** usbctl: files, menu settings and REC over USB, for tests without taking the card out.
+/** usbctl, a developer tool: files, menu settings and REC over USB, for tests without taking the card out.
  *
  * EOS R8 1.5.0. Canon keeps its PTP operations in a list, 0xE03D3990(opcode, handler, notify) adds
  * one. Handlers get (?, context, opcode, session, transaction, param1..5), as on older cameras.
