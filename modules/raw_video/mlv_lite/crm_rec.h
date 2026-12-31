@@ -30,11 +30,20 @@ struct crm_expo
     int aperture_x100;
 };
 
+/* The camera's white balance: gains (green is 1024), and the temperature if one is set (0: worked
+ * out from the gains). r 0: unknown, the file keeps what it has. */
+struct crm_wb
+{
+    int r, b;
+    int kelvin;
+};
+
 struct crm_rec_info
 {
     int width, height;
     int fps_x1000;
     struct crm_expo expo;
+    struct crm_wb wb;
     int focal_len;
     int lens_id;
     const char *lens_name;
@@ -49,8 +58,8 @@ int crm_rec_set_cmp1(const volatile uint32_t *cmp1, int size);
 
 /* The first CRM_FRAME_CRX bytes of a frame, uncached; valid until the next call.
  * number: from 0, the same as in crm_rec_add_frame. expo: goes into the metadata of this frame,
- * and into the header of the file if this is its first frame. */
-const void *crm_rec_prefix(int number, const struct crm_expo *expo);
+ * and into the header of the file if this is its first frame. wb: only into the frame. */
+const void *crm_rec_prefix(int number, const struct crm_expo *expo, const struct crm_wb *wb);
 
 /* time of one frame in the file */
 int crm_rec_period_us(void);
