@@ -33,7 +33,7 @@ struct tables
 };
 
 static struct tables *t = 0;
-static int field, out_w, out_h, src_h, bits, row_bytes, tables_ready;
+static int field, out_w, out_h, src_h, bits, row_bytes, tables_ready, wb_red, wb_blue;
 static struct area area;
 static int to_canvas;
 static uint32_t *canvas = 0;
@@ -68,7 +68,7 @@ static inline uint32_t to_12_bits(uint32_t value)
     return bits > 12 ? value >> (bits - 12) : value << (12 - bits);
 }
 
-/* Grey world: a CRM from Magic Lantern does not say which white balance was set */
+/* White balance of the clip. Clips from older versions do not have it, they get grey world. */
 static void make_tables(const uint8_t *pixels)
 {
     uint32_t red = 0, green = 0, blue = 0, count = 0;
@@ -83,8 +83,8 @@ static void make_tables(const uint8_t *pixels)
             count++;
         }
     int r = (int)(red / count) - BLACK, g = (int)(green / count) - BLACK, b = (int)(blue / count) - BLACK;
-    int red_gain = r >= 8 && g >= 8 ? COERCE(g * 256 / r, 256, 1024) : 512;
-    int blue_gain = b >= 8 && g >= 8 ? COERCE(g * 256 / b, 256, 1024) : 400;
+    int red_gain = wb_red ? wb_red / 4 : r >= 8 && g >= 8 ? COERCE(g * 256 / r, 256, 1024) : 512;
+    int blue_gain = wb_blue ? wb_blue / 4 : b >= 8 && g >= 8 ? COERCE(g * 256 / b, 256, 1024) : 400;
     int exposure = to_canvas ? COERCE(THUMB_GREEN * 16 / MAX(g, 1), 16, 256) : 16;      /* 16 = as recorded */
     for (int i = 0; i <= WHITE; i++)
     {
@@ -118,6 +118,8 @@ const char *screen_open(const struct crm_clip *clip, const struct area *part)
     if (!t) return "no memory";
     src_h = clip->height;
     bits = clip->bits;
+    wb_red = clip->wb_red;
+    wb_blue = clip->wb_blue;
     row_bytes = clip->width * bits / 8;
     out_w = area.w;
     out_h = area.w * clip->height / clip->width;

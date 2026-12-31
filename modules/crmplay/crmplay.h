@@ -23,9 +23,11 @@ struct crm_clip
     uint32_t bits;
     uint32_t timescale;
     uint32_t ticks_per_frame;
+    uint32_t wb_red, wb_blue;   /* gains of the first frame, green is 1024; 0: unknown */
 };
 
 static inline uint32_t be16(const uint8_t *p) { return p[0] << 8 | p[1]; }
+static inline uint32_t le16(const uint8_t *p) { return p[0] | p[1] << 8; }
 static inline uint32_t le32(const uint8_t *p) { return p[0] | p[1] << 8 | p[2] << 16 | (uint32_t) p[3] << 24; }
 static inline uint32_t be32(const uint8_t *p) { return (uint32_t) p[0] << 24 | p[1] << 16 | p[2] << 8 | p[3]; }
 

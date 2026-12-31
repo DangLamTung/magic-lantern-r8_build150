@@ -9,6 +9,7 @@
 #define MAX_MOOV_BYTES   (8 * 1024 * 1024)
 #define MAX_FRAME_BYTES  (24 * 1024 * 1024)
 #define MAX_BLOCKS       20000
+#define MAX_METADATA_BYTES 0x40000
 
 /* VIDF payload of a CRX frame, from mlv_lite: 192 bytes "CRXV", version, pieces, CMP1 size, .., piece sizes from 32; then CMP1 and
  * the pieces, each filled up to 64 bytes. Piece 0 is the frame header. */
@@ -179,6 +180,68 @@ static const char *read_tables(struct crm_clip *clip, struct box moov)
     return clip->max_frame_bytes > MAX_FRAME_BYTES ? "frame too big" : 0;
 }
 
+/* White balance in a Canon maker note: ColorData version 33 has the gains R, G, G, B and the temperature from index 0x55 */
+static void read_maker_note(struct crm_clip *clip, const uint8_t *tiff, uint32_t size)
+{
+    if (size < 16 || memcmp(tiff, "II*\0", 4)) return;
+    uint32_t ifd = le32(tiff + 4);
+    if (ifd > size - 2) return;
+    uint32_t entries = le16(tiff + ifd);
+    if (entries > (size - ifd - 2) / 12) return;
+    for (const uint8_t *entry = tiff + ifd + 2; entries--; entry += 12)
+    {
+        if (le16(entry) != 0x4001 || le16(entry + 2) != 3 || le32(entry + 4) < 0x5A) continue;
+        uint32_t at = le32(entry + 8);
+        if (at > size || size - at < 2 * 0x5A || le16(tiff + at) != 33) return;
+        const uint8_t *gains = tiff + at + 2 * 0x55;
+        uint32_t red = le16(gains), green = le16(gains + 2), blue = le16(gains + 6);
+        if (red == 1664 && blue == 1945) return;    /* fixed values in clips from before Magic Lantern stored the real ones */
+        if (green != 1024 || red < 256 || red > 8192 || blue < 256 || blue > 8192) return;
+        clip->wb_red = red;
+        clip->wb_blue = blue;
+        return;
+    }
+}
+
+/* Metadata track: records of u32 size, u16 type, 6 bytes. Type 7 to 9 hold blocks of u32 size, u32 tag, TIFF. */
+static void read_white_balance(struct crm_clip *clip, struct box moov)
+{
+    struct box stbl = { 0, 0 };
+    for (;;)
+    {
+        struct box trak = child(moov, "trak");
+        if (!trak.data) return;
+        stbl = child(child(child(trak, "mdia"), "minf"), "stbl");
+        struct box stsd = child(stbl, "stsd");
+        if (stsd.size >= 16 && memcmp(stsd.data + 12, "CTMD", 4) == 0) break;
+        moov.size -= trak.data + trak.size - moov.data;
+        moov.data = trak.data + trak.size;
+    }
+    struct box stsz = child(stbl, "stsz"), co64 = child(stbl, "co64");
+    if (stsz.size < 12 || co64.size < 16) return;
+    uint32_t size = be32(stsz.data + 4) ? be32(stsz.data + 4) : stsz.size < 16 ? 0 : be32(stsz.data + 12);
+    if (size < 12 || size > MAX_METADATA_BYTES) return;
+    uint8_t *data = fio_malloc(size);
+    if (!data) return;
+    if (read_at(clip->file, (uint64_t) be32(co64.data + 8) << 32 | be32(co64.data + 12), data, size))
+    {
+        for (uint32_t at = 0, bytes; size - at >= 12; at += bytes)
+        {
+            bytes = le32(data + at);
+            if (bytes < 12 || bytes > size - at) break;
+            uint32_t type = le16(data + at + 4);
+            if (type < 7 || type > 9) continue;
+            for (uint32_t block = 12, length; bytes - block >= 8; block += length)
+            {
+                length = le32(data + at + block);
+                if (length < 8 || length > bytes - block) break;
+                if (le32(data + at + block + 4) == 0x927C) read_maker_note(clip, data + at + block + 8, length - 8);
+            }
+        }
+    }
+    fio_free(data);
+}
+
 const char *clip_open(struct crm_clip *clip, const char *path)
 {
     struct box moov = { 0, 0 };
@@ -191,6 +254,7 @@ const char *clip_open(struct crm_clip *clip, const char *path)
     {
         error = read_moov(clip, &moov);
         if (!error) error = read_tables(clip, moov);
+        if (!error) read_white_balance(clip, moov);
     }
     if (head) fio_free(head);
     if (error) clip_close(clip);

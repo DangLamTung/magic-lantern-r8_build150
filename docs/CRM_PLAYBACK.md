@@ -7,7 +7,8 @@ module leaves live view for it and comes back afterwards, because Magic Lantern'
 * While a clip plays: SET pauses, left/right change the clip, MENU goes back to the clips, PLAY or half shutter to live view.
 * Clips play in real time. Frames are left out when drawing is too slow: about 33 fps for 1920x1080, 16 fps for 5120x2880 and 12 fps
   for 6016x3400. While a clip plays, odd and even lines are drawn in turn; a pause shows the whole picture.
-* No sound. The white balance is a guess (grey world), because the clip does not carry it in a form the module reads.
+* No sound. The colours use the white balance stored in the first frame. Clips recorded before Magic Lantern stored the
+  camera's white balance, and MLV clips, get a guess (grey world).
 * Clips longer than one file are separate files and play one by one.
 * CRX MLV clips are listed and read, but lossless frames need Canon's photo decoder, which resets the camera when it is
   used here. The module refuses them.
