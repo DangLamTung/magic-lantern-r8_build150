@@ -60,6 +60,7 @@ static void ogate_apply_preset(int idx) {
     return;
   if (ogate_refuse_video_mode("preset", og_allow_hfr))
     return;
+  og_raw_only = 0;
   if (idx < 0 || idx > 4)
     idx = 0;
   og_video_ar = idx;
@@ -69,28 +70,24 @@ static void ogate_apply_preset(int idx) {
 static void ogate_apply_xpan_video(void *priv, int delta) {
   (void)priv;
   (void)delta;
-  og_raw_only = 0;
   ogate_apply_preset(4);
 }
 
 static void ogate_apply_scope_video(void *priv, int delta) {
   (void)priv;
   (void)delta;
-  og_raw_only = 0;
   ogate_apply_preset(3);
 }
 
 static void ogate_apply_univis_video(void *priv, int delta) {
   (void)priv;
   (void)delta;
-  og_raw_only = 0;
   ogate_apply_preset(2);
 }
 
 static void ogate_apply_dci_video(void *priv, int delta) {
   (void)priv;
   (void)delta;
-  og_raw_only = 0;
   ogate_apply_preset(1);
 }
 
@@ -194,6 +191,8 @@ static void ogate_apply_og50_rawonly(void *priv, int delta) {
   (void)priv;
   (void)delta;
   if (ogate_refuse_recording("preset"))
+    return;
+  if (ogate_refuse_video_mode("preset", 1))
     return;
   if (ogate_anything_applied() && !og_raw_only) {
     NotifyBox(3000, "OG: Disable / Revert first");
