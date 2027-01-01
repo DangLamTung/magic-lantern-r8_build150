@@ -185,6 +185,10 @@ Film looks are applied by **Canon's own DSP** through **User Def 1** (`PROP_PC_F
 
 ![The bay with six film looks](docs/img/film_r8_bay_six.jpg)
 
+![A hill on the left and the coast on the right, with three film looks each](docs/img/film_r8_hill_coast.jpg)
+
+*Two more views, three films each: the hill on the left, the coast on the right.*
+
 ![Film Shelf on the R8](docs/img/site_r8_film_shelf.jpg)
 
 *Photo of the camera: Portra 160 VC as the active look. Emulator screenshots of the Colour Creator and the White Balance Shift are in [docs/FILM_SIMULATION.md](docs/FILM_SIMULATION.md).*

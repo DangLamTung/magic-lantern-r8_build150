@@ -85,6 +85,10 @@ Screenshots (QEMU emulator, 720×480):
 
 ![The bay with six film looks](img/film_r8_bay_six.jpg)
 
+![A hill on the left and the coast on the right, with three film looks each](img/film_r8_hill_coast.jpg)
+
+*Two more views, three films each: the hill on the left, the coast on the right.*
+
 **Known problem:** with the Velvia 100 recipe used here, sunlit green bushes got blue-green patches in one photo of this bay
 (`IMG_8183`). The other recipes did not show them in the same place. The cause is not known.
 
