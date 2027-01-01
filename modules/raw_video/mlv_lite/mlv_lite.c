@@ -1119,8 +1119,8 @@ void setup_bit_depth_digital_gain(int force_off)
 /* The RAW stream was started at 50/60p. The 6192x3496 (or 6192x4120 Open Gate)
  * readout is faster than at 25p, and 14 bits per pixel overflows Canon's Ch2
  * RAW DMA buffer ("BUFFER FULL"). At 50/60p, 4K uses a Ch1 buffer placed by
- * raw_hfr_place() with 10- or 12-bit packing. 24/25/30p is untouched. */
-static int raw_hfr_stream = 0;      /* bits per pixel, 0: no 50/60p stream */
+ * raw_hfr_place() with 10- or 12-bit packing. 24/25/30p: see raw_slow_4k(). */
+static int raw_hfr_stream = 0;      /* bits per pixel, 0: Canon's 14-bit stream */
 
 #define RAW_BPP_IDLE (raw_hfr_stream ? raw_hfr_stream : 14)
 
@@ -1279,7 +1279,7 @@ int raw_f4k_unpatch(void)
     return 0;
 }
 
-/* Experimental RAW at 50/60p (including Open Gate 50/60p). 24/25/30p is untouched. */
+/* Experimental RAW at 50/60p (including Open Gate 50/60p). */
 void free_buffers();
 static void raw_hfr_ring_free(void);
 static const char *raw_refused = 0; /* for RAWHFR.LOG */
@@ -1300,6 +1300,15 @@ static int raw_stream_fps = 0;      /* the movie mode in which the RAW stream wa
 #define MM1W_MAX_FRAME      (57709 * 1024)  /* Canon's buffer, one 14-bit frame has to fit */
 
 #define RAW_HFR_4K          (video_mode_fps > 30 && MM1W(MM1W_WIDTH) > 4096)
+
+/* 24/25/30p with the 1:1 readout: the 14-bit stream in Canon's buffer on DRAM Ch2 can end in "BUFFER FULL" at REC
+ * (6016x3400 at 25p, 4 of 4). These formats get the stream of 4K 50/60p, with the bit depth of the format.
+ * Movie CRM and Open Gate keep Canon's buffer. */
+static int raw_slow_4k(void)
+{
+    return crx_supported && video_mode_fps <= 30 && MM1W(MM1W_WIDTH) > 4096 && OUTPUT_CRX && BPP != 14 && !FULL_4K &&
+           !OUTPUT_MOVIE_CRM && !ogate_is_active();
+}
 
 /* On the card before/after key steps: if the camera freezes, this is all there is. */
 static void raw_hfr_log(const char *what)
@@ -1530,8 +1539,8 @@ static int raw_hfr_place(int bpp)
 /* before the stream starts; returns 0 if it must not start */
 static int raw_hfr_begin(void)
 {
-    int place = RAW_HFR_4K;
-    int bpp = RAW_HFR_4K ? BPP : 12;
+    int place = RAW_HFR_4K || raw_slow_4k();
+    int bpp = place ? BPP : 12;
     struct patch *p = bpp == 10 ? raw_10bit_patch : raw_12bit_patch;
     int count = bpp == 10 ? COUNT(raw_10bit_patch) : COUNT(raw_12bit_patch);
 
@@ -1575,6 +1584,10 @@ static const char *raw_not_now(void)
     if (ogate_is_active() && FULL_4K) return "4K full width: turn Open Gate off first.";
     if (ogate_is_active() && ogate_raw_ready() != 1) return "RAW video: needs Open Gate 24-30p, or Open Gate off.";
     if (raw_hfr_stream && video_mode_fps != raw_stream_fps) return "Frame rate changed: turn RAW video on again.";
+    if (raw_lv_is_enabled() && raw_hfr_stream != (raw_slow_4k() ? BPP : 0))
+        return "Other format: turn RAW video on again.";
+    if (!raw_lv_is_enabled() && raw_slow_4k() && lv && is_movie_mode() && MM1W(MM1W_STARTED) != 1)
+        return "LiveView is not ready, try again.";
     return NULL;
 }
 
@@ -1868,7 +1881,7 @@ static MENU_UPDATE_FUNC(output_format_update)
 
     if (OUTPUT_CRX)
     {
-        if (video_mode_fps > 30)
+        if (video_mode_fps > 30 && !crx_supported)
         {
             MENU_SET_WARNING(MENU_WARN_NOT_WORKING, "RAW needs 24/25/30p on this camera.");
         }
@@ -2660,7 +2673,7 @@ void raw_lv_request_update()
     {
         if (!raw_lv_requested)
         {
-            if (video_mode_fps > 30 && crx_supported)
+            if ((video_mode_fps > 30 && crx_supported) || raw_slow_4k())
             {
                 raw_hfr_log("starting");
                 /* the mode may have changed meanwhile; the next poll reports why */
@@ -2668,11 +2681,12 @@ void raw_lv_request_update()
                 if (!raw_hfr_begin())
                 {
                     raw_video_enabled = 0;
-                    raw_refused = RAW_HFR_4K ? "no free Ch1 memory, restart the camera" : "bit depth patch failed";
+                    raw_refused = RAW_HFR_4K || raw_slow_4k() ? "no free Ch1 memory, restart the camera" : "bit depth patch failed";
                     NotifyBox(6000, "RAW video: %s", raw_refused);
                     return;
                 }
                 raw_hfr_log(raw_hfr_stream == 10 ? "10-bit set" : "12-bit set");
+                if (video_mode_fps <= 30) msleep(500);  /* the image schedule is known to fail close to a card access */
             }
             raw_stream_fps = video_mode_fps;
             raw_video_enable();

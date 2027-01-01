@@ -85,8 +85,25 @@ The camera has four readouts for RAW, chosen by the Canon movie mode and by *Sta
 | **1:1** | 6192×3496 | square, no binning | 4K or FHD crop, *Standby low res* OFF |
 | 1:1, 3:2 | 6192×4120 | square, no binning | LiveView zoom 5× or 10×, or Open Gate 24-30p |
 
-50/60p is refused: Canon's `SensorDriverState` asserts when RAW is on at 50p.
-RAW video switches itself off when the camera is changed to 50/60p.
+50/60p is experimental. FHD 50p works (`M30-2129`, 1920x1080 CRM, 960 frames, none lost). Full width at 4K 50p needs the
+RAW stream on DRAM Ch1: in Canon's own buffer on Ch2 the sensor's buffer overflows and the camera crashes. With four frame buffers on Ch1,
+12-bit CRM recorded 6016x3400 (`M30-2325`, 707 frames, 1 repeated); 6016x2516 was recorded with three (`M30-2257` and `M30-2322`, 611 and 636
+frames, 1 repeated each). With three buffers 6016x3400 lost 173 of 569 frames, because the encoder and the copy take about 19 of 20 ms.
+The larger size needs about 160 MB/s and the card wrote 80 to 90 MiB/s, so clips end when the memory is full. The camera reacts slowly meanwhile. The encoder of CRX and CRM must not get addresses on Ch3, nor lose
+its own areas 0xC5..0xC7: both end in an assert. Not
+`4016x2256 full width`, no gyro log. `ML/LOGS/RAWHFR.LOG` gets a line just before the stream starts.
+60p was tried only with the CRM quality change.
+
+**24/25/30p with the 1:1 readout** uses the same buffers on DRAM Ch1 for 12- and 10-bit CRX and CRM. With Canon's buffer on Ch2, 6016x3400 CRM ended in
+"BUFFER FULL" at REC on one R8, 4 of 4, also when the stream had 12 bits from the start; with Ch1 it recorded at 24, 25 and 30p without a
+lost frame (`M31-0159`, `M31-0150`, `M31-0158`), and 10-bit CRX at 25p 363 frames (`M31-0152`). 14 bits and `4016x2256 full width` still use Canon's
+buffer. The buffer has room for the 4120 rows of the LiveView zoom, which was not tried.
+
+RAW video switches itself off when the frame rate is changed. At 50/60p, Movie CRM and Open Gate RAW use the stream on Ch1 too: Movie CRM takes
+the area 0xDB instead of 0xDD, and Open Gate needs one of its 50p presets.
+
+At 24/25/30p, Movie CRM, Open Gate RAW and `4016x2256 full width` keep Canon's buffer on Ch2. On the R8 where the other formats crashed with it,
+Open Gate RAW and `4016x2256 full width` crash at 25p too (`SensorDriverCommon.c:862`, `SensorDriverState.c:2858`). Movie CRM was not tried there at 25p.
 
 ## 3. What has been recorded
 
