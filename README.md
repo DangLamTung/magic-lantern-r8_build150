@@ -179,15 +179,11 @@ Film looks are applied by **Canon's own DSP** through **User Def 1** (`PROP_PC_F
 
 *Straight from the R8: the same scene on Portra 400, Gold 200, Classic Neg and Velvia 100. Camera JPEGs, only made smaller; 1/160, f/2.8, EF40mm, Auto ISO. The camera writes the film's name into each file.*
 
-**One view, six films**, camera JPEGs of 2026-12-31, scaled down and not edited. The film names come from the files. The photos were taken within a minute or two of each other, so the framing moves a little; white balance and exposure can differ too.
+**Four views, two looks each**, camera JPEGs of 2026-12-31, only scaled down. These are the pairs that differ most; the film names come from the files. White balance belongs to each look, and the framing moves a little.
 
-![The coast road with six film looks](docs/img/film_r8_coast_road_six.jpg)
+![Four views with two film looks each](docs/img/film_r8_pairs.jpg)
 
-![The bay with six film looks](docs/img/film_r8_bay_six.jpg)
-
-![A hill on the left and the coast on the right, with three film looks each](docs/img/film_r8_hill_coast.jpg)
-
-*Two more views, three films each: the hill on the left, the coast on the right.*
+*The looks are imitations. Most were fitted to film emulation software and not to scans of real film, and several are still closer to each other than the real films are, for example Ektar 100 and Pro 400H.*
 
 ![Film Shelf on the R8](docs/img/site_r8_film_shelf.jpg)
 
