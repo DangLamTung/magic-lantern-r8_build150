@@ -51,7 +51,7 @@ CRX and CRM use Canon's own encoder, the one behind `.CR3`; Movie CRM uses Canon
 | 12 | `3392x3392 1:1` | 1:1 | 1.77× |
 | 13 | `4096x2160 crop` | 1.896:1 | 1.47× |
 
-9 (`M31-0125`) and 11 (`M31-0123`) are tested at 50p, 10, 12 and 13 not yet.
+9 to 13 recorded at 25p and at 50p on the camera, in short clips. Long clips, 24, 30 and 60p are not tested.
 
 **CRM quality** (`raw.crm_quality`), not for Movie CRM, which has a fixed bitrate: `Best` is Canon's default. `High`, `Medium` and `Low` round the fine detail 2, 4 and 8 times as much, for
 smaller files. See [CRX_RESEARCH.md](CRX_RESEARCH.md#no-bitrate-control-in-this-mode).
