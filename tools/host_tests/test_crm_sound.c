@@ -19,6 +19,7 @@
 #define MIN(a,b) ((a) < (b) ? (a) : (b))
 #define MAX(a,b) ((a) > (b) ? (a) : (b))
 #define ABS(a) ((a) > 0 ? (a) : -(a))
+#define COUNT(x) ((int)(sizeof(x) / sizeof((x)[0])))
 #define COERCE(x,lo,hi) MAX(MIN(x, hi), lo)
 static int FIO_WriteFile(FILE *f, const void *p, size_t n) { return fwrite(p, 1, n, f); }
 static int FIO_ReadFile(FILE *f, void *p, size_t n) { return fread(p, 1, n, f); }
@@ -149,7 +150,8 @@ static void clip(const char *name, int fps, int frames_total, int per_file, int 
         for (; encoded <= newest; encoded++)
         {
             struct crm_expo e = { 100 + encoded * 3, 20000, 280 };   /* Auto ISO: every frame is different */
-            crm_rec_prefix(number[encoded], &e);
+            struct crm_wb wb = { 0, 0, 0 };
+            crm_rec_prefix(number[encoded], &e, &wb);
         }
         if (i == lost) continue;
         /* REC was pressed: as in mlv_lite, all of the sound is written first, then the frames */

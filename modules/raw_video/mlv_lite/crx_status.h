@@ -73,6 +73,7 @@ static inline int crx_watch_stuck(struct crx_watch * w, int recording, int done,
 
 #define WRITE_LOG_PERIOD_MS 5000
 #define WRITE_LOG_PERIODS   36
+#define WRITE_LOG_MINUTES   30
 
 struct write_log
 {
@@ -80,7 +81,15 @@ struct write_log
     int kb[WRITE_LOG_PERIODS], ms[WRITE_LOG_PERIODS];   /* the last one holds all the rest */
     int mem_kb[2], mem_ms[2];                           /* normal memory, DRAM Ch3 */
     int slowest_ms, slowest_kb, slowest_at;
+    /* per minute, the last one holds all the rest. `queued` belongs to the recording task, the others to compress_task */
+    struct { int frames, us_sum, us_max, queued; } minute[WRITE_LOG_MINUTES];
 };
+
+static inline int write_log_minute(const struct write_log * w, int now)
+{
+    int i = (now - w->start_ms) / 60000;
+    return i < 0 ? 0 : i >= WRITE_LOG_MINUTES ? WRITE_LOG_MINUTES - 1 : i;
+}
 
 static inline void write_log_add(struct write_log * w, int t0, int t1, int kb, int dram3)
 {

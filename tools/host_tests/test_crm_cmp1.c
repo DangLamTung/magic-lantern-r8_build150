@@ -1,4 +1,4 @@
-/* Host test: the main header of a movie CRM frame (96 bytes, codec 13: 64) in the header of a .CRM file
+/* Host test: the main header of a movie CRM frame (96 bytes, codec 13: 64, with 10-bit data 52) in the header of a .CRM file
  * (modules/raw_video/mlv_lite/crm/crm_writer.h). All boxes around it and all offsets after it move.
  *
  *   gcc -O1 -Wall -fsanitize=address,undefined -o /tmp/t tools/host_tests/test_crm_cmp1.c && /tmp/t */
@@ -67,8 +67,8 @@ int main(void)
 {
     for (int i = 0; i < CRM_CFG_MAX_BYTES; i++) cfg[i] = i * 7 + 0x31;
 
-    static const uint32_t sizes[] = { 64, 96, 128 };
-    for (int i = 0; i < 3 * 4; i++)
+    static const uint32_t sizes[] = { 52, 64, 96, 128 };
+    for (int i = 0; i < 4 * 4; i++)
     {
         uint32_t end = header(sizes[i / 4], i & 1, i & 2);
         assert(end > 8 && !memcmp(out + end - 4, "free", 4));
@@ -81,7 +81,7 @@ int main(void)
         assert(offset[2] == offset[1] + size[1] && offset[2] + size[2] == end);
         assert(offset[3] == CRM_REGION - 16 && size[3] == 4000000 + 16);
     }
-    assert(!header(60, 0, 0) && !header(95, 0, 0) && !header(132, 0, 0));
+    assert(!header(48, 0, 0) && !header(54, 0, 0) && !header(95, 0, 0) && !header(132, 0, 0));
     printf("PASS\n");
     return 0;
 }
