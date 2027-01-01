@@ -13,7 +13,7 @@ Labels: **[V]** verified on the camera, in clips or in the ROM; **[I]** inferred
 | 50p, 8-bit H.264 | [V] records, clips up to 13.68 s |
 | 50p, 10-bit HEVC | [V] continuous recording (card-limited); `ogqpmax` not tested at 50p |
 | Gyro log at the same time | [V] 25p 8-bit; the file is not synced (below) |
-| Autofocus | Slower than stock, hunts; no fix yet (below) |
+| Autofocus | [V] Works like stock 4K 50p in one dim test scene since the black level fix; fewer usable focus points (below) |
 
 ## Using it
 
@@ -54,12 +54,36 @@ select another one:
 | Sensor rows per AF row [V] | 3 | 5 |
 | Row samples in a standard AF window [V] | 432 | 88 |
 
-[I] Each AF measurement is therefore about 2.2 times noisier, which would show as hunting in low light or
-on low-contrast subjects. This link is not proven on the camera. Bit depth is not an input to these
-tables, so 8-bit should behave the same.
+[I] Each AF measurement is therefore about 2.2 times noisier. That may be why Open Gate has fewer usable focus
+points, but it was not the reason for the failed focus in dim light.
 
-There is no fix in this repository. A test module that averages 2 or 3 frames exists but has not been
-run on the camera. Until then use manual focus, or lock focus before REC, when it matters.
+**Cause of the failed focus [V].** The preset reads the sensor through slot 0, which Canon uses for photo live view. Up to
+ISO 1600 (Sv code 0x1400) three stages of Canon's AF chain then expect the lower black level of photo live view:
+saturation (`0xE0D7D13E`), black level (`0xE0D7E78E`, 0xC00 instead of 0x2000) and channel gain (`0xE0D7EB80`). In movie mode
+the sensor keeps the normal level, so one of the two phase images was far too bright at ISO 800:
+
+| ISO 800, same scene | View A | View B |
+|---|---|---|
+| Stock 4K 50p and 25p | 96 to 234 | 90 to 228 |
+| Open Gate 50p before | 4536 to 6983 | 62 to 122 |
+| Open Gate 25p before | 4551 to 6990 | 71 to 121 |
+
+At ISO 6400 both views were equal without the fix, and focus worked.
+
+**Fix.** `ogate_afblack_sync()` gives these three stages the normal movie values: four words in two ROM tables and four words
+of a table in RAM. Only while a preset is on and the camera is in movie mode. In photo mode Canon's values come back.
+
+**Result [V],** one R8 with an EF 50 mm f/1.8, 50p, lens moved away over USB and Servo AF switched on again:
+
+| | Stock 4K 50p | Open Gate before | Open Gate now |
+|---|---|---|---|
+| ISO 800, back in focus | 2 of 2, about 1 s | 0 of 4 | 2 of 2, about 1 s |
+| ISO 200, back in focus | 2 of 2 | not tried | 2 of 2 |
+| Points with a reliable distance at ISO 800, of 425 | 215 | 41 (other light) | 128 |
+
+[U] Photo live view with a preset on, subject and eye detection, other lenses, and H.264 or HEVC clips with the fix.
+
+If the lens does not move at all, check the camera's AF menu: Servo AF can be limited to detected subjects.
 
 ## Gyro
 

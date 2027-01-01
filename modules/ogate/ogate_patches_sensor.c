@@ -2135,6 +2135,77 @@ static uint32_t ogate_patch_dafcap_table(uint32_t rom_base, uint32_t *dst,
   return hits;
 }
 
+/* Movie Servo AF on sensor slot 0. Canon gives slot 0 to photo live view (AF path
+ * type 0), where the phase image has a lower black level up to ISO 1600
+ * (Sv <= 0x1400). Three AF stages switch to it: satdet 0xE0D7D13E, orbit
+ * 0xE0D7E78E, chgain 0xE0D7EB80. In movie the sensor keeps the normal black level,
+ * so view A got 4,500 to 10,500 too much and focus failed in dim light. The
+ * photo values become the normal ones of the same tables, in movie mode only. */
+static const struct og_ae_cell og_r8_afblack_cells[4] = {
+    {0xE1F9DAF4u, 0x00000C00u, 0x00002000u}, /* orbit  view A */
+    {0xE1F9DB04u, 0x00000C00u, 0x00002000u}, /* orbit  view B */
+    {0xE1F9E054u, 0x06000000u, 0x10000000u}, /* chgain view A */
+    {0xE1F9E064u, 0x06000000u, 0x10000000u}, /* chgain view B */
+};
+static const struct og_ae_cell og_r8_afsat_ram[4] = { /* satdet, Canon's .data */
+    {0x0002A75Cu, 0x5BB0u, 0x6FB0u},
+    {0x0002A76Cu, 0x5F98u, 0x7398u},
+    {0x0002A79Cu, 0xAB60u, 0xBF60u},
+    {0x0002A7ACu, 0xB330u, 0xC730u},
+};
+static uint32_t og_afblack_paddrs[4];
+static int og_afblack_np;
+static int og_afblack_applied;
+static int og_afblack_failed;
+
+static int ogate_afsat_write(int on) {
+  int i;
+  for (i = 0; i < 4; i++) {
+    const struct og_ae_cell *c = &og_r8_afsat_ram[i];
+    if (*(volatile uint32_t *)(uintptr_t)c->addr != (on ? c->stock : c->val))
+      return 0;
+  }
+  for (i = 0; i < 4; i++) {
+    const struct og_ae_cell *c = &og_r8_afsat_ram[i];
+    *(volatile uint32_t *)(uintptr_t)c->addr = on ? c->val : c->stock;
+    ogate_clean_ram_u32(c->addr);
+  }
+  return 1;
+}
+
+/* Called when slot 0 is applied or reverted and once a second: photo live view
+ * needs the stock values back. Single data words, safe while live view runs. */
+void ogate_afblack_sync(void) {
+  int want = og_slot_applied && is_movie_mode();
+  int rc, rc_res = 0, sat;
+  char b[120];
+
+  if (!og_slot_applied)
+    og_afblack_failed = 0;
+  if (want == og_afblack_applied || (want && og_afblack_failed))
+    return;
+  if (want) {
+    rc = ogate_apply_cells(og_r8_afblack_cells, 4, "ogate AF black level 3:2",
+                           og_afblack_paddrs, &og_afblack_np, &rc_res, 0);
+    if (rc != E_PATCH_OK) {
+      og_afblack_failed = 1;
+      snprintf(b, sizeof(b), "afblack apply failed rc_res=%d rc=%d\n", rc_res, rc);
+      ogate_log(b);
+      return;
+    }
+  } else {
+    ogate_unpatch_addrs(og_afblack_paddrs, og_afblack_np);
+    og_afblack_np = 0;
+  }
+  sat = ogate_afsat_write(want);
+  og_afblack_applied = want;
+  snprintf(b, sizeof(b), "afblack %s: orbit=0x%X chgain=0x%08X satdet=%d\n",
+           want ? "on" : "off",
+           (unsigned)*(volatile uint32_t *)(uintptr_t)0xE1F9DAF4u,
+           (unsigned)*(volatile uint32_t *)(uintptr_t)0xE1F9E054u, sat);
+  ogate_log(b);
+}
+
 static void ogate_slot_remap_apply(void *priv, int delta) {
   struct og_ae_cell cells[2], dc_cells[2];
   char b[180];
@@ -2241,6 +2312,7 @@ static void ogate_slot_remap_apply(void *priv, int delta) {
     return;
   }
   og_slot_applied = 1;
+  ogate_afblack_sync();
 }
 
 /* Direction A entry point: RAW pipe first

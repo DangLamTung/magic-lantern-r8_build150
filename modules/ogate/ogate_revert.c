@@ -633,6 +633,7 @@ void ogate_revert_impl(int force_ram) {
       og_dafcap_np = 0;
     }
     og_slot_applied = 0;
+    ogate_afblack_sync();
     snprintf(b, sizeof(b),
              "revert slot13 now=%d dafmode=0x%08X dafcap=0x%08X\n",
              (int)*(volatile uint32_t *)(uintptr_t)OG_SLOT_ROW13_ADDR,
@@ -969,10 +970,11 @@ static int ogate_pre_reserve_mmu(int want_og, int want_sblob) {
       0xE0CC3138u, /* ShadingItg literal */
       0xE1F7251Cu, /* ColorCshd */
   };
-  static const uint32_t slot0_pages[3] = {
+  static const uint32_t slot0_pages[4] = {
       0xE0731A14u, /* dafcap literals */
       0xE0C2277Cu, /* dafmode */
       0xE1393CB4u, /* slot row6/13 -> 0 */
+      0xE1F9DAF4u, /* AF black level */
   };
   struct patch p[32];
   char b[96];
@@ -987,7 +989,7 @@ static int ogate_pre_reserve_mmu(int want_og, int want_sblob) {
     for (i = 0; i < 14; i++)
       p[n++].addr = (uint8_t *)(uintptr_t)og_pages[i];
     if (!want_sblob) {
-      for (i = 0; i < 3; i++)
+      for (i = 0; i < 4; i++)
         p[n++].addr = (uint8_t *)(uintptr_t)slot0_pages[i];
     }
     if (og_orca_disp)

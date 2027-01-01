@@ -200,6 +200,7 @@ void ogate_log_rec_tick(int sec);
 void ogate_lv_win_revert(void);
 void ogate_mnav_recheck(void);
 void ogate_mode_line(void);
+void ogate_afblack_sync(void);
 void ogate_orbit_ram_revert(void);
 void ogate_orcactrl_apply(void *priv, int delta);
 void ogate_orcaparam_apply(void *priv, int delta);
