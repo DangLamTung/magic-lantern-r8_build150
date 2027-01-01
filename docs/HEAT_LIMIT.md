@@ -1,7 +1,10 @@
 # Heat limit (EOS R8 1.5.0), module `heatlim`
 
-*Movie > Heat limit* lets the housing get warmer than Canon allows, so a recording can run longer. *Movie > Heat left* shows the degrees left before
-the camera switches off, next to it the same for Canon's own limit and the hottest sensor.
+*Movie > Heat limit* lets the housing get warmer than Canon allows, so a recording can run longer. The same row
+shows the sensor closest to its limit and where the camera switches off, for example `45.6/48.6°C`.
+
+The info bar shows that sensor's temperature, `45.6°`: orange from 5 °C before the switch-off, red from 2 °C, each with one message. It needs
+*Global Draw* and *ML Info Bars*.
 
 | Preset | Housing limit | After a restart |
 | --- | --- | --- |
@@ -10,7 +13,8 @@ the camera switches off, next to it the same for Canon's own limit and the hotte
 | +10 C | 10 °C higher | back to Canon |
 
 With a raised preset the housing gets hotter than Canon considers comfortable to touch. Use a tripod. More heat also means more image noise and wears
-the battery faster. Choosing *Canon* again while the camera is above Canon's limit switches it off.
+the battery faster. The menu refuses a lower limit while the camera is too hot for it, because it would switch off
+at once. A script can still set it.
 
 ## How Canon limits the temperature
 
@@ -51,4 +55,9 @@ to 0 (`0xE02F79F4`). The module does not use it, because it would remove the hou
 Clip 3 passed Canon's housing limit after 9.5 minutes and went on for 7.8 minutes. The housing was then 8 °C below the raised limit and gained 0.25 °C
 a minute, sensor 3 gained 0.3 °C a minute. So the electronics limit can come first with +10 C. No frame was skipped in any clip.
 
-- Not tested: recording until Canon switches the camera off, +3 C and +6 C over a long recording, one long recording from a cold start, other modes, bright scenes.
+- On the camera, limit on Canon: from a cool start (housing 27.5 °C) 33.6 minutes of 6016x3400 50p CRM Medium, ended by the test script 0.1 °C before the limit.
+- On the camera, limit on Canon: Canon's own heat shutdown during a CRM Low clip at 48.6 °C housing. Live view stopped within 0.5 s, the camera was off about 9 s later.
+  The clip was saved: header complete, 1812 frames, none bad.
+- On the camera: the row with buttons up and down (decrease stops at Canon), and the temperature in the info bar beside the battery module.
+- Not tested: a shutdown at a raised limit, +3 C and +6 C over a long recording, other modes, bright scenes, touch in the menu,
+  and with real heat the orange and red warnings, their popups and the refusal of a lower limit.

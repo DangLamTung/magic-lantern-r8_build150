@@ -79,19 +79,47 @@ static inline int heat_state_ok(const volatile struct heat_state *s)
     return 1;
 }
 
-/* Degrees left before the camera reacts, for the table in use. raise = 0 is Canon's own limit. */
-static inline int heat_left(const volatile struct heat_state *s, int raise)
+/* The sensor closest to the limit where the camera switches off, for the table in use. raise = 0 is Canon's own limit. */
+struct heat_nearest { int now, limit; };
+
+static inline struct heat_nearest heat_nearest(const volatile struct heat_state *s, int raise)
 {
     const volatile int16_t *rise = s->table == 0 ? s->rise_idle : s->table == 1 ? s->rise_4k_hfr : s->rise_movie;
-    int left = s->movie ? HEAT_NONE : HEAT_MAIN_LIMIT - s->now[HEAT_MAIN_SENSOR];
+    struct heat_nearest n = { s->now[HEAT_MAIN_SENSOR], s->movie ? HEAT_NONE : HEAT_MAIN_LIMIT };
     for (int i = 0; i < HEAT_CHANNELS; i++)
     {
-        int d = heat_limit(heat_canon_limit(s->outside, rise[i]), s->device_limit[i], raise) - s->now[i];
-        int e = s->device_limit[i] - s->now[i];
-        if (d < left) left = d;
-        if (e < left) left = e;
+        int limit = heat_limit(heat_canon_limit(s->outside, rise[i]), s->device_limit[i], raise);
+        if (s->device_limit[i] < limit) limit = s->device_limit[i];
+        if (limit - s->now[i] < n.limit - n.now) n = (struct heat_nearest) { s->now[i], limit };
     }
-    return left;
+    return n;
+}
+
+static inline int heat_left(const volatile struct heat_state *s, int raise)
+{
+    struct heat_nearest n = heat_nearest(s, raise);
+    return n.limit - n.now;
+}
+
+/* 0 = fine, 1 = warm, 2 = about to switch off. Falls back only 1 C above the threshold, so the display does not flicker. */
+#define HEAT_WARM HEAT_C(5)
+#define HEAT_HOT  HEAT_C(2)
+
+static inline int heat_level(int left, int previous)
+{
+    if (left <= HEAT_HOT  || (previous == 2 && left < HEAT_HOT + HEAT_C(1))) return 2;
+    if (left <= HEAT_WARM || (previous >= 1 && left < HEAT_WARM + HEAT_C(1))) return 1;
+    return 0;
+}
+
+/* The preset after one step in the menu. It stops at both ends, and a step down stays where it is
+ * when the camera is already too hot for the lower limit and would switch off at once. */
+static inline int heat_step(int preset, int delta, int last, int left_after)
+{
+    int next = preset + (delta > 0 ? 1 : -1);
+    if (next < 0 || next > last) return preset;
+    if (next < preset && left_after <= 0) return preset;
+    return next;
 }
 
 /* Writes the housing limits for this raise. Always calculated from Canon's numbers, so nothing adds up over time.

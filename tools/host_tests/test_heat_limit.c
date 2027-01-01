@@ -102,6 +102,21 @@ int main(int argc, char **argv)
     s = stock; s.device_limit[0] = 0; assert(!heat_state_ok(&s));
     memset(&s, 0, sizeof(s)); assert(!heat_state_ok(&s));
 
+    /* what the display shows: the sensor closest to its limit */
+    s = stock;
+    assert(heat_nearest(&s, 0).now == 422 && heat_nearest(&s, 0).limit == 687);
+    s.now[3] = HEAT_C(84);
+    assert(heat_nearest(&s, HEAT_C(10)).limit == 1352 && heat_left(&s, HEAT_C(10)) == HEAT_C(0.5));
+
+    /* warning levels, without flicker around the thresholds */
+    assert(heat_level(HEAT_C(5) + 1, 0) == 0 && heat_level(HEAT_C(5), 0) == 1 && heat_level(HEAT_C(2), 1) == 2);
+    assert(heat_level(HEAT_C(5) + 8, 1) == 1 && heat_level(HEAT_C(6), 1) == 0 && heat_level(HEAT_C(2) + 8, 2) == 2 && heat_level(HEAT_C(3), 2) == 1);
+    assert(heat_level(HEAT_C(-1), 0) == 2);
+
+    /* menu steps: no jump from one end to the other, no step down that switches the camera off */
+    assert(heat_step(0, -1, 3, HEAT_C(9)) == 0 && heat_step(3, 1, 3, HEAT_C(9)) == 3);
+    assert(heat_step(0, 1, 3, 0) == 1 && heat_step(2, -1, 3, 1) == 1 && heat_step(2, -1, 3, 0) == 2);
+
     printf("heat limit: ok\n");
     return 0;
 }
