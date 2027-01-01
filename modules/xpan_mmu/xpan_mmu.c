@@ -587,6 +587,58 @@ static void xpan_selftest(void)
     xpan_selftest_active = 0;
 }
 
+/* ------------------------------------------------------- cross-module API */
+/* Called weakly from fsgui.mo (LiveView Film Bar & Film Shelf Aspect UI).
+ * Never register a CBR in xpan_mmu (lint Rule R5). */
+
+int xpan_api_present(void)
+{
+    return 1;
+}
+
+int xpan_api_count(void)
+{
+    return (int)(sizeof(presets) / sizeof(presets[0]));
+}
+
+int xpan_api_mode(void)
+{
+    return xpan_mode;
+}
+
+const char *xpan_api_name(int idx)
+{
+    if (idx < 0 || idx >= xpan_api_count()) return "";
+    return presets[idx].name;
+}
+
+int xpan_api_lv_mode(void)
+{
+    return xpan_lv_mode;
+}
+
+int xpan_api_set(int idx, int auto_lv)
+{
+    if (idx < 0 || idx >= xpan_api_count()) idx = 0;
+    if (auto_lv && idx > 0 && xpan_lv_mode == 0)
+        xpan_lv_mode = 1;
+    return xpan_apply_mode(idx);
+}
+
+int xpan_api_set_lv_mode(int m)
+{
+    if (RECORDING)
+    {
+        xpan_notify("LiveView rows: stop recording first");
+        return -1;
+    }
+    if (m < 0) m = 0;
+    if (m > 2) m = 2;
+    xpan_lv_mode = m;
+    xpan_lv_apply();
+    return 0;
+}
+
 static unsigned int xpan_init(void)
 {
     if ((int)(sizeof(xpan_patches) / sizeof(xpan_patches[0])) != XPAN_WANT_PATCHES ||

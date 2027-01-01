@@ -21,6 +21,24 @@ static inline int crm_max_frame_size(int frame_size_padded, int prefix_bytes)
     return sz;
 }
 
+/* CBR Movie CRM (codec 16) compresses to mbps/fps bytes per frame (e.g. ~0.73 MB
+ * at 287 Mbps 50p, ~1.71 MB at 344 Mbps 25p). Using the VBR 55% ceiling (~19.8 MB
+ * at 6016x4000) left only 29 initial slots on DRAM Ch3 and caused false "no free slot"
+ * stops after ~39 s due to slot recycling fragmentation. Cap at 3x target CBR size
+ * with a 4 MiB floor, never exceeding crm_max_frame_size(). */
+static inline int movie_crm_max_frame_size(int frame_size_padded, int prefix_bytes, int mbps, int fps)
+{
+    int vbr_sz = crm_max_frame_size(frame_size_padded, prefix_bytes);
+    if (mbps <= 0) return vbr_sz;
+    if (fps < 24) fps = 24;
+    int64_t target = (int64_t)mbps * 125000 / fps;
+    int64_t want = target * 3 + prefix_bytes;
+    int floor_sz = 4 * 1024 * 1024;
+    if (want < floor_sz) want = floor_sz;
+    int cbr_sz = (int)((want + 4095) & ~4095);
+    return (cbr_sz > 0 && cbr_sz < vbr_sz) ? cbr_sz : vbr_sz;
+}
+
 /* Reserved slots per full slot for .CRM so every resolution covers ~1,550 MiB of
  * DRAM Ch3 without exhausting MLV_MAX_SLOTS (2047) on small frames or running out of
  * slots on well-compressed 6K frames. */

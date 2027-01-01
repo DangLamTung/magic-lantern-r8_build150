@@ -12,6 +12,7 @@ void gyro_clip_start()
 
     const char * why = 0;
     if (pre_record || rec_trigger) why = "not with Pre-record / Rec trigger";
+    else if (video_mode_fps > 30) why = "not at 50/60p";
     else if (use_h264_proxy() || card_spanning) why = "not with H.264 proxy / Card Spanning";
 
     void * mem = spare_mem;

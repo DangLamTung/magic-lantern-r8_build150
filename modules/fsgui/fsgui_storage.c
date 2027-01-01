@@ -1148,7 +1148,8 @@ int fsgui_film_from_cube(const char *path, const char *name, const uint8_t *cube
     else
     {
         r8_blob_keys_from_rom();
-        if (r8_blob_build(tpl, tpl, name, cube) != 0) rc = -8;
+        rc = r8_blob_build(tpl, tpl, name, cube);
+        rc = rc == 0 ? 0 : rc == -2 ? -7 : rc == -4 ? -2 : -8;
     }
     if (rc == 0)
     {

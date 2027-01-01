@@ -1053,6 +1053,7 @@ int og_hivtbl_applied;
 int og_armed_valid;
 int og_allow_hfr;
 int og_hfr_10bit;   /* preset riêng cho 10-bit 4K50: dùng M1 106.25 MiB */
+int og_raw_only;    /* 6192x4120 sensor only (stock 2160p LV/YUV) for lighter RAW 50p */
 int og_force_sblob;
 static int og_armed_crop;
 static int og_armed_res;
@@ -1070,6 +1071,8 @@ int ogate_want_sblob(void) {
 
 /* Which buffer/timing layout the current preset flags ask for. */
 int ogate_layout_id(void) {
+  if (og_raw_only)
+    return 6;
   if (ogate_want_sblob())
     return 2;
   if (!og_allow_hfr)
@@ -1081,11 +1084,15 @@ int ogate_layout_id(void) {
  * Call before touching any preset flag. */
 int ogate_refuse_recording(const char *what) {
   char b[64];
-  if (!RECORDING)
+  /* The RAW stream must not run while the sensor readout changes. */
+  int raw = !RECORDING && raw_video_is_on();
+  if (!RECORDING && !raw)
     return 0;
-  snprintf(b, sizeof(b), "%s: refused while RECORDING\n", what);
+  snprintf(b, sizeof(b), "%s: refused while %s\n", what,
+           raw ? "RAW video is on" : "RECORDING");
   ogate_log(b);
-  NotifyBox(3000, "OG: Stop recording first");
+  NotifyBox(4000, raw ? "OG: turn RAW video OFF first"
+                      : "OG: Stop recording first");
   return 1;
 }
 
