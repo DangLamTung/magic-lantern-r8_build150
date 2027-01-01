@@ -79,6 +79,15 @@ Screenshots (QEMU emulator, 720×480):
 |---|---|
 | ![Colour Creator](img/colour_creator.png) | ![White Balance](img/white_balance.png) |
 
+**One view, six films**, camera JPEGs of 2026-12-31, scaled down and not edited. The film names come from the files. The photos were taken within a minute or two of each other, so the framing moves a little; white balance and exposure can differ too.
+
+![The coast road with six film looks](img/film_r8_coast_road_six.jpg)
+
+![The bay with six film looks](img/film_r8_bay_six.jpg)
+
+**Known problem:** with the Velvia 100 recipe used here, sunlit green bushes got blue-green patches in one photo of this bay
+(`IMG_8183`). The other recipes did not show them in the same place. The cause is not known.
+
 ## 3. Status on real hardware
 
 | Feature | Status | Evidence |

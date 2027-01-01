@@ -132,24 +132,24 @@ The R8's stock aspect menu has only 3:2 / 4:3 / 16:9 / 1:1. **`xpan_mmu` makes o
 
 <table>
 <tr>
-<td width="50%" align="center"><img src="docs/img/xpan_sea_headland.jpg" alt="A headland and ships, 65:24 photo"><br><sub>A headland and ships (<code>IMG_8194</code>)</sub></td>
-<td width="50%" align="center"><img src="docs/img/xpan_sea_boat_glitter.jpg" alt="A fishing boat in the glitter, 65:24 photo"><br><sub>A fishing boat in the glitter (<code>IMG_8213</code>)</sub></td>
+<td width="50%" align="center"><img src="docs/img/xpan_sea_headland.jpg" alt="A headland and ships, 65:24 photo"><br><sub>A headland and ships <br><b>Velvia Vivid</b> · <code>IMG_8194</code></sub></td>
+<td width="50%" align="center"><img src="docs/img/xpan_sea_boat_glitter.jpg" alt="A fishing boat in the glitter, 65:24 photo"><br><sub>A fishing boat in the glitter <br><b>Velvia 100</b> · <code>IMG_8213</code></sub></td>
 </tr>
 <tr>
-<td width="50%" align="center"><img src="docs/img/xpan_sea_turquoise.jpg" alt="A boat off the rocks, 65:24 photo"><br><sub>A boat off the rocks (<code>IMG_8192</code>)</sub></td>
-<td width="50%" align="center"><img src="docs/img/xpan_sea_coast.jpg" alt="The coast from above, 65:24 photo"><br><sub>The coast from above (<code>IMG_8205</code>)</sub></td>
+<td width="50%" align="center"><img src="docs/img/xpan_sea_turquoise.jpg" alt="A boat off the rocks, 65:24 photo"><br><sub>A boat off the rocks <br><b>Classic Chrome</b> · <code>IMG_8192</code></sub></td>
+<td width="50%" align="center"><img src="docs/img/xpan_sea_coast.jpg" alt="The coast from above, 65:24 photo"><br><sub>The coast from above <br><b>X-Trans III Velvia</b> · <code>IMG_8205</code></sub></td>
 </tr>
 <tr>
-<td width="50%" align="center"><img src="docs/img/xpan_dunes.jpg" alt="Sand dunes by the sea, 65:24 photo"><br><sub>Sand dunes by the sea (<code>IMG_8218</code>)</sub></td>
-<td width="50%" align="center"><img src="docs/img/xpan_mountain.jpg" alt="A rocky hill, 65:24 photo"><br><sub>A rocky hill (<code>IMG_8200</code>)</sub></td>
+<td width="50%" align="center"><img src="docs/img/xpan_dunes.jpg" alt="Sand dunes by the sea, 65:24 photo"><br><sub>Sand dunes by the sea <br><b>Ektar 100</b> · <code>IMG_8218</code></sub></td>
+<td width="50%" align="center"><img src="docs/img/xpan_mountain.jpg" alt="A rocky hill, 65:24 photo"><br><sub>A rocky hill <br><b>X-Trans III Velvia</b> · <code>IMG_8200</code></sub></td>
 </tr>
 <tr>
-<td width="50%" align="center"><img src="docs/img/xpan_coast_road.jpg" alt="The coast road, 65:24 photo"><br><sub>The coast road (<code>IMG_8171</code>)</sub></td>
-<td width="50%" align="center"><img src="docs/img/xpan_tree.jpg" alt="A tree against the light, 65:24 photo"><br><sub>A tree against the light (<code>IMG_8193</code>)</sub></td>
+<td width="50%" align="center"><img src="docs/img/xpan_coast_road.jpg" alt="The coast road, 65:24 photo"><br><sub>The coast road <br><b>Ektar 100</b> · <code>IMG_8171</code></sub></td>
+<td width="50%" align="center"><img src="docs/img/xpan_tree.jpg" alt="A tree against the light, 65:24 photo"><br><sub>A tree against the light <br><b>Classic Chrome</b> · <code>IMG_8193</code></sub></td>
 </tr>
 </table>
 
-*65:24 JPEGs from the R8, 6000×2208 in the camera, taken on 2026-12-31 and only scaled down to 2000 pixels for this page.*
+*65:24 JPEGs from the R8, 6000×2208 in the camera, taken on 2026-12-31 and only scaled down to 2000 pixels for this page. The colours are film looks from the [Film Shelf](#film-simulation), applied by the camera; the name under each photo is the one the camera wrote into the file.*
 
 - `LiveView Native`: `OFF` / `Main rows` (LCD 1/6, EVF 11/16, 21/26) / `Alt rows` (4/14/24).
 - Taller ratios (4:3, 1:1) need Canon's own cropping slot (`Film ▸ Aspect Ratio ▸ Canon cropping slot`), because only ratios wider than 16:9 fit the stock window.
@@ -178,6 +178,12 @@ Film looks are applied by **Canon's own DSP** through **User Def 1** (`PROP_PC_F
 ![One scene, four stocks](docs/img/film_r8_four_stocks.jpg)
 
 *Straight from the R8: the same scene on Portra 400, Gold 200, Classic Neg and Velvia 100. Camera JPEGs, only made smaller; 1/160, f/2.8, EF40mm, Auto ISO. The camera writes the film's name into each file.*
+
+**One view, six films**, camera JPEGs of 2026-12-31, scaled down and not edited. The film names come from the files. The photos were taken within a minute or two of each other, so the framing moves a little; white balance and exposure can differ too.
+
+![The coast road with six film looks](docs/img/film_r8_coast_road_six.jpg)
+
+![The bay with six film looks](docs/img/film_r8_bay_six.jpg)
 
 ![Film Shelf on the R8](docs/img/site_r8_film_shelf.jpg)
 

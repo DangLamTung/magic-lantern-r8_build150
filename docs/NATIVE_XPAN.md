@@ -43,31 +43,31 @@ Canon's cropping slot (section 4).
 
 <table>
 <tr>
-<td width="50%" align="center"><img src="img/xpan_sea_headland.jpg" alt="A headland and ships, 65:24 photo"><br><sub>A headland and ships (<code>IMG_8194</code>)</sub></td>
-<td width="50%" align="center"><img src="img/xpan_sea_boat_glitter.jpg" alt="A fishing boat in the glitter, 65:24 photo"><br><sub>A fishing boat in the glitter (<code>IMG_8213</code>)</sub></td>
+<td width="50%" align="center"><img src="img/xpan_sea_headland.jpg" alt="A headland and ships, 65:24 photo"><br><sub>A headland and ships <br><b>Velvia Vivid</b> · <code>IMG_8194</code></sub></td>
+<td width="50%" align="center"><img src="img/xpan_sea_boat_glitter.jpg" alt="A fishing boat in the glitter, 65:24 photo"><br><sub>A fishing boat in the glitter <br><b>Velvia 100</b> · <code>IMG_8213</code></sub></td>
 </tr>
 <tr>
-<td width="50%" align="center"><img src="img/xpan_sea_turquoise.jpg" alt="A boat off the rocks, 65:24 photo"><br><sub>A boat off the rocks (<code>IMG_8192</code>)</sub></td>
-<td width="50%" align="center"><img src="img/xpan_sea_coast.jpg" alt="The coast from above, 65:24 photo"><br><sub>The coast from above (<code>IMG_8205</code>)</sub></td>
+<td width="50%" align="center"><img src="img/xpan_sea_turquoise.jpg" alt="A boat off the rocks, 65:24 photo"><br><sub>A boat off the rocks <br><b>Classic Chrome</b> · <code>IMG_8192</code></sub></td>
+<td width="50%" align="center"><img src="img/xpan_sea_coast.jpg" alt="The coast from above, 65:24 photo"><br><sub>The coast from above <br><b>X-Trans III Velvia</b> · <code>IMG_8205</code></sub></td>
 </tr>
 <tr>
-<td width="50%" align="center"><img src="img/xpan_dunes.jpg" alt="Sand dunes by the sea, 65:24 photo"><br><sub>Sand dunes by the sea (<code>IMG_8218</code>)</sub></td>
-<td width="50%" align="center"><img src="img/xpan_mountain.jpg" alt="A rocky hill, 65:24 photo"><br><sub>A rocky hill (<code>IMG_8200</code>)</sub></td>
+<td width="50%" align="center"><img src="img/xpan_dunes.jpg" alt="Sand dunes by the sea, 65:24 photo"><br><sub>Sand dunes by the sea <br><b>Ektar 100</b> · <code>IMG_8218</code></sub></td>
+<td width="50%" align="center"><img src="img/xpan_mountain.jpg" alt="A rocky hill, 65:24 photo"><br><sub>A rocky hill <br><b>X-Trans III Velvia</b> · <code>IMG_8200</code></sub></td>
 </tr>
 <tr>
-<td width="50%" align="center"><img src="img/xpan_coast_road.jpg" alt="The coast road, 65:24 photo"><br><sub>The coast road (<code>IMG_8171</code>)</sub></td>
-<td width="50%" align="center"><img src="img/xpan_tree.jpg" alt="A tree against the light, 65:24 photo"><br><sub>A tree against the light (<code>IMG_8193</code>)</sub></td>
+<td width="50%" align="center"><img src="img/xpan_coast_road.jpg" alt="The coast road, 65:24 photo"><br><sub>The coast road <br><b>Ektar 100</b> · <code>IMG_8171</code></sub></td>
+<td width="50%" align="center"><img src="img/xpan_tree.jpg" alt="A tree against the light, 65:24 photo"><br><sub>A tree against the light <br><b>Classic Chrome</b> · <code>IMG_8193</code></sub></td>
 </tr>
 </table>
 
-*65:24 JPEGs from the R8, 6000×2208 in the camera, taken on 2026-12-31 and only scaled down to 2000 pixels for this page.*
+*65:24 JPEGs from the R8, 6000×2208 in the camera, taken on 2026-12-31 and only scaled down to 2000 pixels for this page. The colours are film looks from the [Film Shelf](FILM_SIMULATION.md), applied by the camera; the name under each photo is the one the camera wrote into the file.*
 
 Two more from the same trip in the stock 16:9 (6000×3368), for comparison:
 
 <table>
 <tr>
-<td width="50%" align="center"><img src="img/photo_sunrise.jpg" alt="Sunrise, 16:9 photo"><br><sub>Sunrise (<code>IMG_8125</code>)</sub></td>
-<td width="50%" align="center"><img src="img/photo_bougainvillea.jpg" alt="Bougainvillea, 16:9 photo held upright"><br><sub>Bougainvillea (<code>IMG_8133</code>)</sub></td>
+<td width="50%" align="center"><img src="img/photo_sunrise.jpg" alt="Sunrise, 16:9 photo"><br><sub>Sunrise <br><b>CineStill 50D</b> · <code>IMG_8125</code></sub></td>
+<td width="50%" align="center"><img src="img/photo_bougainvillea.jpg" alt="Bougainvillea, 16:9 photo held upright"><br><sub>Bougainvillea <br><b>X-Trans III Velvia</b> · <code>IMG_8133</code></sub></td>
 </tr>
 </table>
 
