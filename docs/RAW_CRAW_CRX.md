@@ -270,7 +270,7 @@ Canon's MP4 of the same minute). Whether RAW gets brighter with Canon Log off ha
 - **Slow shutter**: at 1/13 s the sensor delivers 12.5 frames per second. Each frame is then shown for as long as it lasted.
 - **Files after the first one**: sound is written as it comes, but frames wait in memory. The sound that is ahead at
   the end of a file is copied into the next one.
-- **Refused**: a squeezed readout, frame rates other than 23.976, 24, 25 and 29.97, card spanning, pre-record, rec trigger.
+- **Refused**: a squeezed readout, frame rates other than 23.976, 24, 25, 29.97, 50 and 59.94, card spanning, pre-record, rec trigger.
 - **Metadata**: size, rate, date, shutter, aperture, focal length and lens are the clip's. Camera model and colour matrices
   are those of the R6 template. ISO, shutter, aperture and white balance are stored for every frame; the file header has the exposure
   of its first frame. The white balance gains are those of live view, also with auto white balance. The temperature is the one set in
