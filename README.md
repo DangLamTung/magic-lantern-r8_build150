@@ -442,7 +442,7 @@ The QEMU companion's `scripts/build_r8_ml.sh` builds the core + modules in one s
 - **Film Sim**: put `.BIN`/`.REC` in `ML/FILM/` → `Film ▸ Film Sim` → `SET` to apply; `Backup User Def 1 -> SD` first if you want to restore your own style.
 - **Open Gate**: Movie 4K 50p, HEVC 10-bit + C-Log3 → cold boot → `Open Gate ▸ Enable OG 50/60p 10-bit` → REC. For 25p use `Enable Open Gate (24-30p)`, and for 10-bit also `OG 10-bit QP range ▸ 12-20`.
 - **Gyro**: `Gyro ▸ Gyro log: start` → REC → stop REC → `Gyro log: stop (save GCSV)`.
-- **6K / 4K `.CRM`**: Canon movie 4K 25p → `RAW video ▸ Format ▸ Data format = 12-bit CRM`, `CRX size`, *Standby low res* OFF → `RAW video ON` → REC. For `4016x2256 full width` restart the camera once after selecting it.
+- **6K / 4K `.CRM`**: Canon movie 4K 25p → `Movie ▸ Format ▸ Data format = 12-bit CRM`, `CRX size`, *Standby low res* OFF → `RAW video ON` → REC. For `4016x2256 full width` restart the camera once after selecting it.
 - **LUT**: put `ML/LUT/look.lut` etc → `Movie ▸ Realtime 3D LUT` → `Apply selected .lut` (C-Log 3 ON for video/LV).
 - A reboot always restores ROM/MMU-patched state (Open Gate, LUT, XPan, tone hook). Config files, User Def 1 and film recipes persist on the card/camera.
 

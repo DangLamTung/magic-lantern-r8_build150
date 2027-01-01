@@ -65,8 +65,8 @@ next to `M27-2330.CRM`. A clip that continues in a second .CRM file gets one gyr
 on a computer only; **it has not run on the camera yet [U]**.
 
 - Memory: 4 MB, only while a clip records: a part that is too small for a frame, or else a frame slot. That is enough
-  for 4 minutes at 1 kHz; a longer clip keeps its first 4 minutes. Pre-record, Rec trigger and the H.264 proxy have no
-  gyro log.
+  for 4 minutes at 1 kHz; a longer clip keeps its first 4 minutes. Pre-record, Rec trigger, the H.264 proxy, Card
+  Spanning and 50/60p have no gyro log.
 - The file is written after the clip is closed, about one second for a minute of video [I].
 - `M27-2330.GCSV`: every check passed. `M27-2330_RAW.GCSV`: evenly spaced too, but the start is a guess; the reason is
   on the LCD, in the `sync` line of the file and in `ML/LOGS/<clip>.LOG`.

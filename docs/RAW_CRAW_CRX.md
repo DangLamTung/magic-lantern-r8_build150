@@ -15,7 +15,7 @@ CRX and CRM use Canon's own encoder, the one behind `.CR3`; Movie CRM uses Canon
 
 1. Canon menu: movie, 4K, 24/25/30p, no crop. *Sound recording* as you like.
 2. ML *Movie* menu: *RAW video* ON (again after each power-on).
-3. *RAW video > Format*: *Data format*, and *CRX size* for CRX and CRM.
+3. *Movie > Format*: *Data format*, and *CRX size* for CRX and CRM.
 4. If the size line says it does not fit: *Standby low res* OFF.
 
 `4016x2256 full width`, `6016x3400` and `6016x2516` show the full width of the sensor, the other sizes are crops.
@@ -55,8 +55,8 @@ CRX and CRM use Canon's own encoder, the one behind `.CR3`; Movie CRM uses Canon
 In 4K the camera crops the readout to 6024×3388 and shrinks it in hardware, still as Bayer data, to 4016×2256.
 `f4k.c` makes it write that picture to our buffers. 12-bit formats only, Canon 4K 24/25/30p without crop.
 
-- It patches six words of Canon's code and tables in RAM (MMU) when the module loads, and only if this size and a CRX or CRM
-  format are already selected. **After selecting it, restart the camera once.**
+- It patches six words of Canon's code and tables in RAM (MMU), in movie LiveView with RAW video on, and only if this size and a CRX or CRM
+  format are selected. **After selecting it, restart the camera once.**
 - Canon reads the patched setting when it sets up LiveView, at power-on before the module loads. So the module
   switches *Standby low res* on and off once when RAW video is turned on. If that is not enough, the menu asks for another
   movie size and back to 4K.
@@ -130,7 +130,8 @@ One frame of `M24-1750.CRM` (6016×3400, 3.1 MB), brightened by 3 stops, denoise
 | **6016×3400** | 287 Mbps | `M30-2247`, `2249`, `2251` (one clip, three files) | **7,551 / 5 min** | 1.38 to 1.51 MB | 0.57 | 0 |
 
 - 26 frames of this clip were decoded, none damaged. The encoder needs 7 ms per frame, 11 at most.
-- It needs 36.3 MB/s; the test card was busy 280 of 287 s with it. The other bitrates and sizes and 24/30p have not been tried.
+- It needs 36.3 MB/s; the test card was busy 280 of 287 s with it. At 50p, 6016×3400 was recorded with 344 Mbps
+  (`M31-1901`, 61.3 s, 2 of 3,043 frames late) and 6016×4000 with 210 Mbps (`M31-1805`). The other bitrates and sizes, and 24/30p, have not been tried.
 - In the darkest parts of a night scene fine grain is smoothed away, and next to clipped lamps there are pixels below
   black. The two encoders have not been compared on one scene yet.
 
