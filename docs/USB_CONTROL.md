@@ -28,7 +28,7 @@ python3 tools/usbctl/crmcopy.py M30-2338.CRM MVI_5605.CRM
 
 On macOS, `r8usb.py` runs `killall PTPCamera ptpcamerad` and retries once if claiming the USB interface returns access denied (`-3`). Set `LIBUSB_PATH` to override the `libusb-1.0` shared library path.
 
-Windows (WPD vendor commands; set `R8USB_BACKEND=libusb` to use `libusb-1.0` instead):
+Windows (WPD vendor commands; set `R8USB_BACKEND=libusb` to use `libusb-1.0` instead), run in `tools/usbctl`:
 
 ```
 uv run --with comtypes python r8usb.py status
@@ -76,7 +76,7 @@ Tried on the camera: Canon Log 3 off and on, lower limit 800 to 100 and back, IS
 ## Copy a CRM clip
 
 Canon lists only names of its own form, `MVI_1234`, not Magic Lantern's `M31-0123`. `crmcopy.py` copies a clip of at most 300 MB on the card, in
-the same folder. It never writes over a file and refuses while recording or while RAW is on. The original stays.
+the same folder. It never writes over a file and refuses while live view or RAW is on, and while recording. The original stays.
 
 **Do not open such a copy in Canon's playback.** One try to play a CRM clip with Canon's player on firmware 1.5.0 crashed the camera. The copy is only for tests of
 Canon's player.

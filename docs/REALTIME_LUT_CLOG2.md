@@ -124,7 +124,7 @@ Both are "SD file → runtime RAM", neither writes flash. See [FILM_SIMULATION.m
 ## 7. Sources
 
 - [`modules/lvlut/lvlut.c`](../modules/lvlut/lvlut.c), `cube_conv.h`, `clog2_profile.h`.
-- [`modules/ogprobe/ogprobe.c`](../modules/ogprobe/ogprobe.c) (tone-table scan).
+- [`modules/dev_tools/ogprobe/ogprobe.c`](../modules/dev_tools/ogprobe/ogprobe.c) (tone-table scan).
 - Companion research: `analysis/CLOG2_ON_R8.md` (full CLog2 investigation, tone-table hook
   design, `CLOG2_ON_R8.md §8`), `analysis/LUT_TEST_SET.md`, `analysis/CLOG3_LUT_APPLY.md`,
   `analysis/PF3_RE_AND_LOAD_COMPARE.md`; post LUTs `tools/lut/post/` in `qemu-canon-r8`.

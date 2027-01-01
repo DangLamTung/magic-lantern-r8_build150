@@ -23,12 +23,12 @@ in `AutoExposure::AEWBState.c:765` and was removed.
 
 `Film ▸ Aspect Ratio ▸ Native Aspect (MMU)` (`xpan.lv` is the separate LiveView switch):
 the JPEG width stays **6000**, the height follows the preset. Taller-than-16:9 ratios need
-Open Gate, not this module.
+Canon's cropping slot (section 4).
 
 | Preset | Ratio | Still JPEG | Hardware-verified |
 |---|---|---|---|
 | `OFF (16:9 Stock)` | 16:9 | 6000×3368 | ✅ (stock after OFF) |
-| **`65:24 XPan`** | **2.71:1** | **6000×2208** | ✅ `IMG_7315..7318` |
+| **`65:24 XPan`** | **2.71:1** | **6000×2208** | ✅ `IMG_7315..7318`, photos of 2026-12-31 |
 | `2.39:1 Scope` | 2.39:1 | 6000×2512 | ✅ |
 | `2.35:1 Cinema` | 2.35:1 | 6000×2560 | ✅ |
 | `2.00:1 Univisium` | 2.00:1 | 6000×3008 | preset (same mechanism) |
@@ -38,6 +38,38 @@ Open Gate, not this module.
 `y0 = 316 + (3368 − h)/2`; `h` is a multiple of 16 (JPEG MCU); `M1/S1/S2 = round16(stock * h /
 3368)`. The hardware check `IMG_7315..7318` produced 6000×2208 / 2512 / 2560 and stock
 6000×3368 after OFF, directly from Canon's encoder.
+
+### Photos
+
+<table>
+<tr>
+<td width="50%" align="center"><img src="img/xpan_sea_headland.jpg" alt="A headland and ships, 65:24 photo"><br><sub>A headland and ships <br><b>Velvia Vivid</b> · <code>IMG_8194</code></sub></td>
+<td width="50%" align="center"><img src="img/xpan_sea_boat_glitter.jpg" alt="A fishing boat in the glitter, 65:24 photo"><br><sub>A fishing boat in the glitter <br><b>Velvia 100</b> · <code>IMG_8213</code></sub></td>
+</tr>
+<tr>
+<td width="50%" align="center"><img src="img/xpan_sea_turquoise.jpg" alt="A boat off the rocks, 65:24 photo"><br><sub>A boat off the rocks <br><b>Classic Chrome</b> · <code>IMG_8192</code></sub></td>
+<td width="50%" align="center"><img src="img/xpan_sea_coast.jpg" alt="The coast from above, 65:24 photo"><br><sub>The coast from above <br><b>X-Trans III Velvia</b> · <code>IMG_8205</code></sub></td>
+</tr>
+<tr>
+<td width="50%" align="center"><img src="img/xpan_dunes.jpg" alt="Sand dunes by the sea, 65:24 photo"><br><sub>Sand dunes by the sea <br><b>Ektar 100</b> · <code>IMG_8218</code></sub></td>
+<td width="50%" align="center"><img src="img/xpan_mountain.jpg" alt="A rocky hill, 65:24 photo"><br><sub>A rocky hill <br><b>X-Trans III Velvia</b> · <code>IMG_8200</code></sub></td>
+</tr>
+<tr>
+<td width="50%" align="center"><img src="img/xpan_coast_road.jpg" alt="The coast road, 65:24 photo"><br><sub>The coast road <br><b>Ektar 100</b> · <code>IMG_8171</code></sub></td>
+<td width="50%" align="center"><img src="img/xpan_tree.jpg" alt="A tree against the light, 65:24 photo"><br><sub>A tree against the light <br><b>Classic Chrome</b> · <code>IMG_8193</code></sub></td>
+</tr>
+</table>
+
+*65:24 JPEGs from the R8, 6000×2208 in the camera, taken on 2026-12-31 on a trip to **Ninh Thuận, Vietnam**, and only scaled down to 2000 pixels for this page. The colours are film looks from the [Film Shelf](FILM_SIMULATION.md), applied by the camera; the name under each photo is the one the camera wrote into the file.*
+
+Two more from the same trip in the stock 16:9 (6000×3368), for comparison:
+
+<table>
+<tr>
+<td width="50%" align="center"><img src="img/photo_sunrise.jpg" alt="Sunrise, 16:9 photo"><br><sub>Sunrise <br><b>CineStill 50D</b> · <code>IMG_8125</code></sub></td>
+<td width="50%" align="center"><img src="img/photo_bougainvillea.jpg" alt="Bougainvillea, 16:9 photo held upright"><br><sub>Bougainvillea <br><b>X-Trans III Velvia</b> · <code>IMG_8133</code></sub></td>
+</tr>
+</table>
 
 ## 3. Native LiveView (`xpan.lv`)
 
@@ -73,7 +105,6 @@ ratio patch; recorded only), `16:9 Cinema`, `4:3 Medium`, `1:1 Square`.
 | **`xpan_mmu` · Native Aspect (MMU)** | **native still JPEG at 6000×2208 (65:24) + cinema ratios; native LiveView window** | this module, `Film` menu |
 | **`ogate` · XPan Video 2.70:1** | native **movie** 3840×1424 (plus 3:2, 1.90, 2.00, 2.39 presets) | `Movie ▸ Open Gate ▸ Options ▸ Widescreen presets` |
 | **`fspost` · Post Aspect (JPG)** | post-shot crop of the finished JPEG into `XP_*.JPG` (65:24, 2.39, 2.00, 16:9, 4:3, 6:7, 1:1), optional grain/halation | `Film ▸ Film Post` |
-| **`fsgui` · XPan 65:24 guide / badge** | on-shelf guide, film badge | `Film ▸ Film Sim ▸ Look` |
 
 ## 6. Compatibility & limits
 
@@ -81,7 +112,7 @@ ratio patch; recorded only), `16:9 Cinema`, `4:3 Medium`, `1:1 Square`.
   sensor window (3368 → 4000) and image height (3496 → 4120); xpan checks both are stock
   (`0xE10349D0 = 0x0D2816C8`, `0xE1F64788 = 3496`) and refuses otherwise. Applying a crop on
   top of Open Gate previously produced a wrong, off-centre band.
-- Only ratios **wider than 16:9** fit the stock window; taller ones need Open Gate or Canon's
+- Only ratios **wider than 16:9** fit the stock window; taller ones need Canon's
   own 4:3/1:1 slots.
 - Only the hardware-verified presets above are proven on the body; the other presets follow
   the same code path but are untested.

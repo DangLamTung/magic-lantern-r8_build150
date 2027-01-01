@@ -11,8 +11,8 @@ Labels: **[V]** verified on the camera, in clips or in the ROM; **[I]** inferred
 | 24-30p, 8-bit H.264 | [V] records, no stripes. Recommended for important footage |
 | 24-30p, 10-bit HEVC | [V] records; 64-row stripes, reduced by `ogqpmax` (below) |
 | 50p, 8-bit H.264 | [V] records, clips up to 13.68 s |
-| 50p, 10-bit HEVC | [V] continuous recording (card-limited); `ogqpmax` not tested at 50p |
-| Gyro log at the same time | [V] 25p 8-bit; the file is not synced (below) |
+| 50p, 10-bit HEVC | [V] continuous recording (card-limited); stripes reduced by `ogqpmax` too |
+| Gyro log at the same time | [V] 25p, 8 and 10-bit; the file is aligned to the video (below) |
 | Autofocus | Slower than stock, hunts; no fix yet (below) |
 
 ## Using it
@@ -37,8 +37,8 @@ flat blocks, mostly in motion. The bottom half gets QP 38-46 and only 0.4-2 % of
 
 **Mitigation:** module `ogqpmax`, *Movie > OG 10-bit QP range*, range **12-20**. [V] At 25p the QP gap
 fell from 32-38 to about 8, and no stripes were visible in the frames checked at 100 %. It is not a full
-repair: 2 of 8 measured windows were still uneven. The setting is OFF after every boot. 50p, long clips
-and high ISO are untested, and HEIF photos should not be taken while it is on.
+repair: 2 of 8 measured windows were still uneven. The setting is OFF after every boot. At 50p the gap fell from
+30-41 to 8, in mostly easy scenes. Long clips and high ISO are untested, and HEIF photos should not be taken while it is on.
 Details: [OGATE_10BIT_QP_RANGE.md](OGATE_10BIT_QP_RANGE.md).
 
 ## Slow autofocus and hunting
@@ -66,8 +66,8 @@ run on the camera. Until then use manual focus, or lock focus before REC, when i
 [V] `gyroprb` logs the gyro while Open Gate records. `MVI_7799`, 25p 8-bit H.264: 267 frames,
 109,551 gyro samples every 125 us, none lost, no frame gaps, no crash.
 
-The result is always `MVI_xxxx_RAW.GCSV`: **not aligned to the video**, because the sensor readout time in
-Open Gate has not been measured. 10-bit clips stay RAW too. See [GYRO.md](GYRO.md).
+[V] At 25p, 8 and 10-bit, the camera writes `MVI_xxxx.GCSV`, aligned to the video, if Digital IS is off and all checks pass.
+Other frame rates give `MVI_xxxx_RAW.GCSV`, which is not aligned. See [GYRO.md](GYRO.md).
 
 ## 10-bit 50p memory layout
 
@@ -87,8 +87,9 @@ encoded 3 frames and stopped.
 
 - If the 50p sensor timing patch fails, Open Gate is refused and everything is undone. The reason is in
   `ML/LOGS/OGATE.LOG`.
-- With RAW video: turn Open Gate (24-30p) on first, then RAW video; RAW video off before any change of Open Gate.
-  [U] Not tried on the camera yet, see [RAW_CRAW_CRX.md](RAW_CRAW_CRX.md).
+- With RAW video: turn Open Gate on first, then RAW video; RAW video off before any change of Open Gate. At 50/60p use
+  *OG 50p RAW-only TEST*: the sensor is read at 6192x4120, and Canon's own picture stays at 2160 rows.
+  [V] Both record, but long clips at 50p are not reliable yet, see [RAW_CRAW_CRX.md](RAW_CRAW_CRX.md#movie-crm).
 - If the video mode is changed in LiveView (Q menu) while Open Gate is on, press Canon MENU once before
   REC, so that the patches can be taken out.
 

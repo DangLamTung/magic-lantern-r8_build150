@@ -32,11 +32,11 @@
 | **Native XPan / Multi-Aspect** — native still JPEG + native LiveView letterbox | `xpan_mmu` | ✅ stills 65:24, 2.39:1, 2.35:1 verified on R8; 2.00/1.85/3:1 presets | [§ XPan](#native-xpan--multi-aspect) |
 | **Film Simulation** — Film Shelf, PF3/User Def 1, Colour Creator, WB Shift, grain/halation | `fsgui`, `fspost`, `fshook` | ✅ PF3 → LiveView switching on R8; Film Shelf/creator QEMU-verified; `fspost`/`yuvhook` optional/experimental | [§ Film Sim](#film-simulation) |
 | **Open Gate 4K** — 3:2 `3840×2560`, 4K50 10-bit HEVC, cinema aspect presets | `ogate` | ✅ 8-bit 50p, 10-bit 25p, 10-bit 50p (continuous, card-limited) on R8; 1.90/2.00/2.39/2.70 presets. Known issue: autofocus is slower than stock and hunts | [§ Open Gate](#open-gate-4k--aspect-ratios) |
-| **Open Gate 10-bit stripe reduction** — narrower encoder QP range | `ogqpmax` | 🟡 range 12-20 at 25p: no visible stripes in the frames checked, not a full repair; 50p untested; OFF at every boot | [§ Open Gate](#open-gate-4k--aspect-ratios) |
-| **Gyro log for Gyroflow** — runs in parallel with REC, also with Open Gate | `gyro_probe` | 🟡 logging works on R8 (4K25 and Open Gate 25p); the aligned Open Gate file is checked on a computer with real clips, not yet written by the camera | [§ Gyro](#gyro-log-for-gyroflow) |
+| **Open Gate 10-bit stripe reduction** — narrower encoder QP range | `ogqpmax` | 🟡 range 12-20 at 25p and 50p: no visible stripes in the frames checked, not a full repair; OFF at every boot | [§ Open Gate](#open-gate-4k--aspect-ratios) |
+| **Gyro log for Gyroflow** — runs in parallel with REC, also with Open Gate | `gyro_probe` | 🟡 logging works on R8; aligned files at 25p, 4K and Open Gate, written by the camera and checked against the picture | [§ Gyro](#gyro-log-for-gyroflow) |
 | **Lossless** — uncompressed 14-bit RAW in an `.MLV`, readout/aspect/resolution control | `mlv_lite` | ✅ | [§ RAW & CRX](#raw--c-raw--canon-crx-encoder) |
 | **CRX** — Canon CR3 encoder, lossless, 14/12/10-bit, in an `.MLV` | `mlv_lite`, `craw_crx` | 🟡 1440p 12-bit 62 s and 6016×2516 10-bit 16.7 s, all frames decoded | [§ RAW & CRX](#raw--c-raw--canon-crx-encoder) |
-| **CRM** — 12-bit lossy Cinema RAW Light, up to 6016×3400, 4K without a crop | `mlv_lite`, `craw_crx` | 🟡 25p: 4016×2256 full width 142 s, 6016×3400 42.8 s, none lost by the encoder; no sound yet; opens in our MLV App fork only | [§ RAW & CRX](#raw--c-raw--canon-crx-encoder) |
+| **CRM** — 12-bit lossy Cinema RAW Light, up to 6016×3400, 4K without a crop | `mlv_lite`, `craw_crx` | 🟡 25p: 4016×2256 full width 142 s, 6016×3400 42.8 s, none lost by the encoder; fixed bitrate (Movie CRM) 5 min at 6016×3400; 50p experimental; opens in our MLV App fork only | [§ RAW & CRX](#raw--c-raw--canon-crx-encoder) |
 | **Realtime 3D LUT** — replace Canon's C-Log 3 Lucky cube | `lvlut` | ✅ apply + verify + revert on R8; C-Log 3 video/LV only | [§ LUT/CLog2](#realtime-lut--clog2-research) |
 | **CLog 2** — CLog3→CLog2 transform / real 1D tone table | `lvlut`, `ogprobe` | 🧪 research: approximate via cube works; **native 1D tone table not yet** | [§ LUT/CLog2](#realtime-lut--clog2-research) |
 | Custom shutter / startup / half-shutter sounds | `audiose` | 🟡 on-card WAV, optional | [§ Other modules](#other-modules) |
@@ -84,11 +84,12 @@ The stock R8 records 4K UHD as H.264 or HEVC, and [its specifications](https://w
 
 *One frame of a 6K `.CRM` clip, brightened by 3 stops and denoised in post. The recording data comes from the file and its log.*
 
-There are three modes:
+There are four modes:
 
 - **Lossless** (`.MLV`): 14 bits, no compression.
 - **CRX** (`.MLV`): Canon's encoder, 14, 12 or 10 bits. Smaller, and decoding gives back every value.
 - **CRM** (`.CRM`, Cinema RAW Light): the same encoder in its lossy mode, 12 bits.
+- **Movie CRM** (`.CRM`): Canon's movie encoder, lossy, 12 bits, with a fixed bitrate of 172 to 420 Mbit/s.
 
 Data rate at 25p, and the SD card for a take that goes on:
 
@@ -108,7 +109,7 @@ Data rate at 25p, and the SD card for a take that goes on:
 - CRX: calculated from 5.1 to 6.4 bits per pixel in real clips. 10-bit CRX needs about half.
 - Tested with one UHS-II card, which writes 44 to 52 MB/s in the camera. Faster cards are not tested yet.
 
-Experimental: no sound yet, and only [our MLV App fork](#opening-the-clips) opens the `.CRM` files. All clips and lengths: [docs/RAW_CRAW_CRX.md](docs/RAW_CRAW_CRX.md#3-what-has-been-recorded).
+Experimental: sound has to be turned on, and only [our MLV App fork](#opening-the-clips) opens the `.CRM` files. All clips and lengths: [docs/RAW_CRAW_CRX.md](docs/RAW_CRAW_CRX.md#3-what-has-been-recorded).
 
 ---
 
@@ -122,12 +123,33 @@ The R8's stock aspect menu has only 3:2 / 4:3 / 16:9 / 1:1. **`xpan_mmu` makes o
 | Preset (`Film ▸ Aspect Ratio ▸ Native Aspect (MMU)`) | Ratio | Still JPEG | Verified on R8 |
 |---|---|---|---|
 | `OFF (16:9 Stock)` | 16:9 | 6000×3368 | ✅ stock after OFF |
-| **`65:24 XPan`** | **2.71:1** | **6000×2208** | ✅ `IMG_7315..7318` |
+| **`65:24 XPan`** | **2.71:1** | **6000×2208** | ✅ `IMG_7315..7318`, photos of 2026-12-31 |
 | `2.39:1 Scope` | 2.39:1 | 6000×2512 | ✅ |
 | `2.35:1 Cinema` | 2.35:1 | 6000×2560 | ✅ |
 | `2.00:1 Univisium` | 2.00:1 | 6000×3008 | preset |
 | `1.85:1 Flat` | 1.85:1 | 6000×3248 | preset |
 | `3:1 Pano (6x17)` | 3:1 | 6000×2000 | preset |
+
+<table>
+<tr>
+<td width="50%" align="center"><img src="docs/img/xpan_sea_headland.jpg" alt="A headland and ships, 65:24 photo"><br><sub>A headland and ships <br><b>Velvia Vivid</b> · <code>IMG_8194</code></sub></td>
+<td width="50%" align="center"><img src="docs/img/xpan_sea_boat_glitter.jpg" alt="A fishing boat in the glitter, 65:24 photo"><br><sub>A fishing boat in the glitter <br><b>Velvia 100</b> · <code>IMG_8213</code></sub></td>
+</tr>
+<tr>
+<td width="50%" align="center"><img src="docs/img/xpan_sea_turquoise.jpg" alt="A boat off the rocks, 65:24 photo"><br><sub>A boat off the rocks <br><b>Classic Chrome</b> · <code>IMG_8192</code></sub></td>
+<td width="50%" align="center"><img src="docs/img/xpan_sea_coast.jpg" alt="The coast from above, 65:24 photo"><br><sub>The coast from above <br><b>X-Trans III Velvia</b> · <code>IMG_8205</code></sub></td>
+</tr>
+<tr>
+<td width="50%" align="center"><img src="docs/img/xpan_dunes.jpg" alt="Sand dunes by the sea, 65:24 photo"><br><sub>Sand dunes by the sea <br><b>Ektar 100</b> · <code>IMG_8218</code></sub></td>
+<td width="50%" align="center"><img src="docs/img/xpan_mountain.jpg" alt="A rocky hill, 65:24 photo"><br><sub>A rocky hill <br><b>X-Trans III Velvia</b> · <code>IMG_8200</code></sub></td>
+</tr>
+<tr>
+<td width="50%" align="center"><img src="docs/img/xpan_coast_road.jpg" alt="The coast road, 65:24 photo"><br><sub>The coast road <br><b>Ektar 100</b> · <code>IMG_8171</code></sub></td>
+<td width="50%" align="center"><img src="docs/img/xpan_tree.jpg" alt="A tree against the light, 65:24 photo"><br><sub>A tree against the light <br><b>Classic Chrome</b> · <code>IMG_8193</code></sub></td>
+</tr>
+</table>
+
+*65:24 JPEGs from the R8, 6000×2208 in the camera, taken on 2026-12-31 on a trip to **Ninh Thuận, Vietnam**, and only scaled down to 2000 pixels for this page. The colours are film looks from the [Film Shelf](#film-simulation), applied by the camera; the name under each photo is the one the camera wrote into the file.*
 
 - `LiveView Native`: `OFF` / `Main rows` (LCD 1/6, EVF 11/16, 21/26) / `Alt rows` (4/14/24).
 - Taller ratios (4:3, 1:1) need Canon's own cropping slot (`Film ▸ Aspect Ratio ▸ Canon cropping slot`), because only ratios wider than 16:9 fit the stock window.
@@ -156,6 +178,12 @@ Film looks are applied by **Canon's own DSP** through **User Def 1** (`PROP_PC_F
 ![One scene, four stocks](docs/img/film_r8_four_stocks.jpg)
 
 *Straight from the R8: the same scene on Portra 400, Gold 200, Classic Neg and Velvia 100. Camera JPEGs, only made smaller; 1/160, f/2.8, EF40mm, Auto ISO. The camera writes the film's name into each file.*
+
+**Four views, two looks each**, camera JPEGs of 2026-12-31 from a trip to **Ninh Thuận, Vietnam**, only scaled down. These are the pairs that differ most; the film names come from the files. White balance belongs to each look, and the framing moves a little.
+
+![Four views with two film looks each](docs/img/film_r8_pairs.jpg)
+
+*The looks are imitations. Most were fitted to film emulation software and not to scans of real film, and several are still closer to each other than the real films are, for example Ektar 100 and Pro 400H.*
 
 ![Film Shelf on the R8](docs/img/site_r8_film_shelf.jpg)
 
@@ -210,9 +238,10 @@ Clip data (`ffprobe`, hashes) for stock 4K50 10-bit, Open Gate 10-bit 50p and th
 - **10-bit 50p needs a cold boot**: Suite A `0x80` (Heap 5 = 166.08 MiB; `sA=0xe0f3fb28`, `h5s=0xa615400`, `h5u=0x7d5b000`), Ring=7, CME=10, M1 105.50 MiB, M2..M4 = 13.00 / 6.75 / 0.10 MiB **in Heap 5**. With M2..M4 in Heap 11 (Suite B) the record setup aborts silently. Use this preset right after a cold boot, before the first clip. Switching between the other presets re-applies the layout by itself, and presets are refused while recording (both tested in the emulator only).
 - **Bitrate**: Canon IPB 323 Mbit/s (~40 MB/s, ~12 GB / 5 min); use IPB Light (~161 Mbit/s) or a V60+ card for longer takes.
 - **Playback of 3840×any**: the playback-size index and encoder size-class patches let 3840×2560/2024/1608/1424 pass as UHD; `Live View 3:2 full` expands the LCD/EVF window to 3:2.
-- **Stripes in 10-bit**: at 2560 rows the HEVC encoder controls quality in 64-row units, and the lower 32 rows of each unit get almost no data. Turn on `Movie ▸ OG 10-bit QP range ▸ 12-20` (`ogqpmax`) before REC; it starts OFF at every boot. At 25p this removed the visible stripes in the frames checked, but 2 of 8 measured windows were still uneven. 8-bit has no stripes. Results: [docs/OGATE_10BIT_QP_RANGE.md](docs/OGATE_10BIT_QP_RANGE.md).
+- **Stripes in 10-bit**: at 2560 rows the HEVC encoder controls quality in 64-row units, and the lower 32 rows of each unit get almost no data. Turn on `Movie ▸ OG 10-bit QP range ▸ 12-20` (`ogqpmax`) before REC; it starts OFF at every boot. At 25p and 50p this removed the visible stripes in the frames checked, but at 25p 2 of 8 measured windows were still uneven. 8-bit has no stripes. Results: [docs/OGATE_10BIT_QP_RANGE.md](docs/OGATE_10BIT_QP_RANGE.md).
 - **Slow autofocus and hunting**: Open Gate has to use another AF mode, which averages 1 AF frame per measurement instead of 3 and reads fewer sensor rows. This is the likely cause, not yet proven on the camera, and there is no fix in this repository. Use manual focus or lock focus before REC when it matters.
-- **Not compatible with `xpan_mmu`** (sensor window/height conflict). `ogate` patches are RAM/MMU only; `Disable / Revert all` + reboot restores stock. Do not combine with RAW/C-RAW recording.
+- **Not compatible with `xpan_mmu`** (sensor window/height conflict). `ogate` patches are RAM/MMU only; `Disable / Revert all` + reboot restores stock.
+- **With RAW video**: turn Open Gate on first, then RAW video, and RAW video off before any change of Open Gate. At 24-30p use `Enable Open Gate (24-30p)`, at 50/60p `OG 50p RAW-only TEST` (6192×4120 sensor readout, Canon's own picture stays 16:9). Experimental, see [docs/RAW_CRAW_CRX.md](docs/RAW_CRAW_CRX.md#6016x4000-open-gate).
 - Evidence: clip hashes, `ffprobe` fields and verbatim `OGATE.LOG` excerpt in **[docs/EVIDENCE.md](docs/EVIDENCE.md)**; configuration and known issues in **[docs/OPEN_GATE.md](docs/OPEN_GATE.md)**.
 
 ---
@@ -242,7 +271,7 @@ Full details: **[docs/GYRO.md](docs/GYRO.md)**.
 
 ## RAW & C-RAW / Canon CRX encoder
 
-`raw_video/mlv_lite` records sensor data at 24, 25 or 30p, in three modes. CRX is Canon's own encoder, the one behind `.CR3`.
+`raw_video/mlv_lite` records sensor data at 24, 25 or 30p, and as an experiment at 50/60p. CRX is Canon's own encoder, the one behind `.CR3`.
 
 Sizes, data rates and cards: [6K and 4K RAW video](#6k-and-4k-raw-video-on-the-card). There is one more crop: `3520x1980`.
 
@@ -264,8 +293,10 @@ Sizes, data rates and cards: [6K and 4K RAW video](#6k-and-4k-raw-video-on-the-c
 
 ### Good to know
 
-- After 4 GB a `.CRM` goes on in a new file; tested on a computer, not on the camera yet. No clip has sound yet.
-- Sizes above 1080p need Canon 4K and *Standby low res* OFF. 50/60p is refused, because Canon's firmware asserts.
+- **Movie CRM** (`12-bit Movie CRM (CBR)`, with *CRM bitrate*) uses Canon's movie encoder with a fixed bitrate. CRM has *CRM quality* instead.
+- **Sound** is off by default: *RAW setting > Sound in MLV*. A 40 s Movie CRM clip has it without a gap.
+- After 4 GB a `.CRM` goes on in a new file. A Movie CRM clip of 5 min went over three files without losing a frame.
+- Sizes above 1080p need Canon 4K and *Standby low res* OFF. 50/60p needs 12- or 10-bit CRX, CRM or Movie CRM, not `4016x2256 full width`, and is experimental.
 - **The picture looks dark with Canon Log on**: the camera then exposes about 4 stops lower, and RAW has no log curve. Raise the exposure in the
   RAW program.
 
@@ -438,7 +469,7 @@ The QEMU companion's `scripts/build_r8_ml.sh` builds the core + modules in one s
 - **Film Sim**: put `.BIN`/`.REC` in `ML/FILM/` → `Film ▸ Film Sim` → `SET` to apply; `Backup User Def 1 -> SD` first if you want to restore your own style.
 - **Open Gate**: Movie 4K 50p, HEVC 10-bit + C-Log3 → cold boot → `Open Gate ▸ Enable OG 50/60p 10-bit` → REC. For 25p use `Enable Open Gate (24-30p)`, and for 10-bit also `OG 10-bit QP range ▸ 12-20`.
 - **Gyro**: `Gyro ▸ Gyro log: start` → REC → stop REC → `Gyro log: stop (save GCSV)`.
-- **6K / 4K `.CRM`**: Canon movie 4K 25p → `RAW video ▸ Format ▸ Data format = 12-bit CRM`, `CRX size`, *Standby low res* OFF → `RAW video ON` → REC. For `4016x2256 full width` restart the camera once after selecting it.
+- **6K / 4K `.CRM`**: Canon movie 4K 25p → `Movie ▸ Format ▸ Data format = 12-bit CRM`, `CRX size`, *Standby low res* OFF → `RAW video ON` → REC. For `4016x2256 full width` restart the camera once after selecting it.
 - **LUT**: put `ML/LUT/look.lut` etc → `Movie ▸ Realtime 3D LUT` → `Apply selected .lut` (C-Log 3 ON for video/LV).
 - A reboot always restores ROM/MMU-patched state (Open Gate, LUT, XPan, tone hook). Config files, User Def 1 and film recipes persist on the card/camera.
 
