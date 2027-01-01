@@ -109,7 +109,8 @@ A dark room gives small files. A bright and detailed scene needs more.
 | 0 | lossless RAW | 0 | 0 (none), read from `M13-2346` |
 | 2 | Canon's C-RAW photos | 2 | 0 (none) |
 | 13 | our `.CRM`; no Canon caller found on the R8 | 22 | 3 |
-| 0x10 and up | Canon's movie recorder | — | not examined |
+| 16 (0x10) | our Movie CRM, fixed bitrate, see `movie_crm.c` and `craw_crx.c` | 27 | not examined |
+| above 0x10 | Canon's movie recorder | — | not examined |
 
 All of this was read from the disassembly, and the recorder depends on it. [V]
 

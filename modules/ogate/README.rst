@@ -12,6 +12,6 @@ Presets are refused while recording. A reboot restores Canon's settings.
 
 Known issues: 10-bit clips show 64-row stripes (see ``ogqpmax``), and
 autofocus is slower than stock and hunts. Do not use together with
-``xpan_mmu`` or RAW video.
+``xpan_mmu``. With RAW video turn Open Gate on first, then RAW video.
 
 See ``docs/OPEN_GATE.md``.
