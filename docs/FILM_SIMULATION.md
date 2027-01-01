@@ -54,14 +54,13 @@ boot; `fsgui.auto.wb` / `fsgui.auto.lens` also exist).
   rotation per wedge; `INFO` changes the panel (wheel, tone,
   FX, slots), `PLAY` saves to one of 10 slots (`ML/FILM/WHEEL*.fs`); bake them on the
   camera into `ML/FILM/BAKED.BIN` (+ `.REC`).
-- **White Balance Shift** (`Film ▸ Look ▸ ...` / WB screen): writes `PROP_WBS_BA (0x80000011)`
+- **White Balance Shift** (`Film ▸ WB & Kelvin`): writes `PROP_WBS_BA (0x80000011)`
   and `PROP_WBS_GM (0x80000010)` with live readback; **only on `SET`**.
 - **Grain + Halation** (`Film ▸ Grain + Halation`): the shelf's GRAIN/HALATION values are
   written to `ML/SETTINGS/yuvhook.fs`, the bridge file for the **`yuvhook`** in-shutter YUV
   grain/halation module. `yuvhook` is not in this repository; without it this menu does nothing
   (see §4).
-- **Look / tools** (`Film ▸ Look`): `LiveView film badge`, `XPan 65:24 guide`,
-  `Reload ML/FILM/ from SD`, `Backup User Def 1 -> SD` (`ML/LOGS/FLAVOR1.BIN`),
+- **Look / tools** (`Film ▸ Look`): `Reload ML/FILM/ from SD`, `Backup User Def 1 -> SD` (`ML/LOGS/FLAVOR1.BIN`),
   save/load `.fs` recipe, `Bake wheel -> BAKED.BIN`, `Advanced: aspect / WB / tools`.
 - Safety: no SD scan in `MODULE_INIT` (film scan runs once boot settles / on opening the shelf);
   writes only on `SET`/load, or in the film bar on the card you stay on; no `LCD_Palette`/`EngDrvOut`; logging to `ML/LOGS/FSGUI.LOG`.

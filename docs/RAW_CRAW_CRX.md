@@ -1,6 +1,6 @@
 # RAW, CRX and .CRM recording on the EOS R8
 
-The module **`raw_video/mlv_lite`** records sensor data in four ways, all at 24, 25 or 30p:
+The module **`raw_video/mlv_lite`** records sensor data in four ways at 24, 25 or 30p. 50/60p is an experiment (section 2):
 
 | | Compression | File |
 |---|---|---|
@@ -64,7 +64,7 @@ In 4K the camera crops the readout to 6024×3388 and shrinks it in hardware, sti
 
 ### `6016x4000 Open Gate`
 
-**Not tried on the camera yet.** Order: Canon 4K 24/25/30p, *RAW video* off, *Movie > Open Gate > Enable Open Gate (24-30p)*,
+Recorded on the camera with Movie CRM at 50p (`M31-1805`: 73.4 s at 210 Mbps, but about half the frames came too late). Order at 24-30p: Canon 4K 24/25/30p, *RAW video* off, *Movie > Open Gate > Enable Open Gate (24-30p)*,
 then *RAW video* on. To leave Open Gate, turn RAW video off first: the readout must not change under the RAW stream.
 
 - Canon's RAW stream takes its size from the same table that `ogate` patches (`0xE1F64724`), so it writes 6192×4120.

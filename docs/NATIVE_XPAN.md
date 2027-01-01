@@ -23,7 +23,7 @@ in `AutoExposure::AEWBState.c:765` and was removed.
 
 `Film ▸ Aspect Ratio ▸ Native Aspect (MMU)` (`xpan.lv` is the separate LiveView switch):
 the JPEG width stays **6000**, the height follows the preset. Taller-than-16:9 ratios need
-Open Gate, not this module.
+Canon's cropping slot (section 4).
 
 | Preset | Ratio | Still JPEG | Hardware-verified |
 |---|---|---|---|
@@ -73,7 +73,6 @@ ratio patch; recorded only), `16:9 Cinema`, `4:3 Medium`, `1:1 Square`.
 | **`xpan_mmu` · Native Aspect (MMU)** | **native still JPEG at 6000×2208 (65:24) + cinema ratios; native LiveView window** | this module, `Film` menu |
 | **`ogate` · XPan Video 2.70:1** | native **movie** 3840×1424 (plus 3:2, 1.90, 2.00, 2.39 presets) | `Movie ▸ Open Gate ▸ Options ▸ Widescreen presets` |
 | **`fspost` · Post Aspect (JPG)** | post-shot crop of the finished JPEG into `XP_*.JPG` (65:24, 2.39, 2.00, 16:9, 4:3, 6:7, 1:1), optional grain/halation | `Film ▸ Film Post` |
-| **`fsgui` · XPan 65:24 guide / badge** | on-shelf guide, film badge | `Film ▸ Film Sim ▸ Look` |
 
 ## 6. Compatibility & limits
 
@@ -81,7 +80,7 @@ ratio patch; recorded only), `16:9 Cinema`, `4:3 Medium`, `1:1 Square`.
   sensor window (3368 → 4000) and image height (3496 → 4120); xpan checks both are stock
   (`0xE10349D0 = 0x0D2816C8`, `0xE1F64788 = 3496`) and refuses otherwise. Applying a crop on
   top of Open Gate previously produced a wrong, off-centre band.
-- Only ratios **wider than 16:9** fit the stock window; taller ones need Open Gate or Canon's
+- Only ratios **wider than 16:9** fit the stock window; taller ones need Canon's
   own 4:3/1:1 slots.
 - Only the hardware-verified presets above are proven on the body; the other presets follow
   the same code path but are untested.

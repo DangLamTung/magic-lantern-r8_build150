@@ -59,11 +59,17 @@ B is a clear improvement but **not clean**: 2 of 8 windows were `UNEVEN QP` and
 6 were `WEAK`. I-frames are the weakest point, so dark or noisy areas may
 flicker slightly.
 
+## Camera result at 50p
+
+4K 50p 10-bit Open Gate at 12-20: the QP gap went from 30-41 to 8, no stripes in the frames checked. The scenes before and
+after were different, and mostly easy ones.
+
 ## Not known
 
-- Hard scenes (leaves, high ISO), long clips and 50p. A tight range can push the
+- Hard scenes (leaves, high ISO), long clips and 60p. A tight range can push the
   data rate up until the camera stops recording.
-- Whether a narrower range (14-18, 14-16) is clean. Those are not in the menu yet.
+- Whether a narrower range is clean. 12-16, 16-20, 20-24 and *Custom* (-7 to 51, at least 2 apart) are in the menu, but were not
+  tried on the camera.
 - Effect on HEIF photos, which can also be taller than 2207 rows. Don't shoot
   HEIF while the range is on.
 
