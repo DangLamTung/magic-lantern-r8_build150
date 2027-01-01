@@ -74,8 +74,8 @@ values; one step of the 12-bit sensor data is 4 of them. Step 1 means no roundin
   goes from 0.86 to 3.30 MB. So this mode has **constant quality and a free size**. [V] for these frames, [I] in general.
 - In the ROM only the movie setup (`0xE0882946`, modes 0x10 to 0x16) calls the function that takes a bitrate
   (`0xE0881D5E`). The setup used by modes 0 to 13 (`0xE088280C`) never reads one. [V]
-- Canon's movie modes accept 56 fixed rates; any other value asserts (`AlgsMgrExec.c`, line 0x47D). [V] They have never
-  produced a frame for us on the R8.
+- Canon's movie modes accept 56 fixed rates; any other value asserts (`AlgsMgrExec.c`, line 0x47D). [V] *Movie CRM*
+  (mode 16) uses six of them, 172 to 420.
 - The base QP is `max(18, s * 4 / 3 - 24)` (`0xE089C392`, `0xE089C3EC`). `s` is bits 15:8 of descriptor word 16, handed over with
   every frame (`0xE08822C6`, `0xE0890708`, `0xE089D336`); 0 gives 18. A table (`0xE2269B18`) adds 4 below the brightness 2252 and 7 above:
   22 and 25. Canon's code, run in an emulator, gives base 24, 30 and 36 for `s` = 36, 41 and 45. [V] The camera recorded
