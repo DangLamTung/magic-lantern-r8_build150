@@ -493,29 +493,40 @@ static void fsg_handle_tap(int x, int y)
         int i;
         if (y < 44)
         {
-            if (x >= 560) fsg_close_now();
-            else          fsg_screen = (fsg_screen + 1) % 4;
+            if (x >= 560)      fsg_close_now();
+            else if (x < 120)  fsg_screen = 0;
+            else if (x < 240)  fsg_screen = 1;
+            else if (x < 334)  fsg_screen = 2;
+            else if (x < 444)  fsg_screen = 3;
+            else               fsg_screen = (fsg_screen + 1) % 4;
             return;
         }
-        if (y >= 440)
+        if (y >= 446)
         {
             if (x < 360)      fsg_aspect_req = fsg_aspect_sel + 1;
             else if (x < 560) fsg_screen = (fsg_screen + 1) % 4;
             else              fsg_close_now();
             return;
         }
-        if (x >= 20 && x <= 700)
+        if (x >= 20 && x <= 396)
         {
-            for (i = 0; i < FSGUI_ASPECT_N; i++)
+            for (i = 0; i < FSG_LV_ASPECT_N; i++)
             {
-                int ry = 60 + i * 46;
-                if (y >= ry && y <= ry + 40)
+                int ry = 58 + i * 52;
+                if (y >= ry && y <= ry + 46)
                 {
                     fsg_aspect_sel = i;
                     fsg_aspect_req = i + 1;
                     return;
                 }
             }
+        }
+        if (x >= 416 && x <= 700)
+        {
+            if (y >= 266 && y <= 312)
+                fsg_xpan_lv_req = 1;
+            else if (y >= 324 && y <= 370)
+                fsg_aspect_req = fsg_aspect_sel + 1;
         }
         return;
     }
@@ -738,6 +749,8 @@ static int fsg_lv_zone_at(int tab, int x, int y)
         return Z_LV_HEADER_BTN;
     if (y >= FSG_LV_BODY_Y && y < FSG_LV_FTR_Y)
     {
+        if (tab == 2)
+            return Z_NONE;
         if (tab == 1)
         {
             if (x >= FSG_LV_WB_K_SLD_X0 && x <= FSG_LV_WB_K_SLD_X1 &&
@@ -792,6 +805,11 @@ static void fsg_lv_handle_tap(int x, int y)
             fsg_lv_tab = 1;
             fsg_lv_dirty = 1;
         }
+        else if (x >= FSG_LV_BTN_RATIO_X0 && x <= FSG_LV_BTN_RATIO_X1)
+        {
+            fsg_lv_tab = 2;
+            fsg_lv_dirty = 1;
+        }
         else if (x >= FSG_LV_BTN_FULL_X0 && x <= FSG_LV_BTN_FULL_X1)
         {
             fsg_lv_open_full_req = 1;
@@ -824,6 +842,38 @@ static void fsg_lv_handle_tap(int x, int y)
         int offset = (dx >= 0) ? (dx + FSG_LV_CARD_PITCH / 2) / FSG_LV_CARD_PITCH
                                : -((-dx + FSG_LV_CARD_PITCH / 2) / FSG_LV_CARD_PITCH);
         fsgui_lv_step(offset, 60);
+        return;
+    }
+
+    if (fsg_t.lv_tab0 == 2)
+    {
+        if (y >= FSG_LV_ASP_CARD_Y0 && y <= FSG_LV_ASP_CARD_Y1)
+        {
+            for (int i = 0; i < FSG_LV_ASPECT_N; i++)
+            {
+                int px0 = FSG_LV_ASP_CARD_X0 + i * (FSG_LV_ASP_CARD_W + FSG_LV_ASP_CARD_GAP);
+                if (x >= px0 && x <= px0 + FSG_LV_ASP_CARD_W)
+                {
+                    fsgui_lv_select_aspect(i, 0);
+                    return;
+                }
+            }
+            return;
+        }
+        if (y >= FSG_LV_ASP_ACT_Y0 && y <= FSG_LV_ASP_ACT_Y1)
+        {
+            if (x >= FSG_LV_ASP_LV_X0 && x <= FSG_LV_ASP_LV_X1)
+            {
+                fsg_lv_xpan_lv_req = 1;
+                fsg_lv_dirty = 1;
+                return;
+            }
+            if (x >= FSG_LV_ASP_RST_X0 && x <= FSG_LV_ASP_RST_X1)
+            {
+                fsgui_lv_select_aspect(0, 0);
+                return;
+            }
+        }
         return;
     }
 

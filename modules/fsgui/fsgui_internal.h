@@ -99,6 +99,7 @@ extern volatile int   fsg_apply_busy;
 extern volatile int   fsg_wb_req;
 extern volatile int   fsg_wb_save_req;
 extern volatile int   fsg_aspect_req;
+extern volatile int   fsg_xpan_lv_req;
 extern volatile int   fsg_tool_req;
 extern volatile int   fsg_lens_req;
 extern int            fsg_set_count;
@@ -183,14 +184,39 @@ int  fsgui_touch_c5(struct event *ev);
 /* Header tab buttons */
 #define FSG_LV_TAB_Y0        300
 #define FSG_LV_TAB_Y1        328
-#define FSG_LV_BTN_FILM_X0   468
-#define FSG_LV_BTN_FILM_X1   540
-#define FSG_LV_BTN_WB_X0     546
-#define FSG_LV_BTN_WB_X1     618
-#define FSG_LV_BTN_FULL_X0   624
-#define FSG_LV_BTN_FULL_X1   674
-#define FSG_LV_BTN_CLOSE_X0  680
+#define FSG_LV_BTN_FILM_X0   404
+#define FSG_LV_BTN_FILM_X1   468
+#define FSG_LV_BTN_WB_X0     474
+#define FSG_LV_BTN_WB_X1     526
+#define FSG_LV_BTN_RATIO_X0  532
+#define FSG_LV_BTN_RATIO_X1  608
+#define FSG_LV_BTN_FULL_X0   614
+#define FSG_LV_BTN_FULL_X1   672
+#define FSG_LV_BTN_CLOSE_X0  678
 #define FSG_LV_BTN_CLOSE_X1  714
+
+/* RATIO sub-mode controls */
+#define FSG_LV_ASPECT_N      7
+#define FSG_LV_ASP_CARD_X0   13
+#define FSG_LV_ASP_CARD_W    94
+#define FSG_LV_ASP_CARD_GAP  6
+#define FSG_LV_ASP_CARD_Y0   338
+#define FSG_LV_ASP_CARD_Y1   404
+#define FSG_LV_ASP_ACT_Y0    412
+#define FSG_LV_ASP_ACT_Y1    446
+#define FSG_LV_ASP_LV_X0     444
+#define FSG_LV_ASP_LV_X1     592
+#define FSG_LV_ASP_RST_X0    600
+#define FSG_LV_ASP_RST_X1    704
+
+/* from xpan_mmu.mo, if loaded */
+extern WEAK_FUNC(ret_0) int xpan_api_present(void);
+extern WEAK_FUNC(ret_0) int xpan_api_count(void);
+extern WEAK_FUNC(ret_0) int xpan_api_mode(void);
+extern WEAK_FUNC(ret_0) const char *xpan_api_name(int idx);
+extern WEAK_FUNC(ret_0) int xpan_api_lv_mode(void);
+extern WEAK_FUNC(ret_0) int xpan_api_set(int idx, int auto_lv);
+extern WEAK_FUNC(ret_0) int xpan_api_set_lv_mode(int m);
 
 /* WB sub-mode controls */
 #define FSG_LV_WB_PILL_N     6
@@ -233,6 +259,9 @@ extern volatile int fsg_lv_drag_px;
 extern volatile int fsg_lv_wb_reset_req;
 extern volatile int fsg_lv_wb_save_req;
 extern volatile int fsg_lv_open_full_req;
+extern volatile int fsg_lv_aspect_sel;
+extern volatile int fsg_lv_aspect_req;
+extern volatile int fsg_lv_xpan_lv_req;
 extern volatile int fsg_lv_dirty;
 
 void fsgui_lv_ensure_task(void);
@@ -241,6 +270,7 @@ void fsgui_lv_open_after_menu(int tab);
 void fsgui_lv_close(void);
 void fsgui_lv_stop(void);
 void fsgui_lv_step(int step, int delay_ms);
+void fsgui_lv_select_aspect(int idx, int delay_ms);
 void fsgui_lv_schedule_wb(int delay_ms);
 unsigned int fsgui_lv_keypress_raw(struct event *ev);
 int  fsgui_lv_wb_mode_from_pill(int pill_idx);

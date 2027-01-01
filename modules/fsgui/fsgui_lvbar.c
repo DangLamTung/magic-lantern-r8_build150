@@ -55,8 +55,12 @@ volatile int fsg_lv_drag_px;
 volatile int fsg_lv_wb_reset_req;
 volatile int fsg_lv_wb_save_req;
 volatile int fsg_lv_open_full_req;
+volatile int fsg_lv_aspect_sel;
+volatile int fsg_lv_aspect_req;
+volatile int fsg_lv_xpan_lv_req;
 volatile int fsg_lv_dirty;
 
+static volatile int fsg_lv_aspect_due_ms;
 static volatile int fsg_lv_apply_pending;
 static volatile int fsg_lv_apply_due_ms;
 static volatile int fsg_lv_wb_dirty;
@@ -640,34 +644,59 @@ static void lv_draw_pill(void)
 
 static void lv_draw_header(int sel, int cnt)
 {
-    const char *nm = lv_is_film(sel) && cnt ? fsg_names[sel] : cnt ? "No film" : "(no films)";
+    const char *nm;
     const char *badge = "";
     uint8_t badge_col = LV_C_GREEN;
+
+    if (fsg_lv_tab == 2)
+    {
+        int present = xpan_api_present();
+        int cur = present ? xpan_api_mode() : 0;
+        nm = present ? xpan_api_name(cur) : "Aspect (no xpan_mmu)";
+        if (fsg_lv_aspect_req)
+        {
+            badge = "APPLY...";
+            badge_col = LV_C_AMBER;
+        }
+        else if (fsg_lv_last_rc != 0)
+        {
+            badge = fsg_lv_status[0] ? fsg_lv_status : "ERR";
+            badge_col = LV_C_RED;
+        }
+        else if (present && cur > 0)
+        {
+            badge = "LIVE";
+            badge_col = LV_C_GREEN;
+        }
+    }
+    else
+    {
+        nm = lv_is_film(sel) && cnt ? fsg_names[sel] : cnt ? "No film" : "(no films)";
+        if (fsg_lv_apply_pending || fsg_apply_busy)
+        {
+            badge = fsg_lv_status[0] ? fsg_lv_status : "APPLY...";
+            badge_col = LV_C_AMBER;
+        }
+        else if (fsg_lv_last_rc != 0)
+        {
+            badge = fsg_lv_status[0] ? fsg_lv_status : "ERR";
+            badge_col = LV_C_RED;
+        }
+        else if (cnt && lv_is_live(sel))
+        {
+            badge = "LIVE";
+            badge_col = LV_C_GREEN;
+        }
+    }
 
     lv_fill(0, FSG_LV_BAR_Y, 720, 2, LV_C_ACCENT);
     lv_fill(0, FSG_LV_HDR_Y, 720, FSG_LV_HDR_H, LV_C_HDR_BG);
 
-    if (fsg_lv_apply_pending || fsg_apply_busy)
-    {
-        badge = fsg_lv_status[0] ? fsg_lv_status : "APPLY...";
-        badge_col = LV_C_AMBER;
-    }
-    else if (fsg_lv_last_rc != 0)
-    {
-        badge = fsg_lv_status[0] ? fsg_lv_status : "ERR";
-        badge_col = LV_C_RED;
-    }
-    else if (cnt && lv_is_live(sel))
-    {
-        badge = "LIVE";
-        badge_col = LV_C_GREEN;
-    }
-
-    char hdr_nm[28];
+    char hdr_nm[24];
     snprintf(hdr_nm, sizeof(hdr_nm), "%s", nm);
     lv_text_clipped(16, FSG_LV_HDR_Y + 4, FONT(FONT_MED, LV_C_WHITE, LV_C_HDR_BG), hdr_nm);
     int nw = bmp_string_width(FONT(FONT_MED, LV_C_WHITE, LV_C_HDR_BG), hdr_nm);
-    if (badge[0] && 16 + nw + 12 < FSG_LV_BTN_FILM_X0 - 60)
+    if (badge[0] && 16 + nw + 12 < FSG_LV_BTN_FILM_X0 - 48)
     {
         int bx = 16 + nw + 10;
         int bw = bmp_string_width(FONT(FONT_SMALL, badge_col, LV_C_DARK), badge) + 10;
@@ -677,14 +706,15 @@ static void lv_draw_header(int sel, int cnt)
                         FONT(FONT_SMALL, badge_col, LV_C_DARK), badge);
     }
 
-    /* Header buttons: [FILM] [WB] [FULL] [X] */
-    struct { int x0, x1; const char *lbl; int active; } btns[4] = {
-        { FSG_LV_BTN_FILM_X0,  FSG_LV_BTN_FILM_X1,  "FILM", fsg_lv_tab == 0 },
-        { FSG_LV_BTN_WB_X0,    FSG_LV_BTN_WB_X1,    "WB",   fsg_lv_tab == 1 },
-        { FSG_LV_BTN_FULL_X0,  FSG_LV_BTN_FULL_X1,  "FULL", 0 },
-        { FSG_LV_BTN_CLOSE_X0, FSG_LV_BTN_CLOSE_X1, "X",    0 },
+    /* Header buttons: [FILM] [WB] [RATIO] [FULL] [X] */
+    struct { int x0, x1; const char *lbl; int active; } btns[5] = {
+        { FSG_LV_BTN_FILM_X0,  FSG_LV_BTN_FILM_X1,  "FILM",  fsg_lv_tab == 0 },
+        { FSG_LV_BTN_WB_X0,    FSG_LV_BTN_WB_X1,    "WB",    fsg_lv_tab == 1 },
+        { FSG_LV_BTN_RATIO_X0, FSG_LV_BTN_RATIO_X1, "RATIO", fsg_lv_tab == 2 },
+        { FSG_LV_BTN_FULL_X0,  FSG_LV_BTN_FULL_X1,  "FULL",  0 },
+        { FSG_LV_BTN_CLOSE_X0, FSG_LV_BTN_CLOSE_X1, "X",     0 },
     };
-    for (int i = 0; i < 4; i++)
+    for (int i = 0; i < 5; i++)
     {
         int w = btns[i].x1 - btns[i].x0;
         uint8_t bg = btns[i].active ? LV_C_ACCENT : LV_C_CARD_BG;
@@ -914,6 +944,104 @@ static void lv_draw_wb_tab(void)
                    FONT(FONT_SMALL, LV_C_GREEN, LV_C_CARD_BG), "SAVE .REC");
 }
 
+static const struct {
+    const char *ratio;
+    const char *sub;
+    int h;
+    int icon_h;
+} lv_asp_items[FSG_LV_ASPECT_N] = {
+    { "16:9",   "STOCK",  3368, 25 },
+    { "65:24",  "XPAN",   2208, 16 },
+    { "2.39:1", "SCOPE",  2512, 19 },
+    { "2.35:1", "CINEMA", 2560, 19 },
+    { "2.00:1", "UNIVIS", 3008, 22 },
+    { "1.85:1", "FLAT",   3248, 24 },
+    { "3:1",    "6x17",   2000, 15 },
+};
+
+static void lv_draw_aspect_tab(void)
+{
+    int present = xpan_api_present();
+    int active = present ? xpan_api_mode() : -1;
+    int lv_m = present ? xpan_api_lv_mode() : 0;
+    int sel = lv_clamp(fsg_lv_aspect_sel, 0, FSG_LV_ASPECT_N - 1);
+    const char *lv_lbl = (lv_m == 1) ? "LV: MAIN"
+                       : (lv_m == 2) ? "LV: ALT"
+                       :               "LV: OFF";
+    char info[64];
+
+    lv_fill(0, FSG_LV_BODY_Y, 720, FSG_LV_BODY_H, LV_C_BAR_BG);
+
+    for (int i = 0; i < FSG_LV_ASPECT_N; i++)
+    {
+        int x = FSG_LV_ASP_CARD_X0 + i * (FSG_LV_ASP_CARD_W + FSG_LV_ASP_CARD_GAP);
+        int y = FSG_LV_ASP_CARD_Y0;
+        int w = FSG_LV_ASP_CARD_W;
+        int h = FSG_LV_ASP_CARD_Y1 - FSG_LV_ASP_CARD_Y0;
+        int is_sel = (i == sel);
+        int is_act = (present && i == active);
+        uint8_t bg = is_sel ? LV_C_CARD_SEL : LV_C_CARD_BG;
+        uint8_t bd = is_sel ? LV_C_ACCENT : LV_C_CARD_BD;
+        int fw = 56, fh = 28;
+        int fx = x + (w - fw) / 2;
+        int fy = y + 7;
+        int ih = lv_asp_items[i].icon_h;
+        int iy = fy + (fh - ih) / 2;
+
+        lv_fill(x, y, w, h, bg);
+        lv_rect_outline(x, y, w, h, is_sel ? 2 : 1, bd);
+
+        /* Proportional aspect crop frame inside 3:2 outer box */
+        lv_fill(fx, fy, fw, fh, LV_C_DARK);
+        lv_rect_outline(fx, fy, fw, fh, 1, LV_C_CARD_BD);
+        lv_fill(fx + 1, iy, fw - 2, ih, is_act ? LV_C_GREEN : (is_sel ? LV_C_AMBER : LV_C_MUTED));
+
+        if (is_act)
+            lv_fill(x + w - 10, y + 6, 6, 6, LV_C_GREEN);
+
+        lv_text_center(x + w / 2, y + 38, w - 6,
+                       FONT(FONT_SMALL, is_sel ? LV_C_WHITE : LV_C_SILVER, bg),
+                       lv_asp_items[i].ratio);
+        lv_text_center(x + w / 2, y + 51, w - 6,
+                       FONT(FONT_SMALL, is_act ? LV_C_GREEN : LV_C_MUTED, bg),
+                       lv_asp_items[i].sub);
+    }
+
+    if (!present)
+        snprintf(info, sizeof(info), "Load xpan_mmu.mo for Native Aspect");
+    else if (fsg_lv_status[0])
+        snprintf(info, sizeof(info), "%s", fsg_lv_status);
+    else
+        snprintf(info, sizeof(info), "6000x%d JPEG  (Canon: 16:9 slot)", lv_asp_items[sel].h);
+
+    lv_text_clipped(16, FSG_LV_ASP_ACT_Y0 + 10,
+                    FONT(FONT_SMALL, fsg_lv_last_rc != 0 ? LV_C_RED : (present ? LV_C_AMBER : LV_C_MUTED), LV_C_BAR_BG),
+                    info);
+
+    /* [LV: MAIN / ALT / OFF] */
+    {
+        uint8_t bg = (lv_m > 0 && present) ? LV_C_CARD_SEL : LV_C_CARD_BG;
+        uint8_t bd = (lv_m > 0 && present) ? LV_C_GREEN : LV_C_CARD_BD;
+        uint8_t fg = (lv_m > 0 && present) ? LV_C_GREEN : LV_C_MUTED;
+        int w = FSG_LV_ASP_LV_X1 - FSG_LV_ASP_LV_X0;
+        int h = FSG_LV_ASP_ACT_Y1 - FSG_LV_ASP_ACT_Y0;
+        lv_fill(FSG_LV_ASP_LV_X0, FSG_LV_ASP_ACT_Y0, w, h, bg);
+        lv_rect_outline(FSG_LV_ASP_LV_X0, FSG_LV_ASP_ACT_Y0, w, h, 1, bd);
+        lv_text_center((FSG_LV_ASP_LV_X0 + FSG_LV_ASP_LV_X1) / 2, FSG_LV_ASP_ACT_Y0 + 11, w - 8,
+                       FONT(FONT_SMALL, fg, bg), lv_lbl);
+    }
+
+    /* [RESET 16:9] */
+    {
+        int w = FSG_LV_ASP_RST_X1 - FSG_LV_ASP_RST_X0;
+        int h = FSG_LV_ASP_ACT_Y1 - FSG_LV_ASP_ACT_Y0;
+        lv_fill(FSG_LV_ASP_RST_X0, FSG_LV_ASP_ACT_Y0, w, h, LV_C_CARD_BG);
+        lv_rect_outline(FSG_LV_ASP_RST_X0, FSG_LV_ASP_ACT_Y0, w, h, 1, LV_C_CARD_BD);
+        lv_text_center((FSG_LV_ASP_RST_X0 + FSG_LV_ASP_RST_X1) / 2, FSG_LV_ASP_ACT_Y0 + 11, w - 8,
+                       FONT(FONT_SMALL, LV_C_WHITE, LV_C_CARD_BG), "RESET 16:9");
+    }
+}
+
 static void lv_draw_bar(void)
 {
     int cnt = lv_slots();
@@ -923,7 +1051,12 @@ static void lv_draw_bar(void)
 
     /* right side of the footer: the group and the place in it */
     ctr[0] = '\0';
-    if (cnt > 0 && lv_is_film(sel))
+    if (fsg_lv_tab == 2)
+    {
+        int s = lv_clamp(fsg_lv_aspect_sel, 0, FSG_LV_ASPECT_N - 1);
+        snprintf(ctr, sizeof(ctr), "%s  %d/%d", lv_asp_items[s].ratio, s + 1, FSG_LV_ASPECT_N);
+    }
+    else if (cnt > 0 && lv_is_film(sel))
     {
         int a = sel, b = sel;
         while (a > 0 && fsg_group[a - 1] == fsg_group[sel]) a--;
@@ -932,7 +1065,8 @@ static void lv_draw_bar(void)
     }
     else if (fsg_active_idx < 0 && fsg_active_name[0])
         snprintf(ctr, sizeof(ctr), "now: %s", fsg_active_name);     /* from the module "looks" */
-    hint = (fsg_lv_tab == 1) ? "Arrows: Shift  Dial: Kelvin  PLAY: Save  INFO: Film  MENU: Close"
+    hint = (fsg_lv_tab == 2) ? "L/R/Dial: Ratio  UP/DN: LV  PLAY: 16:9  INFO: Film  MENU: Close"
+         : (fsg_lv_tab == 1) ? "Arrows: Shift  Dial: Kelvin  PLAY: Save  INFO: Ratio  MENU: Close"
                              : "L/R: Film  UP/DOWN: Group  INFO: WB  MENU: Close";
     if (fsg_lv_odd_key >= 0)
     {
@@ -951,8 +1085,9 @@ static void lv_draw_bar(void)
             fsg_lv_pill_shown = 0;
         }
         lv_draw_header(sel, cnt);
-        if (fsg_lv_tab == 1) lv_draw_wb_tab();
-        else                 lv_draw_film_carousel(sel, cnt);
+        if (fsg_lv_tab == 2)      lv_draw_aspect_tab();
+        else if (fsg_lv_tab == 1) lv_draw_wb_tab();
+        else                      lv_draw_film_carousel(sel, cnt);
 
         /* Footer */
         lv_fill(0, FSG_LV_FTR_Y, 720, FSG_LV_FTR_H, LV_C_HDR_BG);
@@ -995,6 +1130,17 @@ static void lv_group(int dir)
     lv_select(sel, 350);
 }
 
+void fsgui_lv_select_aspect(int idx, int delay_ms)
+{
+    fsg_lv_aspect_sel = lv_clamp(idx, 0, FSG_LV_ASPECT_N - 1);
+    fsg_lv_odd_key = -1;
+    fsg_lv_last_rc = 0;
+    fsg_lv_status[0] = '\0';
+    fsg_lv_aspect_due_ms = get_ms_clock() + delay_ms;
+    fsg_lv_aspect_req = fsg_lv_aspect_sel + 1;
+    fsg_lv_dirty = 1;
+}
+
 void fsgui_lv_schedule_wb(int delay_ms)
 {
     fsg_lv_wb_due_ms = get_ms_clock() + delay_ms;
@@ -1008,10 +1154,13 @@ void fsgui_lv_open(int tab)
         return;
     fsgui_touch_reset();
     fsg_lv_deferred_open = 0;
-    fsg_lv_tab = tab ? 1 : 0;
+    fsg_lv_tab = (tab >= 0 && tab <= 2) ? tab : 0;
     fsg_lv_drag_active = 0;
     fsg_lv_drag_px = 0;
     fsg_lv_open_full_req = 0;
+    fsg_lv_aspect_sel = xpan_api_present() ? lv_clamp(xpan_api_mode(), 0, FSG_LV_ASPECT_N - 1) : 0;
+    fsg_lv_aspect_req = 0;
+    fsg_lv_xpan_lv_req = 0;
     if (fsg_shelf.count > 0)
         fsg_lv_sel = (fsg_active_idx >= 0 && fsg_active_idx < fsg_shelf.count)
                      ? fsg_active_idx : fsg_shelf.count;
@@ -1026,7 +1175,7 @@ void fsgui_lv_open(int tab)
 
 void fsgui_lv_open_after_menu(int tab)
 {
-    fsg_lv_tab = tab ? 1 : 0;
+    fsg_lv_tab = (tab >= 0 && tab <= 2) ? tab : 0;
     fsg_lv_deferred_due_ms = get_ms_clock() + 1500;
     fsg_lv_deferred_open = 1;
     fsgui_lv_ensure_task();
@@ -1039,6 +1188,8 @@ void fsgui_lv_close(void)
     fsg_lv_drag_active = 0;
     fsg_lv_drag_px = 0;
     fsg_lv_apply_pending = 0;
+    fsg_lv_aspect_req = 0;
+    fsg_lv_xpan_lv_req = 0;
     fsg_lv_wb_dirty = 0;
     lv_cross_give_back();
     if (fsg_lv_captured_inputs)
@@ -1088,11 +1239,13 @@ unsigned int fsgui_lv_keypress_raw(struct event *ev)
         return FSGUI_KEY_EATEN;
     }
 
-    /* Q / INFO toggles FILM <-> WB */
+    /* Q / INFO cycles FILM -> WB -> RATIO -> FILM */
     if (p == 0x0E)
     {
-        fsg_lv_tab = fsg_lv_tab ? 0 : 1;
+        fsg_lv_tab = (fsg_lv_tab + 1) % 3;
         fsg_lv_odd_key = -1;
+        fsg_lv_status[0] = '\0';
+        fsg_lv_last_rc = 0;
         fsg_lv_dirty = 1;
         return FSGUI_KEY_EATEN;
     }
@@ -1122,6 +1275,39 @@ unsigned int fsgui_lv_keypress_raw(struct event *ev)
                 lv_select(fsg_lv_sel, 0);
             else
                 fsgui_lv_close();
+            return FSGUI_KEY_EATEN;
+        }
+    }
+    else if (fsg_lv_tab == 2)
+    {
+        if (p == 0x3E || p == 0x79 || p == 0x7D || p == 0x7B ||
+            p == 0x08 || p == 0x01 || p == 0x02 || p == 0x05 || p == 0x06)
+        {
+            int next = (fsg_lv_aspect_sel + FSG_LV_ASPECT_N - 1) % FSG_LV_ASPECT_N;
+            fsgui_lv_select_aspect(next, 220);
+            return FSGUI_KEY_EATEN;
+        }
+        if (p == 0x3C || p == 0x78 || p == 0x7C || p == 0x77 ||
+            p == 0x09 || p == 0x00 || p == 0x03 || p == 0x04 || p == 0x07)
+        {
+            int next = (fsg_lv_aspect_sel + 1) % FSG_LV_ASPECT_N;
+            fsgui_lv_select_aspect(next, 220);
+            return FSGUI_KEY_EATEN;
+        }
+        if (p == 0x40 || p == 0x42)
+        {
+            fsg_lv_xpan_lv_req = 1;
+            fsg_lv_dirty = 1;
+            return FSGUI_KEY_EATEN;
+        }
+        if (p == 0x12) /* PLAY: reset to 16:9 Stock */
+        {
+            fsgui_lv_select_aspect(0, 0);
+            return FSGUI_KEY_EATEN;
+        }
+        if (p == 0x0A) /* SET: apply immediately */
+        {
+            fsgui_lv_select_aspect(fsg_lv_aspect_sel, 0);
             return FSGUI_KEY_EATEN;
         }
     }
@@ -1241,6 +1427,8 @@ static void lv_close_bar_cleanup(void)
     fsg_lv_drag_active = 0;
     fsg_lv_drag_px = 0;
     fsg_lv_apply_pending = 0;
+    fsg_lv_aspect_req = 0;
+    fsg_lv_xpan_lv_req = 0;
     fsg_lv_wb_dirty = 0;
 
     BMP_LOCK(
@@ -1309,6 +1497,9 @@ static void fsg_lv_task(void *unused)
                 fsg_lv_odd_key = -1;
                 fsgui_ensure_films();
                 fsg_lv_sel = (fsg_active_idx >= 0) ? fsg_active_idx : fsg_shelf.count;
+                fsg_lv_aspect_sel = xpan_api_present() ? lv_clamp(xpan_api_mode(), 0, FSG_LV_ASPECT_N - 1) : 0;
+                fsg_lv_aspect_req = 0;
+                fsg_lv_xpan_lv_req = 0;
                 fsg_lv_spring.x = fsg_lv_sel * 65536;
                 fsg_lv_spring.v = 0;
                 fsg_wb.moved = 0;
@@ -1397,6 +1588,44 @@ static void fsg_lv_task(void *unused)
                 else if (fsgui_save_wb_rec(fsg_active_idx) != 0)
                     NotifyBox(2000, "Can't save the film's WB");
                 fsg_lv_dirty = 1;
+            }
+
+            if (fsg_lv_aspect_req && (int)(get_ms_clock() - fsg_lv_aspect_due_ms) >= 0)
+            {
+                int target = fsg_lv_aspect_req - 1;
+                fsg_lv_aspect_req = 0;
+                if (target >= 0 && target < FSG_LV_ASPECT_N && !RECORDING)
+                {
+                    if (xpan_api_present())
+                    {
+                        int rc = xpan_api_set(target, 1);
+                        fsg_lv_last_rc = rc;
+                        if (rc == 0)
+                            snprintf(fsg_lv_status, sizeof(fsg_lv_status),
+                                     "LIVE: %s", xpan_api_name(target));
+                        else
+                            snprintf(fsg_lv_status, sizeof(fsg_lv_status),
+                                     "ERR rc=0x%x", (unsigned)rc);
+                    }
+                    else
+                    {
+                        fsg_lv_last_rc = -1;
+                        snprintf(fsg_lv_status, sizeof(fsg_lv_status),
+                                 "xpan_mmu.mo not loaded");
+                    }
+                    fsg_lv_dirty = 1;
+                }
+            }
+
+            if (fsg_lv_xpan_lv_req)
+            {
+                fsg_lv_xpan_lv_req = 0;
+                if (!RECORDING && xpan_api_present())
+                {
+                    int next = (xpan_api_lv_mode() + 1) % 3;
+                    xpan_api_set_lv_mode(next);
+                    fsg_lv_dirty = 1;
+                }
             }
 
             msleep(30);

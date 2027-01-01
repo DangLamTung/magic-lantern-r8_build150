@@ -1,7 +1,7 @@
 /** ogqpmax - narrow the encoder QP range for tall HEVC (Canon EOS R8, FW 1.5.0)
  *
  * Applies only when:
- *  - Movie mode is active and Open Gate (24-30p) slot0 is live (never Photo HEIF).
+ *  - Movie mode is active and Open Gate slot0 is live, 24-30p or 50/60p (never Photo HEIF).
  *  - User explicitly opts in (ogqpmax.range defaults to 0 = OFF).
  *  - Encoder is stopped (use count AND event object zero, not recording) on two checks.
  *  - ROM & RAM image integrity match FW 1.5.0.
@@ -33,7 +33,6 @@
 
 /* Open Gate state words verified by ogate */
 #define OG_SLOT0_MODE_ADDR  0xE1393CD0u
-#define OG_24_30P_FLAG_ADDR 0xE1393CB4u
 
 #define OFF_CODE          0x406B8u      /* QcInitParam entry */
 #define OFF_CODE_END      0x40980u
@@ -51,8 +50,23 @@ static const struct qp_range ranges[] = {
     { 12, 20 },     /* 1 = QP 12-20 */
     { 10, 24 },     /* 2 = QP 10-24 */
     {  8, 28 },     /* 3 = QP 8-28 */
+    { 12, 16 },     /* 4 = QP 12-16 */
+    { 16, 20 },     /* 5 = QP 16-20 */
+    { 20, 24 },     /* 6 = QP 20-24 */
 };
 #define NUM_RANGES ((int)(sizeof(ranges) / sizeof(ranges[0])))
+#define RANGE_CUSTOM NUM_RANGES     /* menu choice after the fixed ranges */
+#define RANGE_CHOICES  (NUM_RANGES + 1)
+
+/* Canon's own limits; min and max stay at least QP_MIN_GAP apart. */
+#define QP_LO       (-7)
+#define QP_HI       51
+#define QP_MIN_GAP  2
+
+/* A state >= 0 is 0 for Canon's stock code, else the live range. */
+#define QP_CODE(min, max)   ((((min) + 12) << 8) | ((max) + 12))
+#define CODE_MIN(c)         ((((c) >> 8) & 0xFF) - 12)
+#define CODE_MAX(c)         (((c) & 0xFF) - 12)
 
 enum {
     ST_CHECKING = -100,
@@ -64,6 +78,8 @@ enum {
 
 /* Explicit opt-in: default OFF so users never silently alter encoder QP. */
 static CONFIG_INT("ogqpmax.range", ogq_range, 0);
+static CONFIG_INT("ogqpmax.min", ogq_min, 12);
+static CONFIG_INT("ogqpmax.max", ogq_max, 16);
 
 static volatile int ogq_live = ST_CHECKING;
 static volatile int ogq_waiting = 0;
@@ -105,7 +121,7 @@ static int enc_stopped(void)
 
 static int clamp_range(int r)
 {
-    if (r < 0 || r >= NUM_RANGES) return 0;
+    if (r < 0 || r >= RANGE_CHOICES) return 0;
     return r;
 }
 
@@ -113,27 +129,39 @@ static int clamp_range(int r)
 static int open_gate_on(void)
 {
     return is_movie_mode() &&
-           rd32(OG_SLOT0_MODE_ADDR) == 0 &&
-           rd32(OG_24_30P_FLAG_ADDR) != 0;
+           rd32(OG_SLOT0_MODE_ADDR) == 0;
+}
+
+static int clamp_int(int v, int lo, int hi)
+{
+    return v < lo ? lo : v > hi ? hi : v;
+}
+
+static int custom_code(void)
+{
+    int mn = clamp_int(ogq_min, QP_LO, QP_HI - QP_MIN_GAP);
+    int mx = clamp_int(ogq_max, mn + QP_MIN_GAP, QP_HI);
+    return QP_CODE(mn, mx);
 }
 
 static int wanted_range(void)
 {
     int r = clamp_range(ogq_range);
-    if (r == 0) return 0;
-    return open_gate_on() ? r : 0;
+    if (r == 0 || !open_gate_on()) return 0;
+    if (r == RANGE_CUSTOM) return custom_code();
+    return QP_CODE(ranges[r].min, ranges[r].max);
 }
 
-static void make_patch(int idx, uint32_t a[BLK_WORDS], uint32_t b[BLK_WORDS])
+static void make_patch(int code, uint32_t a[BLK_WORDS], uint32_t b[BLK_WORDS])
 {
     uint32_t mx, mn;
     int i;
 
     for (i = 0; i < BLK_WORDS; i++) { a[i] = stock_a[i]; b[i] = stock_b[i]; }
-    if (idx <= 0 || idx >= NUM_RANGES) return;
+    if (code <= 0) return;
 
-    mx = (uint32_t)(ranges[idx].max + 12);
-    mn = (uint32_t)(ranges[idx].min + 12);
+    mx = (uint32_t)(CODE_MAX(code) + 12);
+    mn = (uint32_t)(CODE_MIN(code) + 12);
 
     a[0] = 0x0000A0E2u | (mx << 16) | ((0x0Cu | (mn & 0x70u)) << 24);
     a[1] = (((mn & 0x0Fu) << 4) | 0x0Cu) | (0x13D8u << 8) | (0x3Du << 24);
@@ -142,6 +170,16 @@ static void make_patch(int idx, uint32_t a[BLK_WORDS], uint32_t b[BLK_WORDS])
     b[0] = 0x8C054D66u;
     b[1] = 0xC912E92Bu;
     b[2] = (stock_b[2] & 0xFFFFFF00u) | 0x22u;
+}
+
+/* The range a patched first block holds, 0 if it cannot be one of ours. */
+static int patch_code(const uint32_t a[BLK_WORDS])
+{
+    int mx = (int)((a[0] >> 16) & 0xFFu) - 12;
+    int mn = (int)(((a[0] >> 24) & 0x70u) | ((a[1] >> 4) & 0x0Fu)) - 12;
+
+    if (mn < QP_LO || mx > QP_HI || mx - mn < QP_MIN_GAP) return 0;
+    return QP_CODE(mn, mx);
 }
 
 static int words_equal(uint32_t addr, const uint32_t *w)
@@ -163,7 +201,7 @@ static int read_state(void)
 {
     uint32_t ram, o;
     uint32_t a[BLK_WORDS], b[BLK_WORDS];
-    int i;
+    int i, code;
 
     if (rd32(ROM_IMG_LEN_ADDR) != IMG_LEN ||
         !words_equal(ROM_IMG, img_head) ||
@@ -183,11 +221,13 @@ static int read_state(void)
         if (rd32(ram + o) != rd32(ROM_IMG + o)) return ST_BAD_RAM;
     }
 
-    for (i = 0; i < NUM_RANGES; i++)
-    {
-        make_patch(i, a, b);
-        if (words_equal(ram + OFF_A, a) && words_equal(ram + OFF_B, b)) return i;
-    }
+    if (words_equal(ram + OFF_A, stock_a) && words_equal(ram + OFF_B, stock_b)) return 0;
+
+    for (i = 0; i < BLK_WORDS; i++) a[i] = rd32(ram + OFF_A + 4u * (uint32_t)i);
+    code = patch_code(a);
+    if (!code) return ST_UNKNOWN;
+    make_patch(code, a, b);
+    if (words_equal(ram + OFF_A, a) && words_equal(ram + OFF_B, b)) return code;
     return ST_UNKNOWN;
 }
 
@@ -198,7 +238,7 @@ static void log_bytes(const char *when, uint32_t ram)
             ram + OFF_B, rd32(ram + OFF_B), rd32(ram + OFF_B + 4), rd32(ram + OFF_B + 8));
 }
 
-static int write_range(int idx)
+static int write_range(int code)
 {
     uint32_t ram = ram_image();
     uint32_t a[BLK_WORDS], b[BLK_WORDS];
@@ -206,7 +246,7 @@ static int write_range(int idx)
     int i, ok = 0;
 
     if (!ram) return 0;
-    make_patch(idx, a, b);
+    make_patch(code, a, b);
     log_bytes("before", ram);
 
     old = cli();
@@ -242,7 +282,7 @@ static void track_recording(void)
     else if (was_rec)
     {
         struct card_info *card = get_shooting_card();
-        ogq_log("REC ended: file_number=%d range at start=%d at end=%d enc count=%d obj=%d",
+        ogq_log("REC ended: file_number=%d range at start=%04x at end=%04x enc count=%d obj=%d",
                 card ? card->file_number : -1, at_start, ogq_live, max_count, saw_obj);
         ogq_log_hold = 3;
     }
@@ -277,8 +317,8 @@ static void ogq_tick(void)
     {
         ogq_idle_ticks = 0;
         ogq_waiting = 0;
-        ogq_log("set range %d -> %d (QP %d..%d), image at %08x",
-                live, want, ranges[want].min, ranges[want].max, ram_image());
+        ogq_log("set range %04x -> %04x (QP %d..%d), image at %08x",
+                live, want, want ? CODE_MIN(want) : QP_LO, want ? CODE_MAX(want) : QP_HI, ram_image());
         write_range(want);
         ogq_live = read_state();
         ogq_write_failed = (ogq_live != want);
@@ -343,8 +383,8 @@ static MENU_SELECT_FUNC(ogq_select)
 {
     (void)priv;
     int r = clamp_range(ogq_range) + delta;
-    if (r < 0) r = NUM_RANGES - 1;
-    if (r >= NUM_RANGES) r = 0;
+    if (r < 0) r = RANGE_CHOICES - 1;
+    if (r >= RANGE_CHOICES) r = 0;
     ogq_range = r;
     if (r != 0)
         ogq_ensure_task();
@@ -361,7 +401,7 @@ static MENU_UPDATE_FUNC(ogq_update)
     if (clamp_range(ogq_range) == 0 && live == 0)
         MENU_SET_WARNING(MENU_WARN_INFO, "OFF (stock Canon QP range)");
     else if (clamp_range(ogq_range) != 0 && !open_gate_on())
-        MENU_SET_WARNING(MENU_WARN_INFO, "armed for Movie Open Gate 24-30p (inactive now)");
+        MENU_SET_WARNING(MENU_WARN_INFO, "armed for Movie Open Gate (inactive now)");
     else if (live == ST_CHECKING)
         MENU_SET_WARNING(MENU_WARN_NOT_WORKING, "checking, wait a few seconds");
     else if (live == ST_NO_IMAGE)
@@ -377,7 +417,45 @@ static MENU_UPDATE_FUNC(ogq_update)
         MENU_SET_WARNING(MENU_WARN_INFO, "stock limit (Canon's code is in RAM)");
     else
         MENU_SET_WARNING(MENU_WARN_INFO, "active from next clip: QP %d-%d",
-                         ranges[live].min, ranges[live].max);
+                         CODE_MIN(live), CODE_MAX(live));
+}
+
+/* Changing a custom value also selects Custom. */
+static void ogq_custom_changed(void)
+{
+    ogq_range = RANGE_CUSTOM;
+    ogq_ensure_task();
+}
+
+static MENU_SELECT_FUNC(ogq_min_select)
+{
+    (void)priv;
+    ogq_min = clamp_int(ogq_min + delta, QP_LO, QP_HI - QP_MIN_GAP);
+    ogq_max = clamp_int(ogq_max, ogq_min + QP_MIN_GAP, QP_HI);
+    ogq_custom_changed();
+}
+
+static MENU_SELECT_FUNC(ogq_max_select)
+{
+    (void)priv;
+    ogq_max = clamp_int(ogq_max + delta, QP_LO + QP_MIN_GAP, QP_HI);
+    ogq_min = clamp_int(ogq_min, QP_LO, ogq_max - QP_MIN_GAP);
+    ogq_custom_changed();
+}
+
+static MENU_UPDATE_FUNC(ogq_custom_update)
+{
+    int code = custom_code();
+    int mn = CODE_MIN(code), mx = CODE_MAX(code);
+
+    MENU_SET_VALUE("%d", entry->priv == &ogq_min ? mn : mx);
+    MENU_SET_ENABLED(clamp_range(ogq_range) == RANGE_CUSTOM);
+    if (mx < 16)
+        MENU_SET_WARNING(MENU_WARN_ADVICE, "QP %d-%d: very high data rate, REC may stop", mn, mx);
+    else if (mx - mn > 8)
+        MENU_SET_WARNING(MENU_WARN_ADVICE, "QP %d-%d: wide range, stripes may come back", mn, mx);
+    else if (mx > 24)
+        MENU_SET_WARNING(MENU_WARN_ADVICE, "QP %d-%d: small files, soft or blocky detail", mn, mx);
 }
 
 static struct menu_entry ogq_menu[] = {
@@ -386,10 +464,26 @@ static struct menu_entry ogq_menu[] = {
         .priv    = &ogq_range,
         .select  = ogq_select,
         .update  = ogq_update,
-        .max     = NUM_RANGES - 1,
-        .choices = CHOICES("OFF", "QP 12-20", "QP 10-24", "QP 8-28"),
-        .help    = "Narrow HEVC QP range for Movie Open Gate 24-30p. Default OFF.",
+        .max     = RANGE_CHOICES - 1,
+        .choices = CHOICES("OFF", "QP 12-20", "QP 10-24", "QP 8-28", "QP 12-16", "QP 16-20", "QP 20-24", "Custom"),
+        .help    = "Narrow HEVC QP range for 10-bit Movie Open Gate. Default OFF.",
         .help2   = "Auto-disables outside Movie Open Gate (safe for Photo HEIF).",
+    },
+    {
+        .name    = "OG custom QP best",
+        .priv    = &ogq_min,
+        .select  = ogq_min_select,
+        .update  = ogq_custom_update,
+        .help    = "Lowest QP, -7 to 49. Higher = smaller files.",
+        .help2   = "Changing it selects Custom in OG 10-bit QP range.",
+    },
+    {
+        .name    = "OG custom QP worst",
+        .priv    = &ogq_max,
+        .select  = ogq_max_select,
+        .update  = ogq_custom_update,
+        .help    = "Highest QP, -5 to 51. Lower = better weak rows, more data.",
+        .help2   = "Keep it within 4-8 of the best value to avoid stripes.",
     },
 };
 
@@ -421,6 +515,8 @@ MODULE_INFO_END()
 
 MODULE_CONFIGS_START()
     MODULE_CONFIG(ogq_range)
+    MODULE_CONFIG(ogq_min)
+    MODULE_CONFIG(ogq_max)
 MODULE_CONFIGS_END()
 
 MODULE_CBRS_START()

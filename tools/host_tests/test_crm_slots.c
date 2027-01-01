@@ -449,6 +449,37 @@ int main(void)
         (void)sim_now_us;
     }
 
+    /* 7. movie_crm_max_frame_size(): CBR slot sizing for Movie CRM */
+    {
+        int p_og = (VIDF_HDR_SIZE + 6016 * 4000 * 12 / 8 + 4 + 511) & ~511;
+        int m_287_50 = movie_crm_max_frame_size(p_og, CRM_FRAME_CRX, 287, 50);
+        int alloc_mb = 0;
+        setup_r8_dram3(m_287_50, &alloc_mb);
+        printf("  [movie_crm 6K OG 287M/50p] mfs=%.2f MiB valid=%d total=%d dram3=%d MiB\n",
+               m_287_50 / (1024.0 * 1024.0), valid_slot_count, total_slot_count, alloc_mb);
+        assert(m_287_50 == 4 * 1024 * 1024);
+        assert(valid_slot_count >= 300 && total_slot_count <= MLV_MAX_SLOTS);
+
+        int m_344_25 = movie_crm_max_frame_size(p_og, CRM_FRAME_CRX, 344, 25);
+        setup_r8_dram3(m_344_25, &alloc_mb);
+        printf("  [movie_crm 6K OG 344M/25p] mfs=%.2f MiB valid=%d total=%d dram3=%d MiB\n",
+               m_344_25 / (1024.0 * 1024.0), valid_slot_count, total_slot_count, alloc_mb);
+        assert(m_344_25 >= 49 * 1024 * 1024 / 10 && m_344_25 <= 51 * 1024 * 1024 / 10);
+        assert(total_slot_count <= MLV_MAX_SLOTS);
+
+        int m_420_24 = movie_crm_max_frame_size(p_og, CRM_FRAME_CRX, 420, 24);
+        setup_r8_dram3(m_420_24, &alloc_mb);
+        printf("  [movie_crm 6K OG 420M/24p] mfs=%.2f MiB valid=%d total=%d dram3=%d MiB\n",
+               m_420_24 / (1024.0 * 1024.0), valid_slot_count, total_slot_count, alloc_mb);
+        assert(m_420_24 >= 6 * 1024 * 1024 && m_420_24 <= 7 * 1024 * 1024);
+        assert(total_slot_count <= MLV_MAX_SLOTS);
+
+        int p_fhd = (VIDF_HDR_SIZE + 1920 * 1080 * 12 / 8 + 4 + 511) & ~511;
+        int m_fhd = movie_crm_max_frame_size(p_fhd, CRM_FRAME_CRX, 287, 50);
+        assert(m_fhd == crm_max_frame_size(p_fhd, CRM_FRAME_CRX));
+        assert(movie_crm_max_frame_size(p_og, CRM_FRAME_CRX, 0, 50) == crm_max_frame_size(p_og, CRM_FRAME_CRX));
+    }
+
     printf("ALL test_crm_slots checks PASSED!\n");
     return 0;
 }

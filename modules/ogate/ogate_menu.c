@@ -9,6 +9,8 @@ static MENU_UPDATE_FUNC(ogate_status_upd) {
     MENU_SET_VALUE("PENDING -> press MENU");
   else if (og_defer_revert)
     MENU_SET_VALUE("REVERT -> press MENU");
+  else if (og_raw_only && og_slot_applied)
+    MENU_SET_VALUE("ON (RAW 6192x4120)");
   else if (og_encsz_applied && (og_scaler_applied || og_postdev_applied))
     MENU_SET_VALUE("ON (%dx%d%s)", 3840, og_th, og_lvl_applied ? " L6.1" : "");
   else if (n > 0)
@@ -29,6 +31,7 @@ static void ogate_apply_height(uint32_t th) {
   int keep_hfr = og_allow_hfr;
   int keep_hfr10 = og_hfr_10bit;
   int keep_sblob = og_force_sblob;
+  int keep_raw_only = og_raw_only;
 
   og_th = th;
   if (og_encsz_applied || og_orcactrl_applied || og_scaler_applied ||
@@ -38,7 +41,8 @@ static void ogate_apply_height(uint32_t th) {
         og_applied_layout != ogate_layout_id()) {
       ogate_revert(0, 0);
       if (og_defer_revert) {
-        ogate_apply_after_revert((int)th, keep_hfr, keep_hfr10, keep_sblob);
+        ogate_apply_after_revert((int)th, keep_hfr, keep_hfr10, keep_sblob,
+                                 keep_raw_only);
         return;
       }
     }
@@ -46,6 +50,7 @@ static void ogate_apply_height(uint32_t th) {
   og_allow_hfr = keep_hfr;
   og_hfr_10bit = keep_hfr10;
   og_force_sblob = keep_sblob;
+  og_raw_only = keep_raw_only;
   /* sets og_applied_th itself, once something is really applied */
   ogate_enable_all(0, 0);
 }
@@ -64,24 +69,28 @@ static void ogate_apply_preset(int idx) {
 static void ogate_apply_xpan_video(void *priv, int delta) {
   (void)priv;
   (void)delta;
+  og_raw_only = 0;
   ogate_apply_preset(4);
 }
 
 static void ogate_apply_scope_video(void *priv, int delta) {
   (void)priv;
   (void)delta;
+  og_raw_only = 0;
   ogate_apply_preset(3);
 }
 
 static void ogate_apply_univis_video(void *priv, int delta) {
   (void)priv;
   (void)delta;
+  og_raw_only = 0;
   ogate_apply_preset(2);
 }
 
 static void ogate_apply_dci_video(void *priv, int delta) {
   (void)priv;
   (void)delta;
+  og_raw_only = 0;
   ogate_apply_preset(1);
 }
 
@@ -98,6 +107,7 @@ static void ogate_apply_og32_video(void *priv, int delta) {
   }
   og_allow_hfr = 0;
   og_hfr_10bit = 0;
+  og_raw_only = 0;
   og_force_sblob = 0;
   ogate_log("preset: Open Gate 8/10-bit (24/25/30p)\n");
   ogate_apply_preset(0);
@@ -116,6 +126,7 @@ static void ogate_apply_og32_30p(void *priv, int delta) {
   }
   og_allow_hfr = 0;
   og_hfr_10bit = 0;
+  og_raw_only = 0;
   og_force_sblob = 1;
   ogate_log("preset: Open Gate slot6 sblob exp (T2=1330/T6=13400us)\n");
   ogate_apply_preset(0);
@@ -135,6 +146,7 @@ static void ogate_apply_og32_hfr(void *priv, int delta) {
   og_force_sblob = 0;
   og_allow_hfr = 1;
   og_hfr_10bit = 0;
+  og_raw_only = 0;
   if (og_lvl < 61)
     og_lvl = 61;
   ogate_log("preset: Open Gate 50/60p (slot0 row6->0, fps guard <= 60)\n");
@@ -155,6 +167,7 @@ static void ogate_apply_hfr10(int layout) {
   og_force_sblob = 0;
   og_allow_hfr = 1;
   og_hfr_10bit = layout;
+  og_raw_only = 0;
   if (og_lvl < 61)
     og_lvl = 61;
   ogate_log("preset: Open Gate 50/60p 10-bit (ring7/cme10, SuiteA 0x80 heap5=166M, M2..M4 heap5)\n");
@@ -175,6 +188,27 @@ static void ogate_apply_og32_hfr10_3buf(void *priv, int delta) {
   ogate_apply_hfr10(OG_HFR10_3BUF);
 }
 
+/* Lightweight 50/60p preset for RAW video only: widens sensor to 6192x4120 while
+ * keeping Canon's stock 2160p LiveView/ORCA/PostDev/YUV pipeline. */
+static void ogate_apply_og50_rawonly(void *priv, int delta) {
+  (void)priv;
+  (void)delta;
+  if (ogate_refuse_recording("preset"))
+    return;
+  if (ogate_anything_applied() && !og_raw_only) {
+    NotifyBox(3000, "OG: Disable / Revert first");
+    return;
+  }
+  og_force_sblob = 0;
+  og_allow_hfr = 1;
+  og_hfr_10bit = 0;
+  og_raw_only = 1;
+  og_th = 2160;
+  og_inh = 0;
+  ogate_log("preset: Open Gate 50/60p RAW-only (slot0 6192x4120, stock 2160p LV/YUV)\n");
+  ogate_enable_all(0, 0);
+}
+
 /* 4K50 "Tall" preset (experiment): see CLAUDE_REVIEW_4K50_PLAN.md */
 static void ogate_apply_og50_tall(void *priv, int delta) {
   (void)priv;
@@ -190,6 +224,7 @@ static void ogate_apply_og50_tall(void *priv, int delta) {
   og_force_sblob = 0;
   og_allow_hfr = 1;
   og_hfr_10bit = 0;
+  og_raw_only = 0;
   if (og_lvl < 61)
     og_lvl = 61;
   ogate_log("preset: 4K50 Tall 3840x2384 (slot0 row6->0)\n");
@@ -228,6 +263,11 @@ static struct menu_entry ogate_top_menu[] = {
                     .select = ogate_apply_og32_hfr10_3buf,
                     .help = "Test: 10-bit 50/60p with 3 frame buffers against torn "
                             "right half. Cold boot first.",
+                },
+                {
+                    .name = "OG 50p RAW-only TEST",
+                    .select = ogate_apply_og50_rawonly,
+                    .help = "6192x4120 50/60p sensor for RAW only (stock 2160p LV, lighter bus load).",
                 },
                 {
                     .name = "Disable / Revert all",

@@ -23,7 +23,7 @@ Labels: **[V]** verified on the camera, in clips or in the ROM; **[I]** inferred
   use *Disable / Revert all* before you change the preset.
 - The 10-bit 50p preset takes effect only if Canon has not opened its encoder memory yet. Enable it
   right after a cold boot, before the first clip.
-- Do not combine it with `xpan_mmu` or RAW / C-RAW recording.
+- Do not combine it with `xpan_mmu`.
 - Everything is in RAM. A reboot restores Canon's settings.
 
 ## Stripes in 10-bit
@@ -87,7 +87,8 @@ encoded 3 frames and stopped.
 
 - If the 50p sensor timing patch fails, Open Gate is refused and everything is undone. The reason is in
   `ML/LOGS/OGATE.LOG`.
-- Open Gate and RAW video exclude each other: turn one off before the other.
+- With RAW video: turn Open Gate (24-30p) on first, then RAW video; RAW video off before any change of Open Gate.
+  [U] Not tried on the camera yet, see [RAW_CRAW_CRX.md](RAW_CRAW_CRX.md).
 - If the video mode is changed in LiveView (Q menu) while Open Gate is on, press Canon MENU once before
   REC, so that the patches can be taken out.
 

@@ -151,6 +151,7 @@ const char *f4k_why(void)
 static struct f4k_sync frame;
 static uint8_t *buffer_cpu[F4K_MAX_BUFFERS];
 static uint64_t buffer_ibus[F4K_MAX_BUFFERS];
+static uint32_t buffer_us[F4K_MAX_BUFFERS];         /* when its frame was prepared */
 static volatile int active;                 /* the hook looks after the buffers */
 static volatile int giving;                 /* ... and gives them to Canon */
 static void (*volatile frame_ready_cbr)(int buffer);
@@ -188,6 +189,7 @@ static void job_address_hook(void *job, uint32_t *out)
     gyro_raw_event(frame.frames);
     if (buffer >= 0)
     {
+        buffer_us[buffer] = GET_DIGIC_TIMER();
         out[0] = (uint32_t) buffer_ibus[buffer];
         out[1] = (uint32_t)(buffer_ibus[buffer] >> 32);
     }
@@ -199,6 +201,7 @@ static void job_address_hook(void *job, uint32_t *out)
 
 uint8_t *f4k_buffer(int buffer) { return buffer_cpu[buffer]; }
 uint32_t f4k_number(int buffer) { return frame.number[buffer]; }
+uint32_t f4k_time_us(int buffer) { return buffer_us[buffer]; }
 uint32_t f4k_frames(void) { return frame.frames; }
 
 void f4k_release(int buffer)

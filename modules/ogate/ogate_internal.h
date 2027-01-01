@@ -75,6 +75,7 @@ extern int og_hfr60_t6;
 #define OG_HFR10_3BUF 2
 extern int og_hfr_10bit;
 extern int og_hfr_flag_applied;
+extern int og_raw_only;
 extern int og_hivshd_byp;
 extern int og_hivtbl_applied;
 extern int og_hivtbl_np;
@@ -222,13 +223,16 @@ void ogate_revert_impl(int force_ram);
 int ogate_anything_applied(void);
 int ogate_is_active(void);
 extern int og_next_th;
-void ogate_apply_after_revert(int th, int hfr, int hfr10, int sblob);
+void ogate_apply_after_revert(int th, int hfr, int hfr10, int sblob, int raw_only);
 void ogate_run_deferred_revert(void);
 #ifdef OGATE_DIAG
 void ogate_run_boot_hooks(void);
 
 #endif
 int ogate_safe_point(void);
+/* from mlv_lite, if that module is loaded */
+extern WEAK_FUNC(ret_0) int raw_video_is_on(void);
+extern WEAK_FUNC(ret_0) int raw_f4k_unpatch(void);
 void ogate_scaler_apply(void *priv, int delta);
 void ogate_scaler_upgrade_inh(void);
 void ogate_sensor_blob_apply(void *priv, int delta);

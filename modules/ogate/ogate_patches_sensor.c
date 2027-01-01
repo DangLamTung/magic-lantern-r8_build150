@@ -108,7 +108,7 @@ int ogate_safe_point(void) {
   /* Never apply 62 ROM/RAM patches + SGI CPU1 stops while Movie LiveView is
    * actively streaming (starves Prima::SensorDriverState INT-10h, miss=52).
    * Safe in Photo mode, PLAY mode, or Canon MENU (lv==0). */
-  return !RECORDING && !(is_movie_mode() && lv);
+  return !RECORDING && !raw_video_is_on() && !(is_movie_mode() && lv);
 }
 
 /* Only while Canon still uses the tables we wrote to: after they moved, the
@@ -828,7 +828,7 @@ void ogate_postdev_apply(void *priv, int delta) {
     ogate_clean_ram_u32(og_post_slots[i]);
   }
   og_postdev_applied = 1;
-  ogate_lv_win_apply(th);
+  ogate_lv_win_apply(og_raw_only ? 2560u : th);
   snprintf(b, sizeof(b),
            "postdev apply OK: th=%d dis=%d inH=%d ratio=%d:%d crop_y=%d "
            "ofs_y=%d (5 slots, 0 ROM)\n",
@@ -1915,7 +1915,8 @@ const struct og_mnav_sub og_mnav_subs[10] = {
 };
 uint8_t og_mnav_kind[10]; /* 0=none, 1=CaseA(e01 sz/cnt + e12 ofs/sz),
                                     2=CaseB(e12 cnt 3->2 + sz),
-                                    4=Case4(e00 40Mx2 + e01 r3:15Mx3 + e12 r4:23.6Mx3) */
+                                    4=Case4(e00 40Mx2 + e01 r3:15Mx3 + e12 r4:23.6Mx3),
+                                    5=Case5(raw-only: r4 e01 12.75Mx2 + e12 23.6Mx2) */
 
 static int ogate_mnav_patch_sub(uint32_t m, int s) {
   uint32_t e00 = m + og_mnav_subs[s].ofs + 0x00u * 16u;
@@ -1934,6 +1935,20 @@ static int ogate_mnav_patch_sub(uint32_t m, int s) {
   uint32_t s12 = *(volatile uint32_t *)(uintptr_t)(e12 + 8u);
   uint32_t c12 = *(volatile uint32_t *)(uintptr_t)(e12 + 12u);
 
+  if (og_raw_only &&
+      r01 == 4u && o01 == 0u && s01 == OG_MNAV_E01_SZ_OLD &&
+      c01 == OG_MNAV_E01_CNT_OLD && r12 == 4u && o12 == OG_MNAV_E12_OFS_OLD &&
+      s12 == OG_MNAV_E12_SZ_OLD && c12 == 2u) {
+    /* RAW-only 6192x4120: keep Region 3 and 2160p YUV size untouched; only
+     * drop e01 cnt 3->2 (25.5M) so e12 fits 23.6M x 2 inside Region 4 (77.3M). */
+    *(volatile uint32_t *)(uintptr_t)(e01 + 12u) = 2u;
+    ogate_clean_ram_u32(e01 + 12u);
+    *(volatile uint32_t *)(uintptr_t)(e12 + 4u) = 0x01980000u;
+    ogate_clean_ram_u32(e12 + 4u);
+    *(volatile uint32_t *)(uintptr_t)(e12 + 8u) = OG_MNAV_E12_SZ_NEW;
+    ogate_clean_ram_u32(e12 + 8u);
+    return 5;
+  }
   /* Case 4 takes one of the three m7[0x00] buffers. MVI_5599 (10-bit 50p) shows
    * frame n+2 inside frame n, a ring of 2 overrun; the 3-buffer preset uses case 1. */
   if (og_hfr_10bit != OG_HFR10_3BUF &&
