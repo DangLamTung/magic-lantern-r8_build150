@@ -378,6 +378,7 @@ The modules of the [feature matrix](#feature-matrix) are described in their own 
 | `audiose` | `Audio` | Custom on-card WAV for startup / shutter / half-shutter (`ML/SOUNDS/*.WAV`) | 🟡 optional |
 | `ogprobe` | `Debug` | CRX/algsmgr probes, state dumps, CLog tone-table scan | 🧪 developer |
 | `usbctl` | none | Files, menu settings, restart and temperature from a PC over USB, see [USB_CONTROL.md](docs/USB_CONTROL.md) | 🧪 developer |
+| `qrsync` | `Movie` | Sets clock and time code from the [GoPro Labs QR code](https://gopro.github.io/labs/control/precisiontime/) on a phone, see [README](modules/qrsync/README.rst); not in the default build | 🧪 not tried on the camera yet |
 | `mvtest`, `mmutest`, `bench` | — | Emulator, MMU and speed tests | 🧪 dev |
 
 > **Do not enable these on the R8:** `crop_rec`, `adtglog2`, `edmac`, `edmaclog`, `raw_twk`, `mlv_snd`, `selftest`, `yolo`. They need functions this port does not have, and one module that cannot be linked stops **all** modules from loading.
