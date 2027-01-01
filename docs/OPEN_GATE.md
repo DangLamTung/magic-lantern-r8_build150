@@ -24,6 +24,9 @@ Labels: **[V]** verified on the camera, in clips or in the ROM; **[I]** inferred
 - The 10-bit 50p preset takes effect only if Canon has not opened its encoder memory yet. Enable it
   right after a cold boot, before the first clip.
 - Do not combine it with `xpan_mmu`.
+- Presets check the movie mode first: 4K, no crop, and not a 24-30p preset at 50/60p. [U] Not tried on the camera.
+- *OG 50p 10-bit 3-buf TEST* is the 10-bit 50p preset with Canon's three buffers at `m7[0x00]` instead of two. With two,
+  the right half of a frame can show a later frame. [V] No tearing found in clips of 40 s and 32 s.
 - Everything is in RAM. A reboot restores Canon's settings.
 
 ## Stripes in 10-bit
@@ -82,6 +85,15 @@ Open Gate has not been measured. 10-bit clips stay RAW too. See [GYRO.md](GYRO.m
 
 Earlier attempts: 7 buffers with M2-M4 in Heap 11 stopped in under 40 ms; 5 buffers with M2-M4 in Heap 5
 encoded 3 frames and stopped.
+
+## Playback in the camera
+
+- Canon's player checks the size of a clip. Two patches let 3840x2560 pass and move the decoder's pictures up by 0x608000
+  bytes, because in 10-bit the third display buffer would end inside the first one.
+- *Play Open Gate clips*, `Always` by default, applies them after every start, also without a preset. `Only with a preset`
+  is the old behaviour: after a restart the clips do not play.
+- [V] A 3840x2560 50p 10-bit clip played to its end after a restart without a preset. [U] Nobody has checked the picture for
+  block errors yet.
 
 ## Good to know
 
