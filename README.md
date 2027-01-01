@@ -244,7 +244,8 @@ Full details: **[docs/GYRO.md](docs/GYRO.md)**.
 
 `raw_video/mlv_lite` records sensor data at 24, 25 or 30p, in three modes. CRX is Canon's own encoder, the one behind `.CR3`.
 
-Sizes, data rates and cards: [6K and 4K RAW video](#6k-and-4k-raw-video-on-the-card). There is one more crop: `3520x1980`.
+Sizes, data rates and cards: [6K and 4K RAW video](#6k-and-4k-raw-video-on-the-card). More crops: `3520x1980`, `5120x2880`, `4512x3384` (4:3, for anamorphic lenses), `3392x3392` (1:1) and `4096x2160`; and
+`6016x3172` (1.90:1) at full width. `6016x4000 Open Gate` needs the `ogate` module.
 
 ### Lossless, CRX or CRM
 
