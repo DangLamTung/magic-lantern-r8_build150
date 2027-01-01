@@ -139,6 +139,14 @@ The R8's stock aspect menu has only 3:2 / 4:3 / 16:9 / 1:1. **`xpan_mmu` makes o
 <td width="50%" align="center"><img src="docs/img/xpan_sea_turquoise.jpg" alt="A boat off the rocks, 65:24 photo"><br><sub>A boat off the rocks (<code>IMG_8192</code>)</sub></td>
 <td width="50%" align="center"><img src="docs/img/xpan_sea_coast.jpg" alt="The coast from above, 65:24 photo"><br><sub>The coast from above (<code>IMG_8205</code>)</sub></td>
 </tr>
+<tr>
+<td width="50%" align="center"><img src="docs/img/xpan_dunes.jpg" alt="Sand dunes by the sea, 65:24 photo"><br><sub>Sand dunes by the sea (<code>IMG_8218</code>)</sub></td>
+<td width="50%" align="center"><img src="docs/img/xpan_mountain.jpg" alt="A rocky hill, 65:24 photo"><br><sub>A rocky hill (<code>IMG_8200</code>)</sub></td>
+</tr>
+<tr>
+<td width="50%" align="center"><img src="docs/img/xpan_coast_road.jpg" alt="The coast road, 65:24 photo"><br><sub>The coast road (<code>IMG_8171</code>)</sub></td>
+<td width="50%" align="center"><img src="docs/img/xpan_tree.jpg" alt="A tree against the light, 65:24 photo"><br><sub>A tree against the light (<code>IMG_8193</code>)</sub></td>
+</tr>
 </table>
 
 *65:24 JPEGs from the R8, 6000×2208 in the camera, taken on 2026-12-31 and only scaled down to 2000 pixels for this page.*

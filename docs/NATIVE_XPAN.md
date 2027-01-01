@@ -50,9 +50,26 @@ Canon's cropping slot (section 4).
 <td width="50%" align="center"><img src="img/xpan_sea_turquoise.jpg" alt="A boat off the rocks, 65:24 photo"><br><sub>A boat off the rocks (<code>IMG_8192</code>)</sub></td>
 <td width="50%" align="center"><img src="img/xpan_sea_coast.jpg" alt="The coast from above, 65:24 photo"><br><sub>The coast from above (<code>IMG_8205</code>)</sub></td>
 </tr>
+<tr>
+<td width="50%" align="center"><img src="img/xpan_dunes.jpg" alt="Sand dunes by the sea, 65:24 photo"><br><sub>Sand dunes by the sea (<code>IMG_8218</code>)</sub></td>
+<td width="50%" align="center"><img src="img/xpan_mountain.jpg" alt="A rocky hill, 65:24 photo"><br><sub>A rocky hill (<code>IMG_8200</code>)</sub></td>
+</tr>
+<tr>
+<td width="50%" align="center"><img src="img/xpan_coast_road.jpg" alt="The coast road, 65:24 photo"><br><sub>The coast road (<code>IMG_8171</code>)</sub></td>
+<td width="50%" align="center"><img src="img/xpan_tree.jpg" alt="A tree against the light, 65:24 photo"><br><sub>A tree against the light (<code>IMG_8193</code>)</sub></td>
+</tr>
 </table>
 
 *65:24 JPEGs from the R8, 6000×2208 in the camera, taken on 2026-12-31 and only scaled down to 2000 pixels for this page.*
+
+Two more from the same trip in the stock 16:9 (6000×3368), for comparison:
+
+<table>
+<tr>
+<td width="50%" align="center"><img src="img/photo_sunrise.jpg" alt="Sunrise, 16:9 photo"><br><sub>Sunrise (<code>IMG_8125</code>)</sub></td>
+<td width="50%" align="center"><img src="img/photo_bougainvillea.jpg" alt="Bougainvillea, 16:9 photo held upright"><br><sub>Bougainvillea (<code>IMG_8133</code>)</sub></td>
+</tr>
+</table>
 
 ## 3. Native LiveView (`xpan.lv`)
 
