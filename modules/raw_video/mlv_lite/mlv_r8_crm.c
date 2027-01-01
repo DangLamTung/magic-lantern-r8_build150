@@ -293,6 +293,22 @@ int write_log_text(char * buf, int size)
     return MIN(len, size - 1);
 }
 
+REQUIRES(RawRecTask)
+int write_log_minutes_text(char * buf, int size)
+{
+    int len = snprintf(buf, size, "per minute, encoded frames/us avg/us max/most frames queued:"), last = WRITE_LOG_MINUTES - 1;
+    while (last > 0 && !write_log.minute[last].frames) last--;
+    for (int i = 0; i <= last && len < size - 1; i++)
+    {
+        int n = write_log.minute[i].frames;
+        len += snprintf(buf + len, size - len, " %d/%d/%d/%d", n, write_log.minute[i].us_sum / MAX(n, 1), write_log.minute[i].us_max, write_log.minute[i].queued);
+    }
+    len = MIN(len, size - 2);
+    buf[len++] = '\n';
+    buf[len] = 0;
+    return len;
+}
+
 /* after REC: add to ML/LOGS/M23-1136.LOG, named after the clip. Append, as names repeat
  * every month. Clips that did not start have no name and are only in RAWREC.LOG. */
 void log_append(const char * path, const char * text, int len)
@@ -359,7 +375,7 @@ void audio_start()
         return;
 
     const char * why = audio_refused();
-    if (!why) why = r8_audio_start(mlv_start_timestamp);
+    if (!why) why = r8_audio_start(mlv_start_timestamp, !crm_clip);
     if (why)
     {
         char msg[80];

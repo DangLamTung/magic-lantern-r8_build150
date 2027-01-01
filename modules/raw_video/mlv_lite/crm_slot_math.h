@@ -44,7 +44,7 @@ static inline int movie_crm_max_frame_size(int frame_size_padded, int prefix_byt
  * slots on well-compressed 6K frames. */
 static inline int crm_reserved_mult(int max_frame_size)
 {
-    if (max_frame_size >= 12 * 1024 * 1024) return 8;
+    if (max_frame_size >= 12 * 1024 * 1024) return 20;
     if (max_frame_size >= 6 * 1024 * 1024)  return 6;
     if (max_frame_size >= 4 * 1024 * 1024)  return 3;
     if (max_frame_size >= 2 * 1024 * 1024)  return 2;
@@ -52,13 +52,15 @@ static inline int crm_reserved_mult(int max_frame_size)
 }
 
 /* Minimum frames in one .CRM write batch so free_slot() can actually recycle
- * at least one SLOT_FREE (>= max_frame_size bytes). */
+ * at least one SLOT_FREE (>= max_frame_size bytes). Not below 16 MB either: small
+ * writes lower the measured card speed, and that would make the next ones smaller still. */
 static inline int crm_min_batch_frames(int max_frame_size, int group_size, int num_frames)
 {
     if (num_frames <= 1 || group_size <= 0) return 1;
     int64_t avg = (int64_t)group_size / num_frames;
     if (avg <= 0) return 1;
-    int min_f = (int)(((int64_t)max_frame_size + avg - 1) / avg);
+    int64_t least = max_frame_size > 16 * 1024 * 1024 ? max_frame_size : 16 * 1024 * 1024;
+    int min_f = (int)((least + avg - 1) / avg);
     if (min_f < 1) min_f = 1;
     if (min_f > num_frames) min_f = num_frames;
     return min_f;

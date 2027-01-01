@@ -100,7 +100,8 @@ enum { AUD_OFF, AUD_RUNNING, AUD_STOPPED };
 
 static struct aud_ring ring;
 static struct rec_param param;
-static uint8_t *buf;
+static uint8_t *buf;            /* cached: the samples are collected and checked here */
+static uint8_t *card_buf;       /* MLV: copy for the card */
 static volatile int state;
 static int log_ready;
 
@@ -190,11 +191,12 @@ static void wait_flag(volatile int *flag, int ms)
 
 static void free_buf(void)
 {
-    free(buf);
-    buf = 0;
+    if (buf) free(buf);
+    if (card_buf) free(card_buf);
+    buf = card_buf = 0;
 }
 
-const char *r8_audio_start(uint64_t mlv_start)
+const char *r8_audio_start(uint64_t mlv_start, int for_card)
 {
     if (state != AUD_OFF) return "still running";
     log_ready = 0;
@@ -202,8 +204,13 @@ const char *r8_audio_start(uint64_t mlv_start)
     const char *why = r8_audio_check();
     if (why) return why;
 
-    if (!buf) buf = fio_malloc(AUD_BLOCK);
-    if (!buf) return "no memory";
+    buf = malloc(AUD_BLOCK);
+    card_buf = for_card ? fio_malloc(AUD_BLOCK) : 0;
+    if (!buf || (for_card && !card_buf))
+    {
+        free_buf();
+        return "no memory";
+    }
 
     uint32_t ctx = ACTRL_CTX;
     seen.state = canon_state(ctx, ACTRL_OFS_OBJ);
@@ -295,7 +302,7 @@ void *r8_audio_block(int *size)
     memcpy(buf + 8, &timestamp, 8);
     memcpy(buf + 16, &number, 4);
     number++;
-    return buf;
+    return card_buf ? memcpy(card_buf, buf, AUD_BLOCK) : buf;
 }
 
 void r8_audio_stop(void)

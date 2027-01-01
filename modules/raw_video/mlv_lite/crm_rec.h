@@ -21,6 +21,7 @@
 /* Offsets in a frame, which starts on a 512-byte sector */
 #define CRM_FRAME_CRX       34848       /* the CRX sample; before it: timecode and metadata */
 #define CRM_CMP1_SIZE       64          /* main header of codec 13; it goes into the file header */
+#define CRM_CMP1_MIN        52          /* ... with a 10-bit source */
 #define CRM_CMP1_MAX        128         /* codec 16 (movie CRM) appends a 32-byte RC/FPS block */
 
 struct crm_expo

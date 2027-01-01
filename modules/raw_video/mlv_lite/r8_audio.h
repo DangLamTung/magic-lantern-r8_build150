@@ -13,7 +13,7 @@ const char *r8_audio_check(void);
 
 /* Start recording sound. mlv_start: time 0 of the MLV timestamps, from get_us_clock().
  * Returns 0, or the reason why there is no sound; nothing is left running then. */
-const char *r8_audio_start(uint64_t mlv_start);
+const char *r8_audio_start(uint64_t mlv_start, int for_card);    /* for_card: the blocks are written as they are */
 
 /* One AUDF block, ready to be written, or 0 if none is waiting. Valid until the next call. */
 void *r8_audio_block(int *size);

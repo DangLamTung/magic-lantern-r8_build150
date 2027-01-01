@@ -103,6 +103,7 @@ extern WEAK_FUNC(ret_0) void exmem_dram3_free(void);
 extern WEAK_FUNC(ret_0) uint32_t task_create_own_stack(const char *name, uint32_t prio, uint32_t stack_size,
                                                        void *entry, void *arg, void **stack_mem);
 #include "mlv_r8_internal.h"
+#include "dma_flags.h"
 
 /* camera-specific tricks */
 static int cam_eos_m = 0;
@@ -221,9 +222,11 @@ const int crm_bitrates[] = { 172, 210, 250, 287, 344, 420 };    /* Mbps, all fro
 /* mirror of Canon's "Standby: Low res." movie setting */
 static CONFIG_INT("raw.standby_low_res", standby_low_res, 1);
 CONFIG_INT("raw.crx_status_lcd", crx_status_lcd, 0);
+int core_lock_on;                        /* R8: see core_lock.h */
+struct core_lock slots_lock;             /* slots[] and writing_queue */
 static CONFIG_INT("raw.speed_class", speed_class, 0);   /* R8: Canon CreateSC / VSC file mode, see r8_card.c */
 /* container BPP (variable for uncompressed and CRX, always 14 for lossless JPEG) */
-const int bpp_container[] = { 14, 12, 10, 14, 14, 14, 14, 12, 10, 12, 12 };
+const int bpp_container[] = { 14, 12, 10, 14, 14, 14, 14, 12, 10, 12, 12, 10 };
 
 /* "fake" lower bit depths using digital gain (for lossless JPEG) */
 //static const int bpp_digi_gain[] = { 14, 14, 14, 14, 12, 11, 10,  9,  8 };
@@ -359,8 +362,8 @@ GUARDED_BY(settings_sem) struct memSuite * shoot_mem_suite = 0;  /* memory suite
 GUARDED_BY(settings_sem) struct memSuite * srm_mem_suite = 0;
 GUARDED_BY(settings_sem) const struct dram3_mem * dram3_mem = 0;   /* DRAM Ch3, held while recording */
 
-void * raw_hfr_ring[3];                /* 4K 50/60p: up to three more of them, only while recording */
-GUARDED_BY(settings_sem) void * fullsize_buffers[4];         /* original image, before cropping, double-buffered; [2] and [3] only with crx_sync */
+void * raw_hfr_ring[4];                /* 4K 50/60p: up to four more of them, only while recording */
+GUARDED_BY(settings_sem) void * fullsize_buffers[5];         /* original image, before cropping, double-buffered; [2] to [4] only with crx_sync */
 
 /* FULL_4K: these buffers replace fullsize_buffers. They are at the start of several blocks of memory. */
 GUARDED_BY(settings_sem) void * full_4k_buffer[F4K_MAX_BUFFERS];
@@ -429,6 +432,13 @@ static inline int slots_contiguous(int a, int b)
            slots[b].ptr == slots[a].ptr + slots[a].size;
 }
 
+/* the same block of memory, maybe with unused bytes between them */
+static inline int slots_adjoin(int a, int b)
+{
+    return slots[a].dram_ch == slots[b].dram_ch &&
+           slots[b].ptr == slots[a].ptr + slots[a].size + slots[a].unused;
+}
+
 
 GUARDED_BY(LiveViewTask) int writing_queue[COUNT(slots)+1];  /* queue of completed frames (slot indices) waiting to be saved */
 GUARDED_BY(LiveViewTask) int writing_queue_tail = 0;         /* place captured frames here */
@@ -449,6 +459,7 @@ static volatile                 uint32_t skip_frames = 0;
 
 /* for compress_task */
 struct msg_queue * compress_mq = 0;
+static int compress_now = -1;           /* compress_task: this slot is next, without a message */
 
 GUARDED_BY(RawRecTask)   mlv_file_hdr_t file_hdr[CARD_COUNT];
 static GUARDED_BY(RawRecTask)   mlv_rawi_hdr_t rawi_hdr;
@@ -593,13 +604,13 @@ int32_t mlv_rec_get_free_slot()
     
     for (int i = 0; (i < total_slot_count) && (ret == -1); i++)
     {
-        uint32_t old_int = cli();
+        uint32_t old_int = core_lock(&slots_lock);
         if (slots[i].status == SLOT_FREE && !slots[i].dram_ch)    /* other modules write with the CPU */
         {
             slots[i].status = SLOT_LOCKED;
             ret = i;
         }
-        sei(old_int);
+        core_unlock(&slots_lock, old_int);
     }
     
     return ret;
@@ -615,12 +626,13 @@ void mlv_rec_release_slot(int32_t slot, uint32_t write)
 
     if(write)
     {
-        uint32_t old_int = cli();
+        uint32_t old_int = core_lock(&slots_lock);
         slots[slot].status = SLOT_FULL;
         slots[slot].is_meta = 1;
         writing_queue[writing_queue_tail] = slot;
+        core_barrier();
         INC_MOD(writing_queue_tail, COUNT(writing_queue));
-        sei(old_int);
+        core_unlock(&slots_lock, old_int);
     }
     else
     {
@@ -989,6 +1001,7 @@ static int get_estimated_compression_ratio()
         /* the R6 port writes 65 MB/s at 4352x2448 25p: about 2 bits per pixel */
         case OUTPUT_12BIT_CRM:
         case OUTPUT_12BIT_MOVIE_CRM:
+        case OUTPUT_10BIT_CRM:
             return 14;
         default:
             /* handle possible overflows from old config */
@@ -1371,12 +1384,16 @@ static uint32_t raw_hfr_block = 0;      /* CPU address of the chunk with the buf
 static uint32_t raw_hfr_block_used = 0; /* bytes of it that are taken */
 static uint32_t raw_hfr_frame = 0;      /* bytes for one frame without zoom, with some room */
 
-/* Up to three more frame buffers on DRAM Ch1 during a 4K 50/60p clip.
+/* Up to four more frame buffers on DRAM Ch1 during a 4K 50/60p clip.
  * 0xDB overlaps 0xC7 (Still CRM codec 3 output), while 0xDD is part of Movie CRM's
- * 0xDC/0xDD output buffer: skip only the one that conflicts with the active format. */
+ * 0xDC/0xDD output buffer: skip only the one that conflicts with the active format.
+ * Not 0xDC: it is given to us as well, but it is half of the memory for the encoder's results (0xC7). Canon's
+ * encoder task then waits for it for ever. See craw_crx_small_results() for how to use it. */
 struct hfr_area { uint32_t id, count, cpu, unk; uint64_t ibus; uint32_t size; };
 enum { HFR_IDLE, HFR_ASKED, HFR_HELD, HFR_LATE };
 static const uint16_t hfr_area_id[] = { 0xD9, 0xDA, 0xDB, 0xDD };
+/* Our frames on DRAM Ch2, see crx_sync.h and raw_hfr_ch2_alloc() */
+void * raw_hfr_ch2[2];
 static struct hfr_area * volatile hfr_area[COUNT(hfr_area_id)];
 static volatile int hfr_state[COUNT(hfr_area_id)];
 
@@ -1405,6 +1422,7 @@ static void raw_hfr_ring_alloc(void)
     char line[160];
     memset(raw_hfr_ring, 0, sizeof(raw_hfr_ring));
     if (!raw_hfr_placed) return;
+    memset(raw_hfr_ch2, 0, sizeof(raw_hfr_ch2));
     for (int i = 0; n < COUNT(raw_hfr_ring) && i < COUNT(hfr_area_id); i++)
     {
         if (OUTPUT_MOVIE_CRM && hfr_area_id[i] == 0xDD)
@@ -1459,6 +1477,7 @@ REQUIRES(settings_sem)
 static void raw_hfr_ring_free(void)
 {
     memset(raw_hfr_ring, 0, sizeof(raw_hfr_ring));
+    memset(raw_hfr_ch2, 0, sizeof(raw_hfr_ch2));
     for (int i = 0; i < COUNT(hfr_area_id); i++)
         if (hfr_state[i] == HFR_HELD)
         {
@@ -1812,8 +1831,7 @@ static void size_menus_update()
 static int output_format_hidden()
 {
     if (crx_supported && RAW_HFR_4K)
-        return output_format != OUTPUT_10BIT_CRX && output_format != OUTPUT_12BIT_CRM &&
-               output_format != OUTPUT_12BIT_MOVIE_CRM;
+        return output_format != OUTPUT_10BIT_CRX && !OUTPUT_CRM;
     if (crx_supported && video_mode_fps > 30 && output_format < OUTPUT_12BIT_CRX)
         return 1;
     return crx_supported && output_format != OUTPUT_14BIT_NATIVE &&
@@ -2080,6 +2098,7 @@ void add_reserved_slots(void * ptr, int dram_ch, int n)
         slots[total_slot_count].ptr = ptr;
         slots[total_slot_count].dram_ch = dram_ch;
         slots[total_slot_count].size = 0;
+        slots[total_slot_count].unused = 0;
         slots[total_slot_count].is_meta = 0;
         slots[total_slot_count].status = SLOT_RESERVED;
         total_slot_count++;
@@ -2105,6 +2124,7 @@ void add_slots(intptr_t ptr, int size, int dram_ch, int max_frame_size)
         slots[total_slot_count].dram_ch = dram_ch;
         slots[total_slot_count].status = SLOT_FREE;
         slots[total_slot_count].size = max_frame_size;
+        slots[total_slot_count].unused = 0;
         slots[total_slot_count].is_meta = 0;
 
         /* fixme: duplicate code (shrink_slot, frame_size_uncompressed etc) */
@@ -2199,6 +2219,37 @@ void full_4k_alloc(struct memSuite * mem_suite)
             full_4k_used[i].block = (void *) block;
             full_4k_used[i].size = ptr - block;
             break;
+        }
+    }
+}
+
+/* Frame buffers for the sensor on DRAM Ch2, from the start of a block that would otherwise hold frame slots */
+REQUIRES(settings_sem)
+static void raw_hfr_ch2_alloc(struct memSuite * mem_suite)
+{
+    int n = 0;
+    while (n < COUNT(raw_hfr_ch2) && raw_hfr_ch2[n]) n++;
+    struct memChunk * chunk = mem_suite ? GetFirstChunkFromSuite(mem_suite) : 0;
+    for (; chunk; chunk = GetNextMemoryChunk(mem_suite, chunk))
+    {
+        uint32_t block = (uint32_t) GetMemoryAddressOfMemoryChunk(chunk);
+        uint32_t end = block + GetSizeOfMemoryChunk(chunk);
+        uint32_t ptr = (block + 0xFFFF) & ~0xFFFF, first = ptr;
+        uint32_t need = (raw_hfr_frame + 0x2000 + 0xFFFF) & ~0xFFFF;
+        uint64_t ibus = exmem_cpu_to_ibus((void *) ptr);
+        int note = 0;       /* the slots skip what is written down here */
+        while (note < COUNT(full_4k_used) && full_4k_used[note].block) note++;
+        if (block == raw_hfr_block || (ibus >> 32) != 2 || note == COUNT(full_4k_used)) continue;
+        while (n < COUNT(raw_hfr_ch2) && ptr + need <= end &&
+               exmem_cpu_to_ibus((void *) (ptr + need - 1)) == ibus + (ptr - first) + need - 1)
+        {
+            raw_hfr_ch2[n++] = UNCACHEABLE(ptr);
+            ptr += need;
+        }
+        if (ptr > first)
+        {
+            full_4k_used[note].block = (void *) block;
+            full_4k_used[note].size = ptr - block;
         }
     }
 }
@@ -2317,7 +2368,7 @@ void free_buffers()
     {
         ASSERT(fullsize_buffers[1] == UNCACHEABLE(raw_info.buffer));
     }
-    fullsize_buffers[1] = fullsize_buffers[2] = fullsize_buffers[3] = 0;
+    fullsize_buffers[1] = fullsize_buffers[2] = fullsize_buffers[3] = fullsize_buffers[4] = 0;
 
     if (shoot_mem_suite && !raw_hfr_placed)
     {
@@ -2415,7 +2466,7 @@ int setup_buffers()
     printf("fullres size %s)\n", format_memory_size(fullres_buf_size));
 
     /* discard old full-size buffers */
-    fullsize_buffers[0] = fullsize_buffers[1] = fullsize_buffers[2] = fullsize_buffers[3] = 0;
+    memset(fullsize_buffers, 0, sizeof(fullsize_buffers));
     crm_mem = 0;
     spare_mem = 0;
     spare_mem_size = 0;
@@ -2427,6 +2478,8 @@ int setup_buffers()
     {
         /* the second one only while recording; [2]/[3] follow in crx_sync_start() */
         fullsize_buffers[0] = raw_hfr_ring[0] ? raw_hfr_ring[0] : UNCACHEABLE(raw_info.buffer);
+        memset(raw_hfr_ch2, 0, sizeof(raw_hfr_ch2));
+        if (raw_hfr_ring[0] && OUTPUT_CRM && !OUTPUT_MOVIE_CRM) raw_hfr_ch2_alloc(shoot_mem_suite);
     }
 
     if (full_4k)
@@ -2688,6 +2741,8 @@ void raw_lv_request_update()
                 raw_hfr_log(raw_hfr_stream == 10 ? "10-bit set" : "12-bit set");
                 if (video_mode_fps <= 30) msleep(500);  /* the image schedule is known to fail close to a card access */
             }
+            /* our copies run on the other CPU core, at any frame rate */
+            if (crx_supported && dma_flags_patch(1)) raw_hfr_log("DMA flags patch failed");
             raw_stream_fps = video_mode_fps;
             raw_video_enable();
             raw_lv_requested = 1;
@@ -2698,6 +2753,7 @@ void raw_lv_request_update()
         if (raw_lv_requested)
         {
             raw_video_disable();
+            dma_flags_patch(0);
             raw_lv_requested = 0;
         }
     }
@@ -3004,6 +3060,8 @@ static void raw_rec_runtime_init()
         return;
     }
 
+    static void * start_stack;      /* above compress_task: starts a frame while another one is copied */
+    task_create_own_stack("crx_start", 0x12, 0x1000, crx_start_task, 0, &start_stack);
     static void * status_stack;
     task_create_own_stack("crx_status", 0x1b, 0x2000, crx_status_task, 0, &status_stack);
     raw_rec_runtime_inited = 1;
@@ -3360,20 +3418,22 @@ void shrink_slot(int slot_index, int new_frame_size)
     if (i < 0)
         return;
 
-    uint32_t old_int = cli();
+    uint32_t old_int = core_lock(&slots_lock);
 
     /* round to 512 multiples for file write speed - see frame_size_padded */
     int new_size = (VIDF_HDR_SIZE + new_frame_size + 4 + 511) & ~511;
-    int dif_size = slots[i].size - new_size;
-    ASSERT(dif_size >= 0);
+    ASSERT(new_size <= slots[i].size);
+    int dif_size = slots[i].size + slots[i].unused - new_size;
 
-    void * old_end = slots[i].ptr + slots[i].size;
+    void * old_end = slots[i].ptr + slots[i].size + slots[i].unused;
     slots[i].size = new_size;
+    slots[i].unused = 0;
     slots[i].payload_size = new_frame_size;
     slot_write32(i, offsetof(mlv_vidf_hdr_t, blockSize), new_size);
 
     /* give the space to the next slots from the same chunk: those already free
      * are shifted, the first reserved one grows until it can hold a full frame */
+    int last = i;
     for (i++; dif_size > 0 && i < total_slot_count; i++)
     {
         if ((slots[i].status != SLOT_FREE && slots[i].status != SLOT_RESERVED) ||
@@ -3383,13 +3443,16 @@ void shrink_slot(int slot_index, int new_frame_size)
             break;
         }
 
-        old_end = slots[i].ptr + slots[i].size;
+        old_end = slots[i].ptr + slots[i].size + slots[i].unused;
         slots[i].ptr  -= dif_size;
-        slots[i].size += dif_size;
+        slots[i].size += dif_size + slots[i].unused;
+        slots[i].unused = 0;
+        last = i;
 
         if (slots[i].size < max_frame_size)
         {
             /* still not big enough */
+            dif_size = 0;
             break;
         }
 
@@ -3404,14 +3467,18 @@ void shrink_slot(int slot_index, int new_frame_size)
         slots[i].payload_size = max_frame_size - VIDF_HDR_SIZE - 4;
     }
 
-    sei(old_int);
+    /* no slot left for the rest: free_slot() gives it back */
+    slots[last].unused = dif_size;
+
+    core_unlock(&slots_lock, old_int);
 }
 
+/* more: the next slot is freed right after this one, and merges both */
 static NO_THREAD_SAFETY_ANALYSIS    /* fixme */
-void free_slot(int slot_index)
+void free_slot(int slot_index, int more)
 {
     /* this is called from both vsync and raw_rec_task */
-    uint32_t old_int = cli();
+    uint32_t old_int = core_lock(&slots_lock);
 
     int i = slot_index;
 
@@ -3423,11 +3490,16 @@ void free_slot(int slot_index)
     {
         slots[i].status = SLOT_FREE;
         valid_slot_count++;
-        sei(old_int);
+        core_unlock(&slots_lock, old_int);
         return;
     }
 
     ASSERT(slots[i].size < max_frame_size);
+    if (more)
+    {
+        core_unlock(&slots_lock, old_int);
+        return;
+    }
 
     /* re-allocate all reserved slots from this chunk to full frames */
     /* the remaining reserved slots will be moved at the end */
@@ -3435,7 +3507,7 @@ void free_slot(int slot_index)
     /* find first slot from this chunk */
     while ((i-1 >= 0) &&
            (slots[i-1].status == SLOT_FREE || slots[i-1].status == SLOT_RESERVED) &&
-           slots_contiguous(i-1, i))
+           slots_adjoin(i-1, i))
     {
         i--;
     }
@@ -3445,7 +3517,7 @@ void free_slot(int slot_index)
     i = slot_index;
     while ((i+1 < total_slot_count) &&
            (slots[i+1].status == SLOT_FREE || slots[i+1].status == SLOT_RESERVED) &&
-           slots_contiguous(i, i+1))
+           slots_adjoin(i, i+1))
     {
         i++;
     }
@@ -3453,11 +3525,12 @@ void free_slot(int slot_index)
 
     //printf("Reallocating slots %d...%d.\n", start, end);
     void * start_ptr = slots[start].ptr;
-    void * end_ptr = slots[end].ptr + slots[end].size;
+    void * end_ptr = slots[end].ptr + slots[end].size + slots[end].unused;
     void * ptr = start_ptr;
     for (i = start; i <= end; i++)
     {
         slots[i].ptr = ptr;
+        slots[i].unused = 0;
         
         if (slots[i].status == SLOT_FREE)
         {
@@ -3481,8 +3554,9 @@ void free_slot(int slot_index)
         }
         ptr += slots[i].size;
     }
+    slots[end].unused = end_ptr - ptr;
 
-    sei(old_int);
+    core_unlock(&slots_lock, old_int);
 }
 
 static REQUIRES(LiveViewTask)
@@ -3502,7 +3576,7 @@ void FAST pre_record_discard_frame()
         {
             if (slots[i].frame_number == pre_record_first_frame)
             {
-                free_slot(i);
+                free_slot(i, 0);
                 frame_count--;
             }
             else if (slots[i].frame_number > pre_record_first_frame)
@@ -3771,7 +3845,7 @@ static void compress_task()
         {
             /* start recording */
 
-            if (OUTPUT_COMPRESSION == 0)
+            if (OUTPUT_COMPRESSION == 0 || OUTPUT_CRX)
             {
                 /* get exclusive access to our edmac channels */
                 edmac_memcpy_res_lock();
@@ -3787,7 +3861,7 @@ static void compress_task()
         {
             /* stop_recording */
 
-            if (OUTPUT_COMPRESSION == 0)
+            if (OUTPUT_COMPRESSION == 0 || OUTPUT_CRX)
             {
                 /* exclusive edmac access no longer needed */
                 edmac_memcpy_res_unlock();
@@ -3801,8 +3875,10 @@ static void compress_task()
 
         if ((msg & ~0xF) == CRX_MSG_FRAME)
         {
+            compress_now = -1;
             crx_sync_process(msg & 0xF);
-            continue;
+            if (compress_now < 0) continue;
+            msg = compress_now;
         }
 
         int slot_index = msg & 0xFFFF;
@@ -3922,6 +3998,17 @@ static void compress_task()
     }
 }
 
+/* the table must not change between the choice and the mark */
+static REQUIRES(LiveViewTask) FAST
+int take_capture_slot()
+{
+    uint32_t old_int = core_lock(&slots_lock);
+    int slot = choose_next_capture_slot();
+    if (slot >= 0) slots[slot].status = SLOT_CAPTURING;
+    core_unlock(&slots_lock, old_int);
+    return slot;
+}
+
 REQUIRES(LiveViewTask) FAST
 void process_frame(int next_fullsize_buffer_pos)
 {
@@ -3957,7 +4044,7 @@ void process_frame(int next_fullsize_buffer_pos)
     pre_record_vsync_step();
     
     /* where to save the next frame? */
-    capture_slot = choose_next_capture_slot(capture_slot);
+    capture_slot = take_capture_slot();
 
     if (capture_slot < 0 && raw_recording_state == RAW_PRE_RECORDING)
     {
@@ -3965,7 +4052,7 @@ void process_frame(int next_fullsize_buffer_pos)
         do
         {
             pre_record_discard_frame();
-            capture_slot = choose_next_capture_slot();
+            capture_slot = take_capture_slot();
             skipped_frames++;
         }
         while (capture_slot < 0);
@@ -3977,7 +4064,6 @@ void process_frame(int next_fullsize_buffer_pos)
         /* okay */
         slots[capture_slot].frame_number = frame_count;
         slots[capture_slot].crm_number = frame_count - 1 + crx_stat.slow;
-        slots[capture_slot].status = SLOT_CAPTURING;
         frame_add_checks(capture_slot);
 
         if (raw_recording_state == RAW_PRE_RECORDING)
@@ -3990,6 +4076,7 @@ void process_frame(int next_fullsize_buffer_pos)
             /* send it for saving, even if it isn't done yet */
             /* (the recording thread will wait until it's done) */
             writing_queue[writing_queue_tail] = capture_slot;
+            core_barrier();
             INC_MOD(writing_queue_tail, COUNT(writing_queue));
         }
     }
@@ -4018,7 +4105,8 @@ void process_frame(int next_fullsize_buffer_pos)
     /* let's delegate it to another task */
     if (!compress_mq) { DBG_REASON("compress_mq missing"); buffer_full = 1; return; }
     if (OUTPUT_CRX) edmac_active = 1;       /* cleared by compress_task */
-    msg_queue_post(compress_mq, capture_slot | (next_fullsize_buffer_pos << 16));
+    if (crx_direct_on) compress_now = capture_slot | (next_fullsize_buffer_pos << 16);      /* more frames may be in the queue */
+    else msg_queue_post(compress_mq, capture_slot | (next_fullsize_buffer_pos << 16));
     dbg_frames_queued++;
 
     /* advance to next frame */
@@ -4554,6 +4642,17 @@ int write_frames(FILE **pf, void *ptr, int dram_ch, int group_size, int num_fram
 
 extern thunk ErrCardForLVApp_handler;
 
+/* where the recording loop spends its time, for the clip log */
+static GUARDED_BY(RawRecTask) struct { int wait, sound, write, rest, since, most_queued, free_at_end; } rec_loop;
+
+static REQUIRES(RawRecTask)
+void rec_loop_lap(int * sum)
+{
+    int now = get_ms_clock();
+    *sum += now - rec_loop.since;
+    rec_loop.since = now;
+}
+
 /* note: called from raw_video_rec_task */
 /* vsync does not run at this time, so we can take its role momentarily */
 static REQUIRES(LiveViewTask)
@@ -4692,6 +4791,7 @@ void raw_video_rec_task(uint32_t card_index)
         /* disable Canon's powersaving (30 min in LiveView) */
         powersave_prohibit();
         r8_keep_awake(1);
+        r8_pause_overlays(OUTPUT_CRX && RAW_HFR_4K);
         /* wait for two frames to be sure everything is refreshed */
         wait_lv_frames(2);
 
@@ -4809,6 +4909,12 @@ void raw_video_rec_task(uint32_t card_index)
     }
 
 
+    if (card_index == 0)
+    {
+        memset(&rec_loop, 0, sizeof(rec_loop));
+        rec_loop.since = get_ms_clock();
+    }
+
     /* main recording loop */
     while (RAW_IS_RECORDING && lv)
     {
@@ -4833,6 +4939,7 @@ void raw_video_rec_task(uint32_t card_index)
             {
                 last_write_timestamp = get_ms_clock();
             }
+            rec_loop_lap(&rec_loop.sound);
         }
         
         if (use_h264_proxy())
@@ -4878,6 +4985,7 @@ void raw_video_rec_task(uint32_t card_index)
             if (card_spanning)
                 give_semaphore(write_queue_sem);
             msleep(10);
+            if (card_index == 0) rec_loop_lap(&rec_loop.wait);
             continue;
         }
 
@@ -4891,6 +4999,7 @@ void raw_video_rec_task(uint32_t card_index)
             if (card_spanning)
                 give_semaphore(write_queue_sem);
             msleep(20);
+            if (card_index == 0) rec_loop_lap(&rec_loop.wait);
             continue;
         }
 
@@ -4898,6 +5007,7 @@ void raw_video_rec_task(uint32_t card_index)
         int last_grouped = w_head;
         
         int group_size = 0;
+        int group_ends = 0;     /* no later frame can be added */
         for (int i = w_head; i != w_tail; INC_MOD(i, COUNT(writing_queue)))
         {
             int slot_index = writing_queue[i];
@@ -4930,6 +5040,7 @@ void raw_video_rec_task(uint32_t card_index)
             if (group_size && group_size + slots[slot_index].size > MAX_WRITE_SIZE)
             {
                 /* larger writes need two DMA calls */
+                group_ends = 1;
                 break;
             }
 
@@ -4942,6 +5053,7 @@ void raw_video_rec_task(uint32_t card_index)
             }
             else
             {
+                group_ends = 1;
                 break;
             }
             
@@ -4952,6 +5064,15 @@ void raw_video_rec_task(uint32_t card_index)
         int num_frames = MOD(last_grouped - w_head + 1, COUNT(writing_queue));
         int free_slots = count_free_slots();
         
+        /* The card needs about the same time for a write of 0.5 MB as for one of 3 MB. So while there is room, wait for
+         * more frames, unless the next one is not next to these in memory. */
+        if (OUTPUT_CRX && !card_spanning && !group_ends && group_size < CRX_MIN_WRITE && free_slots > valid_slot_count / 3)
+        {
+            msleep(10);
+            if (card_index == 0) rec_loop_lap(&rec_loop.wait);
+            continue;
+        }
+
         /* if we are about to overflow, save a smaller number of frames, so they can be freed quicker */
         if (measured_write_speeds[card_index])
         {
@@ -5017,6 +5138,14 @@ void raw_video_rec_task(uint32_t card_index)
         if (!last_write_timestamp) last_write_timestamp = t0;
         idle_time[card_index] += t0 - last_write_timestamp;
 
+        if (card_index == 0)
+        {
+            int queued = MOD(w_tail - w_head, COUNT(writing_queue)), minute = write_log_minute(&write_log, t0);
+            rec_loop.most_queued = MAX(rec_loop.most_queued, queued);
+            write_log.minute[minute].queued = MAX(write_log.minute[minute].queued, queued);
+            rec_loop_lap(&rec_loop.rest);
+        }
+
         /* save a group of frames and measure execution time */
         if (!write_slots(&f, w_head, after_last_grouped, group_size, num_frames - meta_slots, card_index))
         {
@@ -5025,6 +5154,7 @@ void raw_video_rec_task(uint32_t card_index)
         
         last_write_timestamp = get_ms_clock();
         writing_time[card_index] += last_write_timestamp - t0;
+        if (card_index == 0) rec_loop_lap(&rec_loop.write);
 
         /* for detecting early stops */
         last_block_size = MOD(after_last_grouped - w_head, COUNT(writing_queue));
@@ -5079,8 +5209,13 @@ void raw_video_rec_task(uint32_t card_index)
                 last_processed_frame++;
             }
 
-            free_slot(slot_index);
+            /* With a thousand slots one merge takes 1 ms. compress_task can't work meanwhile. */
+            int next = MOD(i + 1, COUNT(writing_queue));
+            int more = next != after_last_grouped && writing_queue[next] == slot_index + 1 &&
+                       slots[slot_index + 1].size < max_frame_size && slots_adjoin(slot_index, slot_index + 1);
+            free_slot(slot_index, more);
         }
+        if (card_index == 0) rec_loop_lap(&rec_loop.rest);
 
         /* error handling */
         if (0)
@@ -5111,6 +5246,14 @@ abort_and_check_early_stop:
             }
             break;
         }
+    }
+
+    if (card_index == 0)
+    {
+        rec_loop.free_at_end = 0;
+        for (int i = 0; i < total_slot_count; i++)
+            if (slots[i].status == SLOT_FREE || slots[i].status == SLOT_RESERVED)
+                rec_loop.free_at_end += (slots[i].size + slots[i].unused) >> 10;
     }
 
     if (!lv) DBG_REASON("LiveView went off");
@@ -5290,7 +5433,7 @@ abort_and_check_early_stop:
 
             for (int i = flush_head; ; INC_MOD(i, COUNT(writing_queue)))
             {
-                if (writing_queue[i] >= 0) free_slot(writing_queue[i]);
+                if (writing_queue[i] >= 0) free_slot(writing_queue[i], 0);
                 if (i == writing_queue_head) break;
             }
             flush_size = flush_frames = 0;
@@ -5355,6 +5498,10 @@ cleanup:
             if (dbg_writes && raw_movie_filename && raw_movie_filename[0])
             {
                 clip_log_write(al, write_log_text(al, sizeof(al)));
+                clip_log_write(al, snprintf(al, sizeof(al),
+                    "recording loop, ms: writing frames %d, sound %d, waiting for frames %d, rest %d; most frames queued %d; free memory at the end %d MB\n",
+                    rec_loop.write, rec_loop.sound, rec_loop.wait, rec_loop.rest, rec_loop.most_queued, rec_loop.free_at_end >> 10));
+                clip_log_write(al, write_log_minutes_text(al, sizeof(al)));
                 if (crx_supported)
                 {
                     static char now[128];
@@ -5394,6 +5541,7 @@ cleanup:
         /* re-enable powersaving  */
         powersave_permit();
         r8_keep_awake(0);
+        r8_pause_overlays(0);
 
         if (use_h264_proxy() && RECORDING_H264 &&
             get_current_dialog_handler() != &ErrCardForLVApp_handler)
@@ -5643,7 +5791,7 @@ static struct menu_entry raw_format_menu[] =
     {
         .name       = "Data format",
         .priv       = &output_format,
-        .max        = OUTPUT_12BIT_MOVIE_CRM,
+        .max        = OUTPUT_10BIT_CRM,
         .select     = output_format_select,
         .update     = output_format_update,
         .choices    = CHOICES(
@@ -5658,6 +5806,7 @@ static struct menu_entry raw_format_menu[] =
                         "10-bit CRX lossless",
                         "12-bit CRM (lossy)",
                         "12-bit Movie CRM (CBR)",
+                        "10-bit CRM (lossy)",
                       ),
         .help       = "Choose the output format (bit depth, compression) for the raw stream:",
         .help2      = "14-bit: native uncompressed format used in Canon firmware.\n"
@@ -5671,6 +5820,7 @@ static struct menu_entry raw_format_menu[] =
                       "4 LSB trimmed by the sensor DMA, then lossless CR3.\n"
                       "Lossy CR3 in a .CRM file (Cinema RAW Light), 12-bit sensor data.\n"
                       "The same with a fixed bitrate, from Canon's movie encoder.\n"
+                      "Lossy CR3 in a .CRM file, 10-bit sensor data: faster, for 60p.\n"
     },
     {
         .name       = "CRM bitrate",
@@ -6284,6 +6434,7 @@ static unsigned int raw_rec_init()
     }
 
     crx_supported = is_camera("R8", "1.5.0");       /* ROM addresses in craw_crx.c and r8_card.c */
+    core_lock_on = crx_supported && core_lock_works(&slots_lock.taken);
     struct menu_entry *sc = raw_menu_entry_by_priv(raw_memory_menu, &speed_class);
     if (sc) sc->shidden = !crx_supported;
     sc = raw_menu_entry_by_priv(raw_debug_menu, &crx_status_lcd);
@@ -6291,7 +6442,7 @@ static unsigned int raw_rec_init()
     if (crm_bitrate_idx < 0 || crm_bitrate_idx >= COUNT(crm_bitrates)) crm_bitrate_idx = 3;
     audio_supported = is_camera("R8", "1.5.0");     /* ROM addresses in r8_audio.c */
     output_format_max =
-        crx_supported ? OUTPUT_12BIT_MOVIE_CRM :
+        crx_supported ? OUTPUT_10BIT_CRM :
         version == 5  ? OUTPUT_AUTO_BIT_LOSSLESS :  // so far, only Digic 5 has working lossless JPEG
                         OUTPUT_10BIT_UNCOMPRESSED;
 
@@ -6335,6 +6486,7 @@ static unsigned int raw_rec_deinit()
     craw_crx_stop();
     r8_audio_end();
     f4k_unpatch();
+    dma_flags_patch(0);
     if (raw_hfr_stream && settings_sem)
     {
         take_semaphore(settings_sem, 0);

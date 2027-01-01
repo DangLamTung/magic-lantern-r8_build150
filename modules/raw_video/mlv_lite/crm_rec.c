@@ -3,6 +3,7 @@
 #include "crm_rec.h"
 #include <string.h>
 #include "crm/crm_writer.h"
+#include "r8_audio_swap.h"
 
 #ifndef CRM_HOST_TEST
 /* data synchronization barrier; modules are built for ARMv5, which has no dsb instruction */
@@ -15,7 +16,7 @@ _Static_assert(CRM_FRAME_CRX == CRM_CRX_AT && CRM_CMP1_SIZE == CRM_CFG_BYTES, "c
 #define MAX_FRAMES      100000                  /* per file: 66 minutes at 25p */
 #define MAX_SOUNDS      12000
 #define MAX_GROUP       2100                    /* frames added by one write: mlv_lite's slots */
-#define SOUND_CHUNK     (188 * SECTOR)          /* half a second */
+#define SOUND_CHUNK     (4 * 188 * SECTOR)      /* 2 s: a write in between costs the card about 0.1 s, however small */
 #define SOUND_SAMPLES   (SOUND_CHUNK / 4)
 
 struct expo_change { int number; struct crm_expo e; };
@@ -238,7 +239,7 @@ const char *crm_rec_init(void *mem, const struct crm_rec_info *info)
 
 int crm_rec_set_cmp1(const volatile uint32_t *cmp1, int size)
 {
-    if (size < CRM_CMP1_SIZE || size > CRM_CMP1_MAX || (size & 3)) return 0;
+    if (size < CRM_CMP1_MIN || size > CRM_CMP1_MAX || (size & 3)) return 0;
     uint32_t words[CRM_CMP1_MAX / 4];
     for (int i = 0; i < size / 4; i++) words[i] = cmp1[i];
     memcpy(cmp1_copy, words, (size_t)size);
@@ -538,11 +539,7 @@ void *crm_rec_sound_chunk(int *bytes, int which)
 
     int n = MIN(snd.in_left, SOUND_SAMPLES - snd.fill);
     uint32_t *out = (uint32_t *) sound_buf + snd.fill;
-    for (int i = 0; i < n; i++)
-    {
-        uint32_t v = snd.in[i];
-        out[i] = (v & 0x00FF00FF) << 8 | (v >> 8 & 0x00FF00FF);
-    }
+    aud_swap_samples(out, snd.in, n * 4);
     snd.in += n;
     snd.in_left -= n;
     snd.fill += n;
