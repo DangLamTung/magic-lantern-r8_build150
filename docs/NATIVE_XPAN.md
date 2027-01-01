@@ -60,7 +60,7 @@ Canon's cropping slot (section 4).
 </tr>
 </table>
 
-*65:24 JPEGs from the R8, 6000×2208 in the camera, taken on 2026-12-31 and only scaled down to 2000 pixels for this page. The colours are film looks from the [Film Shelf](FILM_SIMULATION.md), applied by the camera; the name under each photo is the one the camera wrote into the file.*
+*65:24 JPEGs from the R8, 6000×2208 in the camera, taken on 2026-12-31 on a trip to **Ninh Thuận, Vietnam**, and only scaled down to 2000 pixels for this page. The colours are film looks from the [Film Shelf](FILM_SIMULATION.md), applied by the camera; the name under each photo is the one the camera wrote into the file.*
 
 Two more from the same trip in the stock 16:9 (6000×3368), for comparison:
 

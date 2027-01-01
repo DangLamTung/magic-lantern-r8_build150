@@ -79,7 +79,7 @@ Screenshots (QEMU emulator, 720×480):
 |---|---|
 | ![Colour Creator](img/colour_creator.png) | ![White Balance](img/white_balance.png) |
 
-**Four views, two looks each**, camera JPEGs of 2026-12-31, only scaled down. These are the pairs that differ most; the film names come from the files. White balance belongs to each look, and the framing moves a little.
+**Four views, two looks each**, camera JPEGs of 2026-12-31 from a trip to **Ninh Thuận, Vietnam**, only scaled down. These are the pairs that differ most; the film names come from the files. White balance belongs to each look, and the framing moves a little.
 
 ![Four views with two film looks each](img/film_r8_pairs.jpg)
 

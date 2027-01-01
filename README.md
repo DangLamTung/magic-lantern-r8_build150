@@ -149,7 +149,7 @@ The R8's stock aspect menu has only 3:2 / 4:3 / 16:9 / 1:1. **`xpan_mmu` makes o
 </tr>
 </table>
 
-*65:24 JPEGs from the R8, 6000×2208 in the camera, taken on 2026-12-31 and only scaled down to 2000 pixels for this page. The colours are film looks from the [Film Shelf](#film-simulation), applied by the camera; the name under each photo is the one the camera wrote into the file.*
+*65:24 JPEGs from the R8, 6000×2208 in the camera, taken on 2026-12-31 on a trip to **Ninh Thuận, Vietnam**, and only scaled down to 2000 pixels for this page. The colours are film looks from the [Film Shelf](#film-simulation), applied by the camera; the name under each photo is the one the camera wrote into the file.*
 
 - `LiveView Native`: `OFF` / `Main rows` (LCD 1/6, EVF 11/16, 21/26) / `Alt rows` (4/14/24).
 - Taller ratios (4:3, 1:1) need Canon's own cropping slot (`Film ▸ Aspect Ratio ▸ Canon cropping slot`), because only ratios wider than 16:9 fit the stock window.
@@ -179,7 +179,7 @@ Film looks are applied by **Canon's own DSP** through **User Def 1** (`PROP_PC_F
 
 *Straight from the R8: the same scene on Portra 400, Gold 200, Classic Neg and Velvia 100. Camera JPEGs, only made smaller; 1/160, f/2.8, EF40mm, Auto ISO. The camera writes the film's name into each file.*
 
-**Four views, two looks each**, camera JPEGs of 2026-12-31, only scaled down. These are the pairs that differ most; the film names come from the files. White balance belongs to each look, and the framing moves a little.
+**Four views, two looks each**, camera JPEGs of 2026-12-31 from a trip to **Ninh Thuận, Vietnam**, only scaled down. These are the pairs that differ most; the film names come from the files. White balance belongs to each look, and the framing moves a little.
 
 ![Four views with two film looks each](docs/img/film_r8_pairs.jpg)
 
