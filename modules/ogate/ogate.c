@@ -36,6 +36,7 @@ CONFIG_INT("ogate.inh", og_inh, 0);
  *   3 = 2.39:1 CinemaScope (3840x1608)
  *   4 = 2.70:1 XPan Video (3840x1424) */
 CONFIG_INT("ogate.video_ar", og_video_ar, 0);
+CONFIG_INT("ogate.playback", og_playback, 1);
 /* NOT a config: the patches only live in the remapped RAM page, so it is gone
  * after a reboot and must never be loaded as "already applied". */
 int og_applied;
@@ -180,6 +181,8 @@ char og_rs0_str[300];      /* HEAP RS0 line, survives a crash in every dump head
 char og_rs0_hud[112];      /* short RS0 summary for the LCD HUD                         */
 static unsigned int ogate_repatch_cbr(unsigned int ctx) {
   (void)ctx;
+
+  ogate_playback_sync();
 
   /* ~4 s after boot: run the .RUN-file hooks that used to run in MODULE_INIT.
    */
@@ -402,6 +405,7 @@ static unsigned int ogate_keypress_cbr(unsigned int ctx) {
 
 static unsigned int ogate_init(void) {
   ogate_menu_register();
+  ogate_playback_sync();
 
   /* Run boot .RUN hooks ONLY in OGATE_DIAG builds, never in production init. */
 #ifdef OGATE_DIAG
@@ -431,6 +435,7 @@ static unsigned int ogate_deinit(void) {
       og_slot_pending || og_apply_pending || og_defer_revert) {
     ogate_revert_impl(1);
   }
+  ogate_playback_remove();
   if (og_dev_copy) { free(og_dev_copy); og_dev_copy = NULL; }
   if (og_md_copy) { free(og_md_copy); og_md_copy = NULL; }
   if (og_devpath_copy) { free(og_devpath_copy); og_devpath_copy = NULL; }
@@ -464,6 +469,7 @@ MODULE_CONFIG(og_lvl)
 MODULE_CONFIG(og_rec)
 MODULE_CONFIG(og_inh)
 MODULE_CONFIG(og_video_ar)
+MODULE_CONFIG(og_playback)
 MODULE_CONFIG(og_aspect)
 MODULE_CONFIG(og_lvfull)
 MODULE_CONFIG(og_slot_mode)

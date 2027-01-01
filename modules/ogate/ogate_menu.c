@@ -2,7 +2,7 @@
 #include "ogate_internal.h"
 
 static MENU_UPDATE_FUNC(ogate_status_upd) {
-  int n = (og_pbidx_applied ? 1 : 0) + (og_enccls_applied ? 1 : 0) +
+  int n = (og_enccls_applied ? 1 : 0) +
           (og_imgh_applied ? 1 : 0) + (og_tbl_applied ? 1 : 0) +
           (og_scaler_applied ? 1 : 0) + (og_encsz_applied ? 1 : 0);
   if (og_apply_pending)
@@ -12,7 +12,7 @@ static MENU_UPDATE_FUNC(ogate_status_upd) {
   else if (og_encsz_applied && (og_scaler_applied || og_postdev_applied))
     MENU_SET_VALUE("ON (%dx%d%s)", 3840, og_th, og_lvl_applied ? " L6.1" : "");
   else if (n > 0)
-    MENU_SET_VALUE("PARTIAL (%d/6)", n);
+    MENU_SET_VALUE("PARTIAL (%d/5)", n);
   else
     MENU_SET_VALUE("OFF");
 }
@@ -234,6 +234,15 @@ static struct menu_entry ogate_top_menu[] = {
                     .select = ogate_revert,
                     .help = "Undo all Open Gate patches cleanly without "
                             "rebooting.",
+                },
+                {
+                    .name = "Play Open Gate clips",
+                    .priv = &og_playback,
+                    .min = 0,
+                    .max = 1,
+                    .choices = CHOICES("Only with a preset", "Always"),
+                    .help = "Canon's player shows 3840x2560 clips, also after "
+                            "a restart.",
                 },
                 {
                     .name = "Options",

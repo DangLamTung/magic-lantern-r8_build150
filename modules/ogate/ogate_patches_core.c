@@ -53,10 +53,8 @@ void ogate_sizeindex_apply(void *priv, int delta) {
 
   (void)priv;
   (void)delta;
-  if (og_pbidx_applied) {
-    NotifyBox(2500, "OG: size index already patched");
+  if (og_pbidx_applied)
     return;
-  }
   ogate_mode_line();
 
   if (h != OG_PB_SIZEIDX_OLD || ck != OG_PB_COMPATI_OK_OLD ||
@@ -104,7 +102,6 @@ void ogate_sizeindex_apply(void *priv, int delta) {
   ogate_log(b);
   if (rc == E_PATCH_OK) {
     og_pbidx_applied = 1;
-    NotifyBox(4000, "OG pbidx: 3840 x any -> UHD");
   } else {
     NotifyBox(3500, "OG pbidx failed rc=0x%x", (unsigned)rc);
   }
@@ -155,6 +152,38 @@ void ogate_pbmem_apply(void) {
   ogate_log(b);
   if (rc == E_PATCH_OK)
     og_pbmem_applied = 1;
+}
+
+void ogate_playback_remove(void) {
+  if (og_pbidx_applied) {
+    ogate_unpatch((uintptr_t)OG_PB_SIZEIDX_ADDR);
+    ogate_unpatch((uintptr_t)OG_PB_COMPATI_OK_ADDR);
+    ogate_unpatch((uintptr_t)OG_PB_SZIDX2_ADDR);
+    og_pbidx_applied = 0;
+    ogate_log("playback: size check back to stock\n");
+  }
+  if (og_pbmem_applied) {
+    ogate_unpatch((uintptr_t)OG_PB_IMGBASE_LO_ADDR);
+    ogate_unpatch((uintptr_t)OG_PB_IMGBASE_HI_ADDR);
+    og_pbmem_applied = 0;
+    ogate_log("playback: picture memory back to stock\n");
+  }
+}
+
+/* Canon's player needs these patches for a 3840x2560 clip even when no preset is
+ * on, else such a clip fails its size check after every start of the camera. One
+ * try per setting, so that a refused patch is not repeated every second. */
+void ogate_playback_sync(void) {
+  static int done = -1;
+  if (done == og_playback || !ogate_safe_point())
+    return;
+  done = og_playback;
+  if (og_playback) {
+    ogate_sizeindex_apply(0, 0);
+    ogate_pbmem_apply();
+  } else if (!og_encsz_applied) {
+    ogate_playback_remove();
+  }
 }
 
 /* ---- M5: encoder size classifier (round 130) -------------------------

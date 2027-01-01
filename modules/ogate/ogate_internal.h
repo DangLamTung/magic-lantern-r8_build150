@@ -107,6 +107,7 @@ extern int og_orcadisp_applied;
 extern int og_orcap_applied;
 extern int og_pbidx_applied;
 extern int og_pbmem_applied;
+extern int og_playback;
 extern uint8_t * og_post_copy;
 extern const uint32_t og_post_slots[OG_POST_SLOTS_N];
 extern const uint32_t og_post_stock[OG_POST_SLOTS_N];
@@ -237,6 +238,8 @@ void ogate_senwin_apply(void *priv, int delta);
 #endif
 void ogate_sizeindex_apply(void *priv, int delta);
 void ogate_pbmem_apply(void);
+void ogate_playback_sync(void);
+void ogate_playback_remove(void);
 void ogate_slot0_apply(void *priv, int delta);
 void ogate_table_apply(void *priv, int delta);
 #ifdef OGATE_DIAG

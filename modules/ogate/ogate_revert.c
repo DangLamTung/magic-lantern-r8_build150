@@ -514,7 +514,8 @@ static void ogate_finish_deferred_revert(void) {
 }
 
 int ogate_anything_applied(void) {
-  return og_applied || og_tbl_applied || og_pbidx_applied || og_pbmem_applied ||
+  return og_applied || og_tbl_applied ||
+         (!og_playback && (og_pbidx_applied || og_pbmem_applied)) ||
          og_enccls_applied || og_imgh_applied || og_senwin_applied ||
          og_lvl_applied || og_scaler_applied || og_encsz_applied ||
          og_live_applied || og_enclive_applied || og_orcap_applied ||
@@ -572,25 +573,8 @@ void ogate_revert_impl(int force_ram) {
     return;
   }
 
-  if (og_pbidx_applied) {
-    ogate_unpatch((uintptr_t)OG_PB_SIZEIDX_ADDR);
-    ogate_unpatch((uintptr_t)OG_PB_COMPATI_OK_ADDR);
-    ogate_unpatch((uintptr_t)OG_PB_SZIDX2_ADDR);
-    og_pbidx_applied = 0;
-    snprintf(b, sizeof(b), "revert pbidx now=0x%08X\n",
-             (unsigned)*(volatile uint32_t *)(uintptr_t)OG_PB_SIZEIDX_ADDR);
-    ogate_log(b);
-    ok++;
-  }
-
-  if (og_pbmem_applied) {
-    ogate_unpatch((uintptr_t)OG_PB_IMGBASE_LO_ADDR);
-    ogate_unpatch((uintptr_t)OG_PB_IMGBASE_HI_ADDR);
-    og_pbmem_applied = 0;
-    snprintf(b, sizeof(b), "revert pbmem now=0x%08X 0x%08X\n",
-             (unsigned)*(volatile uint32_t *)(uintptr_t)OG_PB_IMGBASE_LO_ADDR,
-             (unsigned)*(volatile uint32_t *)(uintptr_t)OG_PB_IMGBASE_HI_ADDR);
-    ogate_log(b);
+  if (!og_playback && (og_pbidx_applied || og_pbmem_applied)) {
+    ogate_playback_remove();
     ok++;
   }
 

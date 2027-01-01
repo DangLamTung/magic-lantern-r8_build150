@@ -9,6 +9,8 @@ Records the full 3:2 sensor area at 3840x2560
 
 Menu ``Movie > Open Gate``. Select the Canon movie mode first, then the preset.
 Presets are refused while recording. A reboot restores Canon's settings.
+``Play Open Gate clips`` (``Always`` by default) lets Canon's player show these clips
+after a restart too, without a preset.
 
 Known issues: 10-bit clips show 64-row stripes (see ``ogqpmax``), and
 autofocus is slower than stock and hunts. Do not use together with
