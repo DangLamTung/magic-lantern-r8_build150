@@ -188,7 +188,8 @@ buffer. The buffer has room for the 4120 rows of the LiveView zoom, which was no
 RAW video switches itself off when the frame rate is changed. At 50/60p, Movie CRM and Open Gate RAW use the stream on Ch1 too: Movie CRM takes
 the area 0xDB instead of 0xDD, and Open Gate needs one of its 50p presets.
 
-At 24/25/30p, Movie CRM and Open Gate RAW keep Canon's buffer on Ch2. Neither was tried on the R8 where the other formats crashed with Canon's buffer.
+At 24/25/30p, Movie CRM, Open Gate RAW and `4016x2256 full width` keep Canon's buffer on Ch2. On the R8 where the other formats crashed with it,
+Open Gate RAW and `4016x2256 full width` crash at 25p too (`SensorDriverCommon.c:862`, `SensorDriverState.c:2858`). Movie CRM was not tried there at 25p.
 
 ## 3. What has been recorded
 
