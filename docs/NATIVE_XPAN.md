@@ -28,7 +28,7 @@ Canon's cropping slot (section 4).
 | Preset | Ratio | Still JPEG | Hardware-verified |
 |---|---|---|---|
 | `OFF (16:9 Stock)` | 16:9 | 6000×3368 | ✅ (stock after OFF) |
-| **`65:24 XPan`** | **2.71:1** | **6000×2208** | ✅ `IMG_7315..7318` |
+| **`65:24 XPan`** | **2.71:1** | **6000×2208** | ✅ `IMG_7315..7318`, photos of 2026-12-31 |
 | `2.39:1 Scope` | 2.39:1 | 6000×2512 | ✅ |
 | `2.35:1 Cinema` | 2.35:1 | 6000×2560 | ✅ |
 | `2.00:1 Univisium` | 2.00:1 | 6000×3008 | preset (same mechanism) |
@@ -38,6 +38,21 @@ Canon's cropping slot (section 4).
 `y0 = 316 + (3368 − h)/2`; `h` is a multiple of 16 (JPEG MCU); `M1/S1/S2 = round16(stock * h /
 3368)`. The hardware check `IMG_7315..7318` produced 6000×2208 / 2512 / 2560 and stock
 6000×3368 after OFF, directly from Canon's encoder.
+
+### Photos
+
+<table>
+<tr>
+<td width="50%" align="center"><img src="img/xpan_sea_headland.jpg" alt="A headland and ships, 65:24 photo"><br><sub>A headland and ships (<code>IMG_8194</code>)</sub></td>
+<td width="50%" align="center"><img src="img/xpan_sea_boat_glitter.jpg" alt="A fishing boat in the glitter, 65:24 photo"><br><sub>A fishing boat in the glitter (<code>IMG_8213</code>)</sub></td>
+</tr>
+<tr>
+<td width="50%" align="center"><img src="img/xpan_sea_turquoise.jpg" alt="A boat off the rocks, 65:24 photo"><br><sub>A boat off the rocks (<code>IMG_8192</code>)</sub></td>
+<td width="50%" align="center"><img src="img/xpan_sea_coast.jpg" alt="The coast from above, 65:24 photo"><br><sub>The coast from above (<code>IMG_8205</code>)</sub></td>
+</tr>
+</table>
+
+*65:24 JPEGs from the R8, 6000×2208 in the camera, taken on 2026-12-31 and only scaled down to 2000 pixels for this page.*
 
 ## 3. Native LiveView (`xpan.lv`)
 

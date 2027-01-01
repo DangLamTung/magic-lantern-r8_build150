@@ -89,7 +89,7 @@ encoded 3 frames and stopped.
   `ML/LOGS/OGATE.LOG`.
 - With RAW video: turn Open Gate on first, then RAW video; RAW video off before any change of Open Gate. At 50/60p use
   *OG 50p RAW-only TEST*: the sensor is read at 6192x4120, and Canon's own picture stays at 2160 rows.
-  [U] Not tried on the camera yet, see [RAW_CRAW_CRX.md](RAW_CRAW_CRX.md).
+  [V] Both record, but long clips at 50p are not reliable yet, see [RAW_CRAW_CRX.md](RAW_CRAW_CRX.md#movie-crm).
 - If the video mode is changed in LiveView (Q menu) while Open Gate is on, press Canon MENU once before
   REC, so that the patches can be taken out.
 

@@ -123,12 +123,25 @@ The R8's stock aspect menu has only 3:2 / 4:3 / 16:9 / 1:1. **`xpan_mmu` makes o
 | Preset (`Film ▸ Aspect Ratio ▸ Native Aspect (MMU)`) | Ratio | Still JPEG | Verified on R8 |
 |---|---|---|---|
 | `OFF (16:9 Stock)` | 16:9 | 6000×3368 | ✅ stock after OFF |
-| **`65:24 XPan`** | **2.71:1** | **6000×2208** | ✅ `IMG_7315..7318` |
+| **`65:24 XPan`** | **2.71:1** | **6000×2208** | ✅ `IMG_7315..7318`, photos of 2026-12-31 |
 | `2.39:1 Scope` | 2.39:1 | 6000×2512 | ✅ |
 | `2.35:1 Cinema` | 2.35:1 | 6000×2560 | ✅ |
 | `2.00:1 Univisium` | 2.00:1 | 6000×3008 | preset |
 | `1.85:1 Flat` | 1.85:1 | 6000×3248 | preset |
 | `3:1 Pano (6x17)` | 3:1 | 6000×2000 | preset |
+
+<table>
+<tr>
+<td width="50%" align="center"><img src="docs/img/xpan_sea_headland.jpg" alt="A headland and ships, 65:24 photo"><br><sub>A headland and ships (<code>IMG_8194</code>)</sub></td>
+<td width="50%" align="center"><img src="docs/img/xpan_sea_boat_glitter.jpg" alt="A fishing boat in the glitter, 65:24 photo"><br><sub>A fishing boat in the glitter (<code>IMG_8213</code>)</sub></td>
+</tr>
+<tr>
+<td width="50%" align="center"><img src="docs/img/xpan_sea_turquoise.jpg" alt="A boat off the rocks, 65:24 photo"><br><sub>A boat off the rocks (<code>IMG_8192</code>)</sub></td>
+<td width="50%" align="center"><img src="docs/img/xpan_sea_coast.jpg" alt="The coast from above, 65:24 photo"><br><sub>The coast from above (<code>IMG_8205</code>)</sub></td>
+</tr>
+</table>
+
+*65:24 JPEGs from the R8, 6000×2208 in the camera, taken on 2026-12-31 and only scaled down to 2000 pixels for this page.*
 
 - `LiveView Native`: `OFF` / `Main rows` (LCD 1/6, EVF 11/16, 21/26) / `Alt rows` (4/14/24).
 - Taller ratios (4:3, 1:1) need Canon's own cropping slot (`Film ▸ Aspect Ratio ▸ Canon cropping slot`), because only ratios wider than 16:9 fit the stock window.

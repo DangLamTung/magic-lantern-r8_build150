@@ -64,7 +64,7 @@ In 4K the camera crops the readout to 6024×3388 and shrinks it in hardware, sti
 
 ### `6016x4000 Open Gate`
 
-Recorded on the camera with Movie CRM at 50p (`M31-1805`: 73.4 s at 210 Mbps, but about half the frames came too late). Order at 24-30p: Canon 4K 24/25/30p, *RAW video* off, *Movie > Open Gate > Enable Open Gate (24-30p)*,
+Recorded on the camera with Movie CRM at 25p and 50p; results are in [section 3](#movie-crm). Order at 24-30p: Canon 4K 24/25/30p, *RAW video* off, *Movie > Open Gate > Enable Open Gate (24-30p)*,
 then *RAW video* on. To leave Open Gate, turn RAW video off first: the readout must not change under the RAW stream.
 
 - Canon's RAW stream takes its size from the same table that `ogate` patches (`0xE1F64724`), so it writes 6192×4120.
@@ -85,12 +85,12 @@ The camera has four readouts for RAW, chosen by the Canon movie mode and by *Sta
 | **1:1** | 6192×3496 | square, no binning | 4K or FHD crop, *Standby low res* OFF |
 | 1:1, 3:2 | 6192×4120 | square, no binning | LiveView zoom 5× or 10×, or Open Gate 24-30p |
 
-50/60p is refused: Canon's `SensorDriverState` asserts when RAW is on at 50p.
-RAW video switches itself off when the camera is changed to 50/60p.
+50/60p is an experiment. It works only with 12- or 10-bit CRX, CRM or Movie CRM and not with `4016x2256 full width`;
+other formats are refused, because Canon's `SensorDriverState` asserts.
 
 ## 3. What has been recorded
 
-All on an EOS R8 at 25p. "Lost" means missing in the file. The test card (64 GB, UHS-II) writes 42 to 50 MiB/s.
+All on an EOS R8, at 25p unless the table says 50p. "Lost" means missing in the file. The test card (64 GB, UHS-II) writes 42 to 50 MiB/s.
 
 ### CRM
 
@@ -130,10 +130,32 @@ One frame of `M24-1750.CRM` (6016×3400, 3.1 MB), brightened by 3 stops, denoise
 | **6016×3400** | 287 Mbps | `M30-2247`, `2249`, `2251` (one clip, three files) | **7,551 / 5 min** | 1.38 to 1.51 MB | 0.57 | 0 |
 
 - 26 frames of this clip were decoded, none damaged. The encoder needs 7 ms per frame, 11 at most.
-- It needs 36.3 MB/s; the test card was busy 280 of 287 s with it. At 50p, 6016×3400 was recorded with 344 Mbps
-  (`M31-1901`, 61.3 s, 2 of 3,043 frames late) and 6016×4000 with 210 Mbps (`M31-1805`). The other bitrates and sizes, and 24/30p, have not been tried.
+- It needs 36.3 MB/s; the test card was busy 280 of 287 s with it. 24, 30 and 60p have not been tried.
 - In the darkest parts of a night scene fine grain is smoothed away, and next to clipped lamps there are pixels below
   black. The two encoders have not been compared on one scene yet.
+
+**Open Gate and 50p, camera tests of 2026-12-31 and 2027-01-01.** "Repeated" is a frame that came too late; the file shows
+the one before it again.
+
+| Size | Rate | Bitrate | Clip | Frames / length | Per frame | Repeated | How it ended |
+|---|---|---|---|---|---|---|---|
+| 6016×4000 | 25p | 250 Mbps | `M31-2218` | 1,765 / 70.6 s | 1.30 MB | 0 | REC |
+| 6016×3400 | 50p | 287 Mbps | `M31-1948` | 3,045 / 60.9 s | 0.75 MB | 0 | REC |
+| 6016×3400 | 50p | 344 Mbps | `M31-1901` | 3,043 / 60.9 s | 0.89 MB | 2 | REC |
+| 6016×4000 | 50p | 210 Mbps | `M31-1805` | 73.4 s | | about half the frames | REC |
+| 6016×4000 | 50p | 250 Mbps | `M31-2202` | 4,766 / 95.3 s | 0.66 MB | 5 | REC |
+| 6016×4000 | 50p | 250 Mbps | `M01-0021` | 3,982 / 79.6 s | 0.67 MB | 98 | REC |
+| 6016×4000 | 50p | 250 Mbps | `M31-2330`, `2333` (one clip) | 9,200 / 184 s | 0.67 MB | 40 | memory full, card had 52 GB free |
+| 6016×4000 | 50p | 250 Mbps | `M01-0126`, `0129` (one clip) | about 224 s | | | **not saved properly**, second file has no header |
+| 6016×4000 | 50p | 172 Mbps | `M01-0142` | 6,597 / 132 s | | | **writing stopped**, no header |
+
+- **6016×3400 at 50p is fine for about a minute.** Longer clips have not been tried.
+- **6016×4000 at 50p is not reliable.** One clip of 95 s was nearly clean, the others had more late frames or broke off. The encoder needs 17 ms on average of the 20 ms per
+  frame, and up to 36. In `M31-2330` the late frames are all in the first 57 s. Why the last two clips were not
+  saved is not known; `M01-0142` stopped with almost nothing waiting in memory and before any change of file. At the setting 172 Mbps it really wrote about 222 Mbps.
+- RAW with the 24-30p Open Gate preset recorded here (`M31-2218`), but #62 reports a crash with it at 25p on another R8.
+- Open Gate autofocus is weak at 50p and sometimes stops. The cause is not proven. Focus by hand for these clips.
+- `M31-2330` and the clips of 2027-01-01 come from a test build with #67, and the last two clips also with #68.
 
 ### CRX
 
