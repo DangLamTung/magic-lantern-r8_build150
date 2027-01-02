@@ -166,7 +166,8 @@ Canon's MP4 of the same minute). Whether RAW gets brighter with Canon Log off ha
   clip log give the number.
 - **Slow shutter**: at 1/13 s the sensor delivers 12.5 frames per second. Each frame is then shown for as long as it lasted.
 - **Files after the first one**: sound is written as it comes, but frames wait in memory. The sound that is ahead at
-  the end of a file is copied into the next one.
+  the end of a file is copied into the next one, up to about 42 s through the header memory and a 5 MiB area in DRAM
+  Ch3, so the new file keeps the card's video mode; with more, the old file stays open and the new one is a normal file.
 - **Refused**: a squeezed readout, frame rates other than 23.976, 24, 25 and 29.97, card spanning, pre-record, rec trigger.
 - **Metadata**: size, rate, date, shutter, aperture, focal length and lens are the clip's. Camera model, colour matrices and
   white balance are those of the R6 template. ISO, shutter and aperture are stored for every frame; the file header has those of its

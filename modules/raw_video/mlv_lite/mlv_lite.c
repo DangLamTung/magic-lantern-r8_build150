@@ -379,6 +379,8 @@ volatile                 int slot_crx_bytes[COUNT(slots)];   /* .CRM: size of th
 GUARDED_BY(settings_sem) void * spare_mem = 0;               /* largest piece of normal memory without frame slots */
 GUARDED_BY(settings_sem) int spare_mem_size = 0;
 GUARDED_BY(settings_sem) void * crm_mem = 0;                 /* .CRM: tables and header, CRM_REC_MEM bytes */
+GUARDED_BY(settings_sem) uint64_t dram3_carry_ibus = 0;      /* .CRM: DRAM Ch3 area for carried sound */
+GUARDED_BY(settings_sem) int dram3_carry_size = 0;
 volatile                 int crm_clip = 0;                   /* this clip is a .CRM file */
 GUARDED_BY(LiveViewTask) int capture_slot = -1;              /* in what slot are we capturing now (index) */
 volatile                 int force_new_buffer = 0;           /* if some other task decides it's better to search for a new buffer */
@@ -2242,6 +2244,8 @@ int add_mem_suite(struct memSuite * mem_suite, int chunk_index, int max_frame_si
 REQUIRES(settings_sem)
 void add_dram3_slots(int max_frame_size)
 {
+    dram3_carry_ibus = 0;
+    dram3_carry_size = 0;
     if (!dram3_mem)
     {
         return;
@@ -2251,7 +2255,19 @@ void add_dram3_slots(int max_frame_size)
     for (int k = 0; k < dram3_mem->count; k++)
     {
         uint64_t ibus = dram3_mem->range[k].ibus;
-        add_slots((intptr_t)(uint32_t)ibus, dram3_mem->range[k].size, (int)(ibus >> 32), max_frame_size);
+        uint32_t size = dram3_mem->range[k].size;
+        if (k == 0 && OUTPUT_CRM && size > 64 * 1024 * 1024)
+        {
+            /* Keep CRM_CARRY_EXTRA at the end for sound carried to the next file, so that
+             * the new file can still be made in the card's video mode. */
+            uint32_t base = (uint32_t) ibus;
+            uint32_t end = base + size;
+            uint32_t start = (end - CRM_CARRY_EXTRA) & ~4095u;
+            dram3_carry_ibus = (ibus & ~0xFFFFFFFFull) | start;
+            dram3_carry_size = end - start;
+            size = start - base;
+        }
+        add_slots((intptr_t)(uint32_t)ibus, size, (int)(ibus >> 32), max_frame_size);
     }
     printf("%d slots from DRAM Ch3.\n", valid_slot_count - before);
 }
@@ -2273,6 +2289,8 @@ void alloc_dram3()
         printf("DRAM Ch3: no CPU access, not used.\n");
         exmem_dram3_free();
         dram3_mem = 0;
+        dram3_carry_ibus = 0;
+        dram3_carry_size = 0;
     }
     if (dram3_mem)
     {
@@ -2320,6 +2338,8 @@ void free_buffers()
     {
         exmem_dram3_free();
         dram3_mem = 0;
+        dram3_carry_ibus = 0;
+        dram3_carry_size = 0;
     }
     raw_hfr_ring_free();
 }
@@ -4863,7 +4883,9 @@ void raw_video_rec_task(uint32_t card_index)
         {
             if (card_spanning)
                 give_semaphore(write_queue_sem);
+            int t0 = get_ms_clock();
             msleep(10);
+            if (card_index == 0) write_log_add_wait(&write_log, t0, get_ms_clock());
             continue;
         }
 
@@ -4876,7 +4898,9 @@ void raw_video_rec_task(uint32_t card_index)
         {
             if (card_spanning)
                 give_semaphore(write_queue_sem);
+            int t0 = get_ms_clock();
             msleep(20);
+            if (card_index == 0) write_log_add_wait(&write_log, t0, get_ms_clock());
             continue;
         }
 
@@ -5109,6 +5133,7 @@ abort_and_check_early_stop:
     if (card_index == 0 && OUTPUT_CRX)
         NotifyBox(4000, "Saving clip... DO NOT power off");
     if (card_index == 0) rec_step(REC_STEP_END);
+    if (card_index == 0) stop_log();
     if (card_index == 0)
     {
         audio_finish(&f);
@@ -5336,11 +5361,12 @@ cleanup:
             if (n > (int)sizeof(pm) - 1) n = (int)sizeof(pm) - 1;   /* snprintf may truncate */
             log_append("ML/LOGS/RAWREC.LOG", pm, n);        /* one line per clip */
             if (raw_movie_filename && raw_movie_filename[0]) clip_log_write(pm, n);
-            static char al[1024];
+            static char al[3072];
             rec_step(REC_STEP_LOG);
             if (dbg_writes && raw_movie_filename && raw_movie_filename[0])
             {
                 clip_log_write(al, write_log_text(al, sizeof(al)));
+                clip_log_write(al, write_log_detail(al, sizeof(al)));
                 if (crx_supported)
                 {
                     static char now[128];
