@@ -194,6 +194,7 @@ static unsigned int ogate_repatch_cbr(unsigned int ctx) {
     ogate_boot_hooks_pending = 0;
 #endif
   }
+  ogate_afblack_sync();
   if (og_armed_valid && is_movie_mode() &&
       (video_mode_crop != 0 || video_mode_resolution != 0 ||
        video_mode_fps > (og_allow_hfr ? 60 : 30) ||
