@@ -6,6 +6,7 @@ MODULE_OBJS = $(BUILD_DIR)/mlv_lite.o \
               $(BUILD_DIR)/craw_crx.o \
               $(BUILD_DIR)/movie_crm.o \
               $(BUILD_DIR)/f4k.o \
+              $(BUILD_DIR)/dma_flags.o \
               $(BUILD_DIR)/crm_rec.o \
               $(BUILD_DIR)/r8_audio.o \
               $(BUILD_DIR)/r8_card.o \

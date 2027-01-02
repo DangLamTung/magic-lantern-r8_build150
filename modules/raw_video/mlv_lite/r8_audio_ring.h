@@ -17,6 +17,7 @@
 
 #include <stdint.h>
 #include <string.h>
+#include "r8_audio_swap.h"
 
 #define AUD_RATE            48000
 #define AUD_CHANNELS        2
@@ -166,7 +167,7 @@ static int aud_intact(const struct aud_ring *r, const struct aud_chunk *c, uint3
 
 static int aud_abs(int x) { return x < 0 ? -x : x; }
 
-/* p is aligned and probably uncached: one read per stereo sample */
+/* p is aligned */
 static void aud_look(struct aud_ring *r, const uint8_t *p, uint32_t size)
 {
     const uint32_t *w = (const uint32_t *) p;
@@ -193,19 +194,6 @@ static void aud_look(struct aud_ring *r, const uint8_t *p, uint32_t size)
     r->peak[1] = peak_r;
     r->rough_le += le_sum;
     r->rough_be += be_sum;
-}
-
-/* Canon's samples are big-endian (measured on the first two clips with sound), MLV and
- * the rest of this module use little-endian. */
-static void aud_copy_samples(uint8_t *out, const uint8_t *in, uint32_t size)
-{
-    uint32_t *o = (uint32_t *) out;
-    const uint32_t *w = (const uint32_t *) in;
-    for (uint32_t i = 0; i < size / AUD_FRAME; i++)
-    {
-        uint32_t v = w[i];
-        o[i] = (v & 0x00FF00FF) << 8 | (v >> 8 & 0x00FF00FF);
-    }
 }
 
 /* Copy from the oldest chunk into the block, as much as fits. */
@@ -240,7 +228,9 @@ static void aud_copy(struct aud_ring *r, uint8_t *out,
             }
             else
             {
-                aud_copy_samples(out + done, map(c.addr[i] + skip), n);
+                /* Canon's samples are big-endian (measured on the first two clips with sound), MLV
+                 * and the rest of this module use little-endian */
+                aud_swap_samples(out + done, map(c.addr[i] + skip), n);
                 real += n;
             }
             done += n;

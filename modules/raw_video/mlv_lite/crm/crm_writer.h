@@ -26,6 +26,7 @@
 #define CRM_CMT3_MODEL_AT       2438u       /* template offset, little-endian u32 */
 
 #define CRM_CFG_BYTES           64u         /* CRX configuration (codec 13 main header) */
+#define CRM_CFG_MIN_BYTES       52u         /* codec 13 with a 10-bit source: no extension at the end */
 #define CRM_CFG_MAX_BYTES       128u        /* codec 16 movie CRM may append a 32-byte RC/FPS block */
 #define CRM_CMP1_AT             25595u      /* CMP1 box start in crm_head.dat */
 #define CRM_CMP1_DATA_AT        25603u      /* CMP1 payload start (CRMK_CFG) */
@@ -100,6 +101,7 @@ struct crm_shot
     uint32_t focal;                 /* mm */
     uint32_t lens_type;             /* Canon's lens id (makernote LensType) */
     const char *lens;               /* lens name */
+    uint32_t wb_r, wb_b, kelvin;    /* white balance: gains (green is 1024) and temperature; 0 = unknown */
 };
 
 /* What the header describes besides the frame tables. */
@@ -107,7 +109,7 @@ struct crm_movie
 {
     uint32_t width, height;
     const uint8_t *cfg;             /* cfg_bytes (or CRM_CFG_BYTES when 0) */
-    uint32_t cfg_bytes;             /* 0 = CRM_CFG_BYTES (64), or 64..CRM_CFG_MAX_BYTES (4-byte aligned) */
+    uint32_t cfg_bytes;             /* 0 = CRM_CFG_BYTES (64), or CRM_CFG_MIN_BYTES..CRM_CFG_MAX_BYTES (4-byte aligned) */
     struct crm_rate rate;
     uint32_t qt_time;               /* seconds since 1904-01-01, 0 = unknown */
     uint32_t iso;                   /* 0 = unknown: the template's value stays */
@@ -214,11 +216,32 @@ static uint32_t crm_set_text(uint8_t *out, uint32_t o, const char *type, uint32_
     return add;
 }
 
+#define CRM_COLORDATA_AS_SHOT   0x55u   /* ColorData version 33: R, G, G, B gains and the temperature */
+
+/* White balance into a Canon makernote TIFF: the as-shot gains, and the temperature that belongs to
+ * the template's white balance mode, Kelvin */
+static void crm_white_balance(uint8_t *t, uint32_t len, const struct crm_shot *s)
+{
+    uint8_t *p;
+    if (!s->wb_r || !s->wb_b || !s->kelvin) return;
+    if ((p = crm_tiff_tag(t, len, 0x4001, 3, CRM_COLORDATA_AS_SHOT + 5u)) && p[0] == 33u && !p[1])
+    {
+        p += 2u * CRM_COLORDATA_AS_SHOT;
+        crm_le16(p, s->wb_r);
+        crm_le16(p + 2, 1024);
+        crm_le16(p + 4, 1024);
+        crm_le16(p + 6, s->wb_b);
+        crm_le16(p + 8, s->kelvin);
+    }
+    if ((p = crm_tiff_tag(t, len, 0x00A0, 3, 10))) crm_le16(p + 2 * 9, s->kelvin);      /* ProcessingInfo */
+}
+
 /* Exposure and lens into a Canon makernote TIFF (t, len bytes), in place; a lens name longer
  * than the field is cut. Canon codes exposure in 1/32 EV (ShotInfo), ML in 1/8 EV: x 4. */
 static void crm_shot_makernote(uint8_t *t, uint32_t len, const struct crm_shot *s)
 {
     uint8_t *p;
+    crm_white_balance(t, len, s);
     if (s->lens && (p = crm_tiff_tag(t, len, 0x0095, 2, 1))) crm_tiff_text(p, crm_tiff_count(t, 0x0095), s->lens);
     if ((p = crm_tiff_tag(t, len, 0x0001, 3, 28)))      /* CameraSettings */
     {
@@ -347,7 +370,7 @@ static __attribute__((noinline)) uint32_t crm_header(uint8_t *out, uint32_t cap,
 {
     if (!t || !t->frames || !mv || !mv->cfg || !mv->rate.scale || cap > CRM_REGION) return 0;
     const uint32_t cfg_bytes = mv->cfg_bytes ? mv->cfg_bytes : CRM_CFG_BYTES;
-    if (cfg_bytes < CRM_CFG_BYTES || cfg_bytes > CRM_CFG_MAX_BYTES || (cfg_bytes & 3u)) return 0;
+    if (cfg_bytes < CRM_CFG_MIN_BYTES || cfg_bytes > CRM_CFG_MAX_BYTES || (cfg_bytes & 3u)) return 0;
     const uint32_t n = t->frames;
     uint64_t samples = 0;
     uint32_t cnt[3] = { n, t->sounds, 0 }, prev = 0;
@@ -443,16 +466,16 @@ static __attribute__((noinline)) uint32_t crm_header(uint8_t *out, uint32_t cap,
         }
     }
 
-    /* Expand CMP1 (and its 8 enclosing boxes) when movie CRM supplies a longer main header.
+    /* Resize CMP1 (and its 8 enclosing boxes): movie CRM has a longer main header, 10-bit a shorter one.
      * All 8 offsets sit strictly before crm_ins[0] (25812) and CRM_SOUN_AT (25828), so they
      * have not shifted yet. */
-    if (cfg_bytes > CRM_CFG_BYTES)
+    if (cfg_bytes != CRM_CFG_BYTES)
     {
         static const uint32_t cmp1_ancestors[8] = {
             CRM_MOOV_AT, 25244u, 25344u, 25417u, 25481u, 25489u, 25505u, CRM_CMP1_AT
         };
-        const uint32_t delta = cfg_bytes - CRM_CFG_BYTES;
-        if (CRM_REGION - 16u - o < delta + 1024u || memcmp(out + CRM_CMP1_AT + 4u, "CMP1", 4))
+        const int32_t delta = (int32_t) cfg_bytes - (int32_t) CRM_CFG_BYTES;
+        if ((int32_t) (CRM_REGION - 16u - o) < delta + 1024 || memcmp(out + CRM_CMP1_AT + 4u, "CMP1", 4))
             return 0;
         memmove(out + CRM_CMP1_END_AT + delta, out + CRM_CMP1_END_AT, o - CRM_CMP1_END_AT);
         memcpy(out + CRM_CMP1_DATA_AT, mv->cfg, cfg_bytes);

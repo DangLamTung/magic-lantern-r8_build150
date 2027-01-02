@@ -23,6 +23,7 @@
 #include "r8_audio.h"
 #include "r8_card.h"
 #include "crx_size.h"
+#include "core_lock.h"
 #include "crx_status.h"
 #include "crx_pace.h"
 #include "../../r8_common/r8_mem.h"
@@ -37,6 +38,7 @@
 #define RAW_MOVIE_FILENAME_SIZE 100
 #define VIDF_HDR_SIZE  64
 #define MAX_WRITE_SIZE (0xFFFE * 512)
+#define CRX_MIN_WRITE  (16 * 1024 * 1024)
 #define CRX_MSG_FRAME  0x40000000  /* compress_task msg | full-size buffer idx */
 
 #define OUTPUT_14BIT_NATIVE 0
@@ -50,9 +52,10 @@
 #define OUTPUT_10BIT_CRX 8
 #define OUTPUT_12BIT_CRM 9
 #define OUTPUT_12BIT_MOVIE_CRM 10
+#define OUTPUT_10BIT_CRM 11
 #define OUTPUT_COMPRESSION (output_format > 2 && output_format < 6)
 #define OUTPUT_CRX         (output_format >= 6)
-#define OUTPUT_CRM         (output_format == OUTPUT_12BIT_CRM || output_format == OUTPUT_12BIT_MOVIE_CRM)
+#define OUTPUT_CRM         (output_format >= OUTPUT_12BIT_CRM)
 #define OUTPUT_MOVIE_CRM   (output_format == OUTPUT_12BIT_MOVIE_CRM)
 #define OUTPUT_VARSIZE     (output_format > 2)
 #define BPP                bpp_container[output_format]
@@ -77,6 +80,7 @@ struct frame_slot
     void* ptr;
     int dram_ch;
     int size;
+    int unused;             /* free bytes after this slot that no other slot could take */
     int payload_size;
     int frame_number;
     int crm_number;         /* place in the .CRM file, from 0: also counts periods without a frame */
@@ -98,7 +102,8 @@ struct mlv_r8_crx_stat
     int too_big;
     int late;
     int slow;               /* periods without a frame, see crx_pace.h */
-    int copy_ms_max, copy_ms_sum;
+    int copy_us_max;
+    uint32_t copy_us_sum;
     int total_ms_max;
     int64_t size_sum;
     int copy_failed[2];
@@ -114,9 +119,11 @@ extern int output_format, crm_bitrate_idx, crm_quality, mlv_audio, pre_record, r
 extern const int bpp_container[], crm_bitrates[];
 extern int res_x, res_y, max_res_x, max_res_y;
 extern volatile int raw_recording_state;
-extern void * fullsize_buffers[4];
-extern void * raw_hfr_ring[3];
+extern void * fullsize_buffers[5];
+extern void * raw_hfr_ring[4];
+extern void * raw_hfr_ch2[2];      /* frame buffers on DRAM Ch2 */
 extern int raw_hfr_placed;
+extern int crx_needs_fifth_buffer();
 extern void * full_4k_buffer[F4K_MAX_BUFFERS];
 extern int full_4k_buffers, full_4k_largest;
 extern volatile struct frame_slot slots[MLV_MAX_SLOTS];
@@ -201,23 +208,30 @@ void mlv_r8_tail_repair(void);
 extern struct mlv_r8_crx_stat crx_stat;
 extern struct crx_status crx_status;
 extern struct write_log write_log;
+int write_log_minutes_text(char * buf, int size);
 extern volatile int crx_done;
 void crx_step(int step);
+extern struct core_lock slots_lock, crx_sync_lock;
 void rec_step(int step);
 int crx_compress_frame(int slot_index, uint64_t src, int timeout_ms);
 void crx_source_release(int i);
 void crx_frame_done_cbr(void * arg);
 void crx_sync_stop(void);
 void crx_sync_process(int fullsize_index);
+void crx_start_task(void * unused);
+extern int crx_direct_on;
 void crx_sync_check(void);
 void crx_process_slot(int slot_index, int fullsize_index);
 void r8_keep_awake(int on);
+void r8_pause_overlays(int on);
 void crx_status_task(void * unused);
 int crx_refuse(const char * reason);
 int crx_clip_start(void);
 void crx_clip_stop(void);
 
 /* mlv_r8_crm.c */
+extern volatile uint32_t canon_wb_mode, canon_wb_kelvin;
+struct crm_wb crm_live_wb(void);
 const char * crm_clip_init(void);
 void crm_close_file(FILE **pf);
 int crm_next_file(FILE **pf);

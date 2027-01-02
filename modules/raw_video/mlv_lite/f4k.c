@@ -4,6 +4,7 @@
 #include "../../r8_common/r8_mem.h"
 #include "../../r8_common/r8_strbuf.h"
 #include "f4k_sync.h"
+#include "core_lock.h"
 
 #include <dryos.h>
 #include <string.h>
@@ -38,6 +39,11 @@ extern WEAK_FUNC(ret_0) int mmu_reserve_pages_for_patches(const struct patch *pa
 #define DMA_LINE        0x48u           /* bytes per line */
 #define DMA_LINES       0x4Cu           /* lines - 1 */
 
+/* Canon's RAW stream of the whole sensor (Mem1WritePath), only for the preview here. 0xE0366F4E looks at SAVE
+ * for each frame and keeps the DMA off while it is 0; memory and settings stay. */
+#define STREAM_STARTED  0x16078u
+#define STREAM_SAVE     0x160A0u
+
 static uint32_t config(uint32_t offset) { return RD32(RAWPRO_CONFIG + offset); }
 
 int f4k_ready(void)
@@ -49,7 +55,7 @@ int f4k_ready(void)
 
 int f4k_right_mode(void)
 {
-    return video_mode_uhd && !video_mode_crop && video_mode_fps <= 30 && !video_mode_standby_low_res && lv_dispsize == 1;
+    return video_mode_uhd && !video_mode_crop && video_mode_fps <= 60 && !video_mode_standby_low_res && lv_dispsize == 1;
 }
 
 /* ---- patches ------------------------------------------------------------- */
@@ -67,7 +73,7 @@ static struct patch patches[] = {
     { .addr = (uint8_t *) 0xE0CA4044, .size = 8, .is_instruction = 1 },
     /* BoomerSelector.c:358 asserts when channel 3 changes its source: beq -> b */
     { .addr = (uint8_t *) 0xE0840548, .old_value = 0xD00742A0, .new_value = 0xE00742A0, .size = 4, .is_instruction = 1 },
-    /* record of stock 4K: second output off -> after the shrink, and its DMA setting */
+    /* record of stock 4K, the same one for 24 to 60p: second output off -> after the shrink, and its DMA setting */
     { .addr = (uint8_t *) 0xE2243C90, .old_value = 4, .new_value = 2, .size = 4 },
     { .addr = (uint8_t *) 0xE2243CB8, .old_value = 0, .new_value = 2, .size = 4 },
     /* use that word of the record without the RAW movie flag: beq -> b */
@@ -141,7 +147,7 @@ int f4k_patched(void) { return patched; }
 const char *f4k_why(void)
 {
     return !patched            ? patch_note :
-           !f4k_right_mode()   ? "needs Canon 4K 24/25/30p, no crop, Standby low res OFF" :
+           !f4k_right_mode()   ? "needs Canon 4K up to 60p, no crop, Standby low res OFF" :
            !f4k_ready()        ? "Canon menu: movie size FHD, then back to 4K" :
            start_note          ? start_note : "ok";
 }
@@ -149,6 +155,7 @@ const char *f4k_why(void)
 /* ---- frames --------------------------------------------------------------- */
 
 static struct f4k_sync frame;
+static struct core_lock frame_lock;          /* the hook may run on the other core */
 static uint8_t *buffer_cpu[F4K_MAX_BUFFERS];
 static uint64_t buffer_ibus[F4K_MAX_BUFFERS];
 static uint32_t buffer_us[F4K_MAX_BUFFERS];         /* when its frame was prepared */
@@ -185,7 +192,11 @@ static void job_address_hook(void *job, uint32_t *out)
     if (out[0] | out[1]) { give = 0; canon_address++; }
     else if (!f4k_ready()) { give = 0; not_ready++; }
 
+    void (*frame_ready)(int) = frame_ready_cbr;
+    uint32_t old_int = core_lock(&frame_lock);
     int buffer = f4k_sync_next(&frame, give);
+    int done = frame_ready ? f4k_sync_take(&frame) : -1;
+    core_unlock(&frame_lock, old_int);
     gyro_raw_event(frame.frames);
     if (buffer >= 0)
     {
@@ -194,9 +205,21 @@ static void job_address_hook(void *job, uint32_t *out)
         out[1] = (uint32_t)(buffer_ibus[buffer] >> 32);
     }
 
-    void (*frame_ready)(int) = frame_ready_cbr;
-    int done = frame_ready ? f4k_sync_take(&frame) : -1;
     if (done >= 0) frame_ready(done);
+}
+
+static int stream_paused, was_paused;       /* now, during the last clip */
+
+/* At 50p the stream takes 1.6 GB/s. Together with the encoder that leaves too little for the sensor ("BUFFER FULL"). */
+static void pause_stream(int pause)
+{
+    volatile uint32_t *save = (volatile uint32_t *) STREAM_SAVE;
+    if (pause == stream_paused) return;
+    if (pause && (RD32(STREAM_STARTED) != 1 || *save != 1)) return;
+    if (pause || (lv && RD32(STREAM_STARTED) == 1)) *save = !pause;
+    stream_paused = pause;
+    r8_dmb();
+    msleep(150);        /* frames that are on their way */
 }
 
 uint8_t *f4k_buffer(int buffer) { return buffer_cpu[buffer]; }
@@ -204,10 +227,13 @@ uint32_t f4k_number(int buffer) { return frame.number[buffer]; }
 uint32_t f4k_time_us(int buffer) { return buffer_us[buffer]; }
 uint32_t f4k_frames(void) { return frame.frames; }
 
-void f4k_release(int buffer)
+int f4k_release(int buffer)
 {
-    __asm__ __volatile__ ("mcr p15, 0, %0, c7, c10, 5" :: "r" (0) : "memory");
+    uint32_t old_int = core_lock(&frame_lock);
     frame.state[buffer] = F4K_FREE;
+    int next = frame_ready_cbr ? f4k_sync_take(&frame) : -1;
+    core_unlock(&frame_lock, old_int);
+    return next;
 }
 
 static int fail(const char *why)
@@ -223,6 +249,7 @@ int f4k_usable(const void *memory)
     uint8_t *cpu = (uint8_t *) UNCACHEABLE(memory);
     uint64_t ibus = cpu_to_ibus(cpu);
     return !((uint32_t) memory & 63) && ibus && cpu_to_ibus(cpu + F4K_FRAME - 1) == ibus + F4K_FRAME - 1 &&
+           IBUS_DRAM_CH(ibus) != 3 &&                                 /* the encoder can't read that one */
            memiarb_allowed(DMA_CH3_PID, IBUS_DRAM_CH(ibus)) != 0;     /* as exmem_ibus_alloc() */
 }
 
@@ -245,7 +272,7 @@ int f4k_start(void * const *memory, int n)
         frame.mark[i] = (volatile uint32_t *)(cpu + F4K_FRAME - 4);
     }
     frame.n = n;
-    r8_dmb();
+    pause_stream(1);
     giving = 1;
     r8_dmb();
     active = 1;
@@ -278,13 +305,15 @@ void f4k_stop(void)
     frame_ready_cbr = 0;
     giving = 0;
     r8_dmb();
-    if (!active) return;
+    if (!active) { pause_stream(0); return; }
 
     /* jobs that were already prepared still write (up to 3 frames ~125 ms) */
     for (int ms = 0; ms < 600 && f4k_sync_pending(&frame); ms += 20) msleep(20);
     msleep(150);
     active = 0;
     r8_dmb();
+    was_paused = stream_paused;
+    pause_stream(0);
 }
 
 int f4k_report(char *buf, int size)
@@ -292,11 +321,13 @@ int f4k_report(char *buf, int size)
     if (!buf || size <= 1) return 0;
     if (!f4k_right_mode())
         return r8_safe_snprintf(buf, size, "4K full width: %s\n", f4k_why());
+    int on_ch1 = 0;
+    for (int i = 0; i < frame.n; i++) on_ch1 += IBUS_DRAM_CH(buffer_ibus[i]) == 1;
     return r8_safe_snprintf(buf, size,
-        "4K full width: %s; %d buffers, LiveView frames %d, complete %d, not written %d, no free buffer %d, "
+        "4K full width: %s; %d buffers (%d on DRAM Ch1), sensor stream %s, LiveView frames %d, complete %d, not written %d, no free buffer %d, "
         "complete after %d frames; other mode %d, Canon's address %d, core %d\n"
         "RawPro outputs %d %d, channel 3: %d bytes x %d\n",
-        f4k_why(), frame.n, frame.frames, frame.complete, frame.missed, frame.no_buffer,
+        f4k_why(), frame.n, on_ch1, was_paused ? "paused" : "running", frame.frames, frame.complete, frame.missed, frame.no_buffer,
         frame.slowest, not_ready, canon_address, hook_core & 3,
         config(FIRST_OUTPUT), config(SECOND_OUTPUT), RD32(DMA_CH3 + DMA_LINE), RD32(DMA_CH3 + DMA_LINES) + 1);
 }

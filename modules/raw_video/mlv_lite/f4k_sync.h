@@ -12,8 +12,7 @@
  *        -> WORK  one at a time, the oldest first
  *        -> FREE
  *
- * The two users may run on different cores, so there is no lock: Canon's task does every step but
- * the last one, WORK -> FREE, which is ours.
+ * The two users may run on different cores: f4k.c calls these under a lock.
  *
  * No camera calls in here, see tools/host_tests/test_f4k_sync.c.
  */

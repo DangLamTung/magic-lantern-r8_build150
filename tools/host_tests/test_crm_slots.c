@@ -26,6 +26,7 @@ struct sim_slot
     int dram_ch;
     int size;
     int payload_size;
+    int unused;
     int status;
 };
 
@@ -34,10 +35,10 @@ static int total_slot_count;
 static int valid_slot_count;
 static int sim_max_frame_size;
 
-static int slots_contiguous(int a, int b)
+static int slots_adjoin(int a, int b)
 {
     return slots[a].dram_ch == slots[b].dram_ch &&
-           slots[b].ptr == slots[a].ptr + (uintptr_t)slots[a].size;
+           slots[b].ptr == slots[a].ptr + (uintptr_t)(slots[a].size + slots[a].unused);
 }
 
 static void add_reserved_slots(uintptr_t ptr, int dram_ch, int n)
@@ -99,13 +100,15 @@ static void shrink_slot(int slot_index, int new_frame_size)
 {
     int i = slot_index;
     int new_size = (VIDF_HDR_SIZE + new_frame_size + 4 + 511) & ~511;
-    int dif_size = slots[i].size - new_size;
-    assert(dif_size >= 0);
+    assert(new_size <= slots[i].size);
+    int dif_size = slots[i].size + slots[i].unused - new_size;
 
-    uintptr_t old_end = slots[i].ptr + (uintptr_t)slots[i].size;
+    uintptr_t old_end = slots[i].ptr + (uintptr_t)(slots[i].size + slots[i].unused);
     slots[i].size = new_size;
+    slots[i].unused = 0;
     slots[i].payload_size = new_frame_size;
 
+    int last = i;
     for (i++; dif_size > 0 && i < total_slot_count; i++)
     {
         if ((slots[i].status != SLOT_FREE && slots[i].status != SLOT_RESERVED) ||
@@ -115,12 +118,15 @@ static void shrink_slot(int slot_index, int new_frame_size)
             break;
         }
 
-        old_end = slots[i].ptr + (uintptr_t)slots[i].size;
+        old_end = slots[i].ptr + (uintptr_t)(slots[i].size + slots[i].unused);
         slots[i].ptr -= (uintptr_t)dif_size;
-        slots[i].size += dif_size;
+        slots[i].size += dif_size + slots[i].unused;
+        slots[i].unused = 0;
+        last = i;
 
         if (slots[i].size < sim_max_frame_size)
         {
+            dif_size = 0;
             break;
         }
 
@@ -134,9 +140,10 @@ static void shrink_slot(int slot_index, int new_frame_size)
         slots[i].size = sim_max_frame_size;
         slots[i].payload_size = sim_max_frame_size - VIDF_HDR_SIZE - 4;
     }
+    slots[last].unused = dif_size;
 }
 
-static void free_slot(int slot_index)
+static void free_slot(int slot_index, int more)
 {
     int i = slot_index;
     slots[i].status = SLOT_RESERVED;
@@ -148,10 +155,13 @@ static void free_slot(int slot_index)
         valid_slot_count++;
         return;
     }
+    assert(slots[i].size < sim_max_frame_size);
+    if (more)
+        return;
 
     while ((i - 1 >= 0) &&
            (slots[i - 1].status == SLOT_FREE || slots[i - 1].status == SLOT_RESERVED) &&
-           slots_contiguous(i - 1, i))
+           slots_adjoin(i - 1, i))
     {
         i--;
     }
@@ -160,18 +170,19 @@ static void free_slot(int slot_index)
     i = slot_index;
     while ((i + 1 < total_slot_count) &&
            (slots[i + 1].status == SLOT_FREE || slots[i + 1].status == SLOT_RESERVED) &&
-           slots_contiguous(i, i + 1))
+           slots_adjoin(i, i + 1))
     {
         i++;
     }
     int end = i;
 
     uintptr_t start_ptr = slots[start].ptr;
-    uintptr_t end_ptr = slots[end].ptr + (uintptr_t)slots[end].size;
+    uintptr_t end_ptr = slots[end].ptr + (uintptr_t)(slots[end].size + slots[end].unused);
     uintptr_t ptr = start_ptr;
     for (i = start; i <= end; i++)
     {
         slots[i].ptr = ptr;
+        slots[i].unused = 0;
         if (slots[i].status == SLOT_FREE)
         {
             valid_slot_count--;
@@ -190,6 +201,7 @@ static void free_slot(int slot_index)
         }
         ptr += (uintptr_t)slots[i].size;
     }
+    slots[end].unused = (int)(end_ptr - ptr);
 }
 
 static int find_free_slot(void)
@@ -228,6 +240,59 @@ static void setup_r8_dram3(int max_frame_size, int *out_alloc_mb)
         addr += (uintptr_t)rbytes + 0x100000u; /* non-contiguous gap */
     }
     *out_alloc_mb = alloc_bytes / (1024 * 1024);
+}
+
+static int64_t slot_bytes(void)
+{
+    int64_t sum = 0;
+    for (int i = 0; i < total_slot_count; i++)
+        sum += slots[i].size + slots[i].unused;
+    return sum;
+}
+
+/* A long open gate clip at 50p: frames of 0.5 to 1.5 MB, 12 to 40 waiting for the card,
+ * written and freed in runs. Returns the buffers left at the end. */
+static int record_long_clip(int frames)
+{
+    static int queue[MLV_MAX_SLOTS];
+    int head = 0, count = 0, lowest = MLV_MAX_SLOTS;
+    uint32_t seed = 1;
+    int64_t bytes = slot_bytes();
+
+    for (int f = 0; f < frames; f++)
+    {
+        int idx = find_free_slot();
+        if (idx < 0)
+            return 0;
+        seed = seed * 1103515245u + 12345u;
+        slots[idx].status = SLOT_FULL;
+        shrink_slot(idx, 500 * 1024 + (int)((seed >> 8) % (1000u * 1024u)));
+        queue[(head + count++) % MLV_MAX_SLOTS] = idx;
+
+        if (count >= 12 + (int)((seed >> 20) % 28u))
+        {
+            for (int n = 12; n > 0; n--, count--)
+            {
+                int slot = queue[head];
+                head = (head + 1) % MLV_MAX_SLOTS;
+                int next = queue[head];
+                free_slot(slot, n > 1 && next == slot + 1 &&
+                                slots[next].size < sim_max_frame_size && slots_adjoin(slot, next));
+            }
+        }
+        assert(slot_bytes() == bytes);
+        if (valid_slot_count < lowest)
+            lowest = valid_slot_count;
+    }
+    while (count-- > 0)
+    {
+        free_slot(queue[head], 0);
+        head = (head + 1) % MLV_MAX_SLOTS;
+    }
+    assert(slot_bytes() == bytes);
+    printf("  [long clip] %d frames, fewest free buffers %d, at the end %d\n",
+           frames, lowest, valid_slot_count);
+    return valid_slot_count;
 }
 
 int main(void)
@@ -336,11 +401,21 @@ int main(void)
         assert(find_free_slot() == -1);
 
         /* Free 2 contiguous written frames (~21.1 MiB >= 16.13 MiB) */
-        free_slot(s0);
-        free_slot(s1);
+        free_slot(s0, 1);
+        free_slot(s1, 0);
         int recycled = find_free_slot();
         printf("  [M29-0002] recycled slot after freeing 2 frames (~21.1 MiB): idx=%d\n", recycled);
         assert(recycled >= 0);
+    }
+
+    /* 3b. No memory gets lost in a long clip */
+    {
+        int padded = (VIDF_HDR_SIZE + 6016 * 4000 * 12 / 8 + 4 + 511) & ~511;
+        int mfs = crm_max_frame_size(padded, CRM_FRAME_CRX);
+        int alloc_mb = 0;
+        setup_r8_dram3(mfs, &alloc_mb);
+        int before = valid_slot_count;
+        assert(record_long_clip(20000) == before);
     }
 
     /* 4. Edge cases: 1 full slot with mult=1 (extra==0), and tiny dimensions */
@@ -377,6 +452,7 @@ int main(void)
         assert(min_0002 * f_0002 >= mfs);
         assert(crm_min_batch_frames(mfs, f_0212 * 1, 1) == 1);
         assert(crm_min_batch_frames(mfs, f_0212 * 3, 3) == 3); /* clamped to num_frames */
+        assert(crm_min_batch_frames(4 * 1024 * 1024, 512 * 1024 * 60, 60) == 32);   /* 16 MB */
         printf("  [batch] min_0212=%d min_0002=%d\n", min_0212, min_0002);
     }
 
