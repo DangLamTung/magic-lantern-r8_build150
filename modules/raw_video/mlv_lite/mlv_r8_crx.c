@@ -642,7 +642,8 @@ static int crx_source_give_back(int i)
     }
     if (f4k_on)
     {
-        f4k_release(i);
+        int waiting = f4k_release(i);
+        if (waiting >= 0) f4k_frame_ready(waiting);
         return -1;
     }
     int next = crx_sync_next_frame();
@@ -1202,7 +1203,7 @@ void crx_clip_stop()
     for (int i = 0; i < 20 && crx_direct_on && !craw_crx_queue_empty(); i++) msleep(50);
     int direct = crx_direct_on;
     int synced = crx_sync_on;
-    int f4k_used = f4k_on;
+    int f4k_used = full_4k;     /* f4k_on is off already */
     crx_sync_stop();
     crx_direct_on = 0;
     if (!crx_stuck)

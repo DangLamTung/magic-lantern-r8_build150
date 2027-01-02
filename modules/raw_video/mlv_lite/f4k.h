@@ -25,7 +25,7 @@
 #define F4K_FRAME       (F4K_WIDTH * F4K_HEIGHT * 3 / 2)
 #define F4K_BUFFER      ((F4K_FRAME + 127) & ~63)       /* with some space after it */
 #define F4K_MIN_BUFFERS 3
-#define F4K_MAX_BUFFERS 4
+#define F4K_MAX_BUFFERS 8
 
 /* Once, when the module loads: patches Canon's code. All or nothing. */
 void f4k_patch(void);
@@ -36,7 +36,7 @@ int f4k_patched(void);
 int f4k_ready(void);
 const char *f4k_why(void);
 
-/* Stock 4K without crop: LiveView only has to be set up again. */
+/* Stock 4K without crop, 24 to 60p: LiveView only has to be set up again. */
 int f4k_right_mode(void);
 
 /* Can Canon's DMA write a frame to this address (multiple of 64)? */
@@ -46,10 +46,11 @@ int f4k_usable(const void *memory);
  * Returns a complete frame for a test (its buffer number), or -1 and f4k_why(). */
 int f4k_start(void * const *memory, int n);
 
-/* From here on frame_ready(buffer) is called for each complete frame, from Canon's task: no
- * waiting in there. The next call comes after f4k_release(), with the next LiveView frame. */
+/* From here on frame_ready(buffer) is called for a complete frame while none is in work, from Canon's task: no
+ * waiting in there. f4k_release() returns the next one that is complete already, or -1: at 60p a frame that
+ * takes longer than 16 ms would otherwise cost the next one too. */
 void f4k_run(void (*frame_ready)(int buffer));
-void f4k_release(int buffer);
+int f4k_release(int buffer);
 
 /* No frame is written any more after this */
 void f4k_stop(void);

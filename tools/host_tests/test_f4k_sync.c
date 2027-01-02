@@ -17,7 +17,7 @@ struct result { int got, last; };
 
 static struct result run(int n, int delay, int work, int skip_every)
 {
-    enum { FRAMES = 400 };
+    enum { FRAMES = 440, DRAIN = 60 };     /* DRAIN: no new frames at the end, time to work off all buffers */
     static uint32_t end[F4K_MAX_BUFFERS], id[F4K_MAX_BUFFERS];
     struct f4k_sync s = { .n = n };
     for (int i = 0; i < n; i++) { s.mark[i] = &end[i]; end[i] = id[i] = 0; }
@@ -39,12 +39,20 @@ static struct result run(int n, int delay, int work, int skip_every)
         if (busy >= 0 && t >= busy_until)
         {
             CHECK(id[busy] == busy_id);
-            s.state[busy] = F4K_FREE;
-            busy = -1;
+            s.state[busy] = F4K_FREE;       /* f4k_release(): goes on with the next one at once */
+            busy = f4k_sync_take(&s);
+            if (busy >= 0)
+            {
+                CHECK(s.number[busy] == id[busy]);
+                CHECK(s.number[busy] > last);
+                last = busy_id = s.number[busy];
+                busy_until = t + work;
+                r.got++;
+            }
         }
         if (t % 10 == 0)
         {
-            int b = f4k_sync_next(&s, t < (FRAMES - 20) * 10);
+            int b = f4k_sync_next(&s, t < (FRAMES - DRAIN) * 10);
             if (b >= 0)
             {
                 CHECK(b != busy);
@@ -89,9 +97,13 @@ int main(void)
         if (delay <= 26) CHECK(r.last == 0 && r.got == 380);
     }
     for (int delay = 2; delay <= 16; delay++) CHECK(run(3, delay, 3, 0).last == 0);
+    for (int delay = 2; delay <= 50; delay++) CHECK(run(8, delay, 3, 0).last == 0);
+
+    /* slower than a frame now and then is fine, as long as the average is not */
+    CHECK(run(8, 20, 9, 0).last == 0);
 
     /* bad cases: frames get lost, but nothing is torn or repeated */
-    for (int n = 3; n <= 4; n++)
+    for (int n = F4K_MIN_BUFFERS; n <= F4K_MAX_BUFFERS; n++)
         for (int delay = 1; delay < 50; delay += 3)
             for (int work = 1; work < 60; work += 4)
                 for (int skip = 0; skip < 30; skip += 7) run(n, delay, work, skip);

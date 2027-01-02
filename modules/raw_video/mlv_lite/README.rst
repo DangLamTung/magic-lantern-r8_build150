@@ -13,6 +13,7 @@ For details, please see the "Raw Video" section on the Magic Lantern forum.
 
 :Authors: g3gg0, a1ex, dmilligan
 :License: GPL
+:Full width 4K: 25, 50 and 60p
 :Summary: Records 14-bit RAW video
 :Forum: http://www.magiclantern.fm/forum/index.php?topic=16650.0
 
