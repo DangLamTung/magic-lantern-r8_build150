@@ -172,7 +172,7 @@ Canon's MP4 of the same minute). Whether RAW gets brighter with Canon Log off ha
   white balance are those of the R6 template. ISO, shutter and aperture are stored for every frame; the file header has those of its
   first frame.
 - **Sound** (*Sound in MLV*): see [R8_MLV_AUDIO.md](R8_MLV_AUDIO.md).
-- The camera cannot play the files.
+- Canon's player cannot play the files. The module `crmplay` shows them in the camera, without sound: [CRM_PLAYBACK.md](CRM_PLAYBACK.md).
 
 Layout: 16 MiB for the header, then frames on 512-byte sectors. A frame is its number (4 bytes, big-endian), 4 zero bytes, 34,836
 bytes of Canon metadata, and the CRX data at +34,848. The main header of the encoder is stored once, in the file header.
