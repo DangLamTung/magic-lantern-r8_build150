@@ -38,6 +38,7 @@
 | **CRX** — Canon CR3 encoder, lossless, 14/12/10-bit, in an `.MLV` | `mlv_lite`, `craw_crx` | 🟡 1440p 12-bit 62 s and 6016×2516 10-bit 16.7 s, all frames decoded | [§ RAW & CRX](#raw--c-raw--canon-crx-encoder) |
 | **CRM** — 12-bit lossy Cinema RAW Light, up to 6016×3400, 4K without a crop | `mlv_lite`, `craw_crx` | 🟡 25p: 4016×2256 full width 142 s, 6016×3400 42.8 s, none lost by the encoder; no sound yet; opens in our MLV App fork only | [§ RAW & CRX](#raw--c-raw--canon-crx-encoder) |
 | **Realtime 3D LUT** — replace Canon's C-Log 3 Lucky cube | `lvlut` | ✅ apply + verify + revert on R8; C-Log 3 video/LV only | [§ LUT/CLog2](#realtime-lut--clog2-research) |
+| **Heat limit** — housing may get 3, 6 or 10 °C warmer for longer recording, electronics limits stay Canon's; temperature in the info bar | `heatlim` | 🟡 +10 °C recorded past Canon's limit on R8, not yet up to the raised one; Canon's limit by default | [docs/HEAT_LIMIT.md](docs/HEAT_LIMIT.md) |
 | **CLog 2** — CLog3→CLog2 transform / real 1D tone table | `lvlut`, `ogprobe` | 🧪 research: approximate via cube works; **native 1D tone table not yet** | [§ LUT/CLog2](#realtime-lut--clog2-research) |
 | Custom shutter / startup / half-shutter sounds | `audiose` | 🟡 on-card WAV, optional | [§ Other modules](#other-modules) |
 | Post-shot film grain + halation + aspect crop | `fspost` | 🧪 optional, safe default (no processing while LV streams) | [§ Film Sim](#film-simulation) |
@@ -397,7 +398,7 @@ export PATH="/path/to/arm-gnu-toolchain-13.3.../bin:$PATH"
 make -C platform/R8.150 CROSS_COMPILE=arm-none-eabi- build/autoexec.bin build/R8_150.sym
 
 # modules (each links against R8_150.sym; build the ones you need)
-for m in fsgui looks fspost dev_tools/fshook lvlut ogate ogqpmax xpan_mmu dev_tools/ogprobe audiose gyro_probe batt_v raw_video/mlv_lite; do
+for m in fsgui looks fspost dev_tools/fshook lvlut ogate ogqpmax xpan_mmu dev_tools/ogprobe audiose gyro_probe heatlim batt_v raw_video/mlv_lite; do
   make -C modules/$m CROSS_COMPILE=arm-none-eabi- || break
 done
 
