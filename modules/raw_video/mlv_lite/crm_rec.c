@@ -42,6 +42,7 @@ static uint8_t *head;           /* zero while recording: also used as silence */
 
 static struct crm_movie movie;
 static struct crm_shot shot;
+static struct crm_wb frame_wb;  /* in the prefix */
 
 /* exposure of the frames: compress_task adds, the recording task looks up the first frame of a file */
 static struct expo_change *expo_log;
@@ -117,6 +118,34 @@ static void set_expo(struct crm_shot *to, const struct crm_expo *e)
     }
 }
 
+/* Temperature for these gains, between the presets of the template's ColorData. Programs take the
+ * clip for one of the EOS R6, so its presets fit better here than those of the camera. */
+static int kelvin_of_gains(int r, int b)
+{
+    static const struct { int kelvin, r, b; } preset[] = {
+        { 2479, 1034, 3019 }, { 3200, 1326, 2356 }, { 4108, 1664, 1945 },
+        { 5200, 1879, 1608 }, { 6000, 2028, 1489 }, { 7000, 2171, 1382 },
+    };
+    const int last = COUNT(preset) - 1;
+    float x = (float) r / b, low = (float) preset[0].r / preset[0].b;
+    if (x <= low) return preset[0].kelvin;
+    for (int i = 1; i <= last; i++)
+    {
+        float high = (float) preset[i].r / preset[i].b;
+        if (x < high) return preset[i - 1].kelvin + (preset[i].kelvin - preset[i - 1].kelvin) * (x - low) / (high - low);
+        low = high;
+    }
+    return preset[last].kelvin;
+}
+
+static void set_wb(struct crm_shot *to, const struct crm_wb *wb)
+{
+    if (wb->r < 256 || wb->r > 16384 || wb->b < 256 || wb->b > 16384) return;
+    to->wb_r = wb->r;
+    to->wb_b = wb->b;
+    to->kelvin = wb->kelvin >= 2000 && wb->kelvin <= 15000 ? wb->kelvin : kelvin_of_gains(wb->r, wb->b);
+}
+
 static uint32_t valid_iso(int iso)
 {
     return iso >= 50 && iso <= 409600 ? iso : 0;
@@ -173,6 +202,8 @@ const char *crm_rec_init(void *mem, const struct crm_rec_info *info)
     movie.iso = valid_iso(info->expo.iso);
     movie.shot = &shot;
     set_expo(&shot, &info->expo);
+    set_wb(&shot, &info->wb);
+    frame_wb = info->wb;
     if (info->focal_len > 0 && info->focal_len < 10000) shot.focal = info->focal_len;
     if (info->lens_id > 0 && info->lens_id < 0xFFFF) shot.lens_type = info->lens_id;
     lens[0] = 0;
@@ -220,7 +251,7 @@ int crm_rec_period_us(void)
     return period_us;
 }
 
-const void *crm_rec_prefix(int number, const struct crm_expo *e)
+const void *crm_rec_prefix(int number, const struct crm_expo *e, const struct crm_wb *wb)
 {
     const struct crm_expo *old = expo_n ? &expo_log[(expo_n - 1) % MAX_EXPO].e : 0;
     if (!old || memcmp(old, e, sizeof(*e)))
@@ -235,6 +266,14 @@ const void *crm_rec_prefix(int number, const struct crm_expo *e)
         expo_log[expo_n % MAX_EXPO].e = *e;
         CRM_BARRIER();
         expo_n++;
+    }
+    if (memcmp(&frame_wb, wb, sizeof(*wb)))     /* auto white balance changes during a clip */
+    {
+        struct crm_shot s;
+        memset(&s, 0, sizeof(s));
+        set_wb(&s, wb);
+        if (s.wb_r) crm_ctmd_shot(prefix + 8, CRM_CTMD_BYTES, &s);
+        frame_wb = *wb;
     }
     crm_be32(prefix, number);
     if (movie.date19)
