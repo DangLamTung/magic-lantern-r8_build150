@@ -71,6 +71,8 @@ extern int og_encsz_applied;
 extern int og_force_sblob;
 extern int og_hfr60_t2;
 extern int og_hfr60_t6;
+/* og_hfr_10bit: 0 = off, 1 = m7[0x00] ring cut to 2, OG_HFR10_3BUF = Canon's 3 kept */
+#define OG_HFR10_3BUF 2
 extern int og_hfr_10bit;
 extern int og_hfr_flag_applied;
 extern int og_raw_only;
@@ -105,6 +107,8 @@ extern int og_orcactrl_applied;
 extern int og_orcadisp_applied;
 extern int og_orcap_applied;
 extern int og_pbidx_applied;
+extern int og_pbmem_applied;
+extern int og_playback;
 extern uint8_t * og_post_copy;
 extern const uint32_t og_post_slots[OG_POST_SLOTS_N];
 extern const uint32_t og_post_stock[OG_POST_SLOTS_N];
@@ -209,6 +213,7 @@ void ogate_postdev_refresh_ratio(uint32_t th, uint32_t inH);
 int ogate_ram_ptr_ok(uint32_t v);
 void ogate_rec_track(void);
 int ogate_refuse_recording(const char *what);
+int ogate_refuse_video_mode(const char *what, int allow_hfr);
 #ifdef OGATE_DIAG
 void ogate_report(void *priv, int delta);
 #endif
@@ -237,6 +242,9 @@ int ogate_sensor_check(void);
 void ogate_senwin_apply(void *priv, int delta);
 #endif
 void ogate_sizeindex_apply(void *priv, int delta);
+void ogate_pbmem_apply(void);
+void ogate_playback_sync(void);
+void ogate_playback_remove(void);
 void ogate_slot0_apply(void *priv, int delta);
 void ogate_table_apply(void *priv, int delta);
 #ifdef OGATE_DIAG

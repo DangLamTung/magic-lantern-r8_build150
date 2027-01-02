@@ -53,10 +53,8 @@ void ogate_sizeindex_apply(void *priv, int delta) {
 
   (void)priv;
   (void)delta;
-  if (og_pbidx_applied) {
-    NotifyBox(2500, "OG: size index already patched");
+  if (og_pbidx_applied)
     return;
-  }
   ogate_mode_line();
 
   if (h != OG_PB_SIZEIDX_OLD || ck != OG_PB_COMPATI_OK_OLD ||
@@ -104,9 +102,88 @@ void ogate_sizeindex_apply(void *priv, int delta) {
   ogate_log(b);
   if (rc == E_PATCH_OK) {
     og_pbidx_applied = 1;
-    NotifyBox(4000, "OG pbidx: 3840 x any -> UHD");
   } else {
     NotifyBox(3500, "OG pbidx failed rc=0x%x", (unsigned)rc);
+  }
+}
+
+/* Canon's player puts three display buffers of width x height x 2.5 bytes (10-bit)
+ * at 0x3_48D88000, and the decoder's six pictures right behind them at
+ * 0x3_4CDD0000. At 3840x2560 the third display buffer ends 0x608000 bytes inside
+ * the first decoder picture, which later frames use as reference. Moving the
+ * pictures up by that much keeps even Canon's full 0x0A600000 request inside the
+ * 0x0AD00000 region (resource 0x33, ROM table 0xE0F3EB68). */
+int og_pbmem_applied;
+
+void ogate_pbmem_apply(void) {
+  static const uint32_t w[2][3] = {
+      {OG_PB_IMGBASE_LO_ADDR, OG_PB_IMGBASE_LO_OLD, OG_PB_IMGBASE_LO_NEW},
+      {OG_PB_IMGBASE_HI_ADDR, OG_PB_IMGBASE_HI_OLD, OG_PB_IMGBASE_HI_NEW},
+  };
+  struct patch p[2];
+  char b[120];
+  int i, n = 0, rc = -1, rc_res;
+
+  if (og_pbmem_applied)
+    return;
+  memset(p, 0, sizeof(p));
+  for (i = 0; i < 2; i++) {
+    if (*(volatile uint32_t *)(uintptr_t)w[i][0] != w[i][1]) {
+      snprintf(b, sizeof(b), "pbmem: stock mismatch @0x%08X=0x%08X\n",
+               (unsigned)w[i][0],
+               (unsigned)*(volatile uint32_t *)(uintptr_t)w[i][0]);
+      ogate_log(b);
+      return;
+    }
+    p[n].addr = (uint8_t *)(uintptr_t)w[i][0];
+    p[n].old_value = w[i][1];
+    p[n].new_value = w[i][2];
+    p[n].size = 4;
+    p[n].is_instruction = 1;
+    p[n].keep_rom_memtype = 1;
+    p[n++].description = "ogate playback picture memory";
+  }
+  rc_res = mmu_reserve_pages_for_patches(p, (uint32_t)n);
+  if (rc_res == 0)
+    rc = apply_patches(p, (uint32_t)n);
+  snprintf(b, sizeof(b), "pbmem apply rc_res=%d rc=%d now=0x%08X 0x%08X\n",
+           rc_res, rc, (unsigned)*(volatile uint32_t *)(uintptr_t)w[0][0],
+           (unsigned)*(volatile uint32_t *)(uintptr_t)w[1][0]);
+  ogate_log(b);
+  if (rc == E_PATCH_OK)
+    og_pbmem_applied = 1;
+}
+
+void ogate_playback_remove(void) {
+  if (og_pbidx_applied) {
+    ogate_unpatch((uintptr_t)OG_PB_SIZEIDX_ADDR);
+    ogate_unpatch((uintptr_t)OG_PB_COMPATI_OK_ADDR);
+    ogate_unpatch((uintptr_t)OG_PB_SZIDX2_ADDR);
+    og_pbidx_applied = 0;
+    ogate_log("playback: size check back to stock\n");
+  }
+  if (og_pbmem_applied) {
+    ogate_unpatch((uintptr_t)OG_PB_IMGBASE_LO_ADDR);
+    ogate_unpatch((uintptr_t)OG_PB_IMGBASE_HI_ADDR);
+    og_pbmem_applied = 0;
+    ogate_log("playback: picture memory back to stock\n");
+  }
+}
+
+/* Canon's player needs these patches for a 3840x2560 clip even when no preset is
+ * on, else such a clip fails its size check after every start of the camera. One
+ * try per setting, so that a refused patch is not repeated every second. */
+void ogate_playback_sync(void) {
+  static int done = -1;
+  /* not ogate_safe_point(): that is never true while RAW video is switched on */
+  if (done == og_playback || RECORDING || (is_movie_mode() && lv))
+    return;
+  done = og_playback;
+  if (og_playback) {
+    ogate_sizeindex_apply(0, 0);
+    ogate_pbmem_apply();
+  } else if (!og_encsz_applied) {
+    ogate_playback_remove();
   }
 }
 
@@ -1077,6 +1154,8 @@ int ogate_layout_id(void) {
     return 2;
   if (!og_allow_hfr)
     return 1;
+  if (og_hfr_10bit == OG_HFR10_3BUF)
+    return 5;
   return og_hfr_10bit ? 4 : 3;
 }
 
@@ -1093,6 +1172,28 @@ int ogate_refuse_recording(const char *what) {
   ogate_log(b);
   NotifyBox(4000, raw ? "OG: turn RAW video OFF first"
                       : "OG: Stop recording first");
+  return 1;
+}
+
+/* Same limits as the auto-revert in ogate_repatch_cbr(). Without the 50/60p
+ * flag row 6 keeps the stock 3496-row sensor slot while the RAW pipe waits for
+ * 4120 rows: ImgScheStateShootNormal.c:1350 on the next LiveView start. */
+int ogate_refuse_video_mode(const char *what, int allow_hfr) {
+  char b[128];
+  if (!is_movie_mode())
+    return 0;
+  if (video_mode_crop == 0 && video_mode_resolution == 0 &&
+      video_mode_fps <= (allow_hfr ? 60 : 30))
+    return 0;
+  snprintf(b, sizeof(b), "%s: refused - video res=%d fps=%d crop=%d hfr=%d\n",
+           what, video_mode_resolution, video_mode_fps, video_mode_crop,
+           allow_hfr);
+  ogate_log(b);
+  if (video_mode_crop != 0 || video_mode_resolution != 0)
+    NotifyBox(5000, "OG: set Canon movie size to 4K, no crop");
+  else
+    NotifyBox(5000, "OG: this preset needs 24-30p\nCamera is at %dp",
+              video_mode_fps);
   return 1;
 }
 

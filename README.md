@@ -187,6 +187,7 @@ Full details: **[docs/FILM_SIMULATION.md](docs/FILM_SIMULATION.md)**.
 | `Enable Open Gate (24-30p)` + 10-bit HEVC / C-Log3 | 4K 25p, 10-bit HEVC 4:2:2 (`3840×2560`) | `MVI_7696` 5.56 s, 194 Mbit/s |
 | `Enable Open Gate 50/60p` | 4K 50/60p, 8-bit H.264 (`3840×2560`) | 6.08–13.68 s, up to 222 Mbit/s |
 | **`Enable OG 50/60p 10-bit`** | **4K 50p, 10-bit HEVC 4:2:2 C-Log3 (`3840×2560`)** | **continuous (card-limited)**, 323 Mbit/s (sample clips `MVI_7700/7701` 4.15 GB each in `docs/EVIDENCE.md`) |
+| `OG 50p 10-bit 3-buf TEST` | as above, with three frame buffers against a torn right half | no tearing found in clips of 40 s and 32 s |
 
 ### Video aspect ratios (Open Gate)
 
@@ -208,6 +209,8 @@ Clip data (`ffprobe`, hashes) for stock 4K50 10-bit, Open Gate 10-bit 50p and th
 ### Key points & limits
 
 - **10-bit 50p needs a cold boot**: Suite A `0x80` (Heap 5 = 166.08 MiB; `sA=0xe0f3fb28`, `h5s=0xa615400`, `h5u=0x7d5b000`), Ring=7, CME=10, M1 105.50 MiB, M2..M4 = 13.00 / 6.75 / 0.10 MiB **in Heap 5**. With M2..M4 in Heap 11 (Suite B) the record setup aborts silently. Use this preset right after a cold boot, before the first clip. Switching between the other presets re-applies the layout by itself, and presets are refused while recording (both tested in the emulator only).
+- **Playback after a restart**: `Play Open Gate clips` (`Always` by default) makes Canon's player show these clips without a preset too.
+- **Frame rate check**: a preset is refused if the camera is not in 4K without crop, or if a 24-30p preset is chosen at 50/60p. The reason is shown.
 - **Bitrate**: Canon IPB 323 Mbit/s (~40 MB/s, ~12 GB / 5 min); use IPB Light (~161 Mbit/s) or a V60+ card for longer takes.
 - **Playback of 3840×any**: the playback-size index and encoder size-class patches let 3840×2560/2024/1608/1424 pass as UHD; `Live View 3:2 full` expands the LCD/EVF window to 3:2.
 - **Stripes in 10-bit**: at 2560 rows the HEVC encoder controls quality in 64-row units, and the lower 32 rows of each unit get almost no data. Turn on `Movie ▸ OG 10-bit QP range ▸ 12-20` (`ogqpmax`) before REC; it starts OFF at every boot. At 25p this removed the visible stripes in the frames checked, but 2 of 8 measured windows were still uneven. 8-bit has no stripes. Results: [docs/OGATE_10BIT_QP_RANGE.md](docs/OGATE_10BIT_QP_RANGE.md).

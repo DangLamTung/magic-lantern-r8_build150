@@ -521,7 +521,8 @@ static void ogate_finish_deferred_revert(void) {
 }
 
 int ogate_anything_applied(void) {
-  return og_applied || og_tbl_applied || og_pbidx_applied ||
+  return og_applied || og_tbl_applied ||
+         (!og_playback && (og_pbidx_applied || og_pbmem_applied)) ||
          og_enccls_applied || og_imgh_applied || og_senwin_applied ||
          og_lvl_applied || og_scaler_applied || og_encsz_applied ||
          og_live_applied || og_enclive_applied || og_orcap_applied ||
@@ -591,14 +592,8 @@ void ogate_revert_impl(int force_ram) {
     return;
   }
 
-  if (og_pbidx_applied) {
-    ogate_unpatch((uintptr_t)OG_PB_SIZEIDX_ADDR);
-    ogate_unpatch((uintptr_t)OG_PB_COMPATI_OK_ADDR);
-    ogate_unpatch((uintptr_t)OG_PB_SZIDX2_ADDR);
-    og_pbidx_applied = 0;
-    snprintf(b, sizeof(b), "revert pbidx now=0x%08X\n",
-             (unsigned)*(volatile uint32_t *)(uintptr_t)OG_PB_SIZEIDX_ADDR);
-    ogate_log(b);
+  if (!og_playback && (og_pbidx_applied || og_pbmem_applied)) {
+    ogate_playback_remove();
     ok++;
   }
 
@@ -944,8 +939,9 @@ void ogate_revert(void *priv, int delta) {
  * address for each group: the few pages more that a group needs, it reserves
  * itself. */
 static int ogate_pre_reserve_mmu(int want_og, int want_sblob) {
-  static const uint32_t base_pages[8] = {
+  static const uint32_t base_pages[9] = {
       0xE0B195DCu, /* pbidx */
+      0xE063FA0Cu, /* pbmem */
       0xE05ADABCu, /* encsize + encpool B1/B2/P11 */
       0xE05CF0ACu, /* encsize2 */
       0xE017E888u, /* orcaparam + devpath lit2/3 */
@@ -981,7 +977,7 @@ static int ogate_pre_reserve_mmu(int want_og, int want_sblob) {
   int i, n = 0, rc_res, heap = GetFreeMemForAllocateMemory();
 
   memset(p, 0, sizeof(p));
-  for (i = 0; i < 8; i++)
+  for (i = 0; i < 9; i++)
     p[n++].addr = (uint8_t *)(uintptr_t)base_pages[i];
   if (og_th >= 2160)
     p[n++].addr = (uint8_t *)(uintptr_t)0xE021370Cu; /* scaler literals */
@@ -1016,7 +1012,8 @@ static int ogate_pre_reserve_mmu(int want_og, int want_sblob) {
 void ogate_enable_all(void *priv, int delta) {
   (void)priv;
   (void)delta;
-  if (ogate_refuse_recording("enable-all")) {
+  if (ogate_refuse_recording("enable-all") ||
+      ogate_refuse_video_mode("enable-all", og_allow_hfr)) {
     og_apply_pending = 0;
     return;
   }
@@ -1150,6 +1147,8 @@ void ogate_enable_all(void *priv, int delta) {
   }
   if (!og_pbidx_applied)
     ogate_sizeindex_apply(0, 0);
+  if (!og_pbmem_applied)
+    ogate_pbmem_apply();
   if (!og_enccls_applied)
     ogate_encsize_apply(0, 0);
   if (og_th >= 2160 && !og_scaler_applied)
